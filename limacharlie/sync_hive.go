@@ -382,7 +382,8 @@ func staleRecordsOf(hive string, current, desired SyncHiveConfigData, opts SyncO
 // usersFirst orders stale records so that a record comes before every stale
 // record it uses (recordReferences of its stored version): a removal refused
 // or skipped then holds what it uses before that comes up. Records that use
-// each other (a cycle, found as a strongly connected component) go together,
+// each other (a cycle, found as a strongly connected component; which of them
+// will be refused cannot be known in advance) go together,
 // in the given order, once nothing outside them still uses them. Among the
 // records (or cycles) that are ready, the one first in the given order goes
 // first.

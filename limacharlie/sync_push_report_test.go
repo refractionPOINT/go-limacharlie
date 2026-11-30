@@ -499,6 +499,13 @@ func TestUsersFirst(t *testing.T) {
 
 func TestSyncPushReportSummaryIsBounded(t *testing.T) {
 	r := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{{Hive: "h", Key: "s", DependsOn: []string{"h/0"}}}}
+	many := SyncSkippedRecord{Hive: "h", Key: "pack"}
+	for i := 0; i < 3000; i++ {
+		many.DependsOn = append(many.DependsOn, fmt.Sprintf("investigation_plan/t%04d", i))
+	}
+	one := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{many}}
+	require.Equal(t, "0 record(s) refused and 1 skipped: h/pack skipped (depends on investigation_plan/t0000, investigation_plan/t0001, "+
+		"investigation_plan/t0002, investigation_plan/t0003, investigation_plan/t0004, +2995 more)", one.Summary())
 	for i := 0; i < maxSummaryRecords+5; i++ {
 		r.Refused = append(r.Refused, SyncRefusedRecord{Hive: "h", Key: fmt.Sprint(i), Code: "INVALID", Error: "bad"})
 	}

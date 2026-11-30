@@ -43,7 +43,9 @@ import (
 // every hive is written; they run in the reverse of the hive order, except
 // that a stale record is removed before the stale records it uses, so a record
 // is not removed while a record that stays in the org (refused or skipped, in
-// a write or its own removal) still uses it through its stored version.
+// a write or its own removal) still uses it through its stored version. The
+// exception is records that use each other (a cycle): they are removed in
+// hive order, so when one's removal is refused, the ones before it are gone.
 
 // Values of SyncRefusedRecord.Operation and SyncSkippedRecord.Operation.
 const (
@@ -115,8 +117,12 @@ func (e *SyncRecordsNotAppliedError) Unwrap() error { return ErrSyncRecordsNotAp
 // them all.
 const maxSummaryRecords = 20
 
-// maxSummaryMessageLen bounds each message Summary quotes.
-const maxSummaryMessageLen = 256
+// maxSummaryMessageLen bounds each message Summary quotes, and
+// maxSummaryDependsOn the records it names for one skipped record.
+const (
+	maxSummaryMessageLen = 256
+	maxSummaryDependsOn  = 5
+)
 
 // Summary is a one-line description of the records not applied, naming the
 // first maxSummaryRecords.
@@ -137,7 +143,11 @@ func (r SyncPushReport) Summary() string {
 		if len(parts) == maxSummaryRecords {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s/%s skipped (depends on %s)", s.Hive, s.Key, strings.Join(s.DependsOn, ", ")))
+		deps := s.DependsOn
+		if len(deps) > maxSummaryDependsOn {
+			deps = append(append([]string{}, deps[:maxSummaryDependsOn]...), fmt.Sprintf("+%d more", len(s.DependsOn)-maxSummaryDependsOn))
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s skipped (depends on %s)", s.Hive, s.Key, strings.Join(deps, ", ")))
 	}
 	if more := total - len(parts); more > 0 {
 		parts = append(parts, fmt.Sprintf("and %d more", more))
