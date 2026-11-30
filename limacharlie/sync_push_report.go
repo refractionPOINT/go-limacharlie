@@ -1,0 +1,284 @@
+package limacharlie
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// A push with SyncOptions.ContinuePastRefusedRecords set goes on past a hive
+// record the API refuses, instead of stopping there, and reports every record
+// it did not write in a SyncPushReport.
+//
+// "Refused" means the API judged that one record: its answer is a client error
+// (4xx) that it does not mark as worth retrying. Anything else (a 5xx, a rate
+// limit, an expired or rejected credential, an answer that is not the API's
+// JSON, a failure reading the hive) still stops the push and is returned as
+// its error, as without the option: a later attempt could get past it, and
+// going on would apply the rest of a config to an org the push cannot see
+// clearly.
+//
+// A record that depends on a refused one is not written either, and is
+// reported as skipped, so the org never holds half of a change. The
+// dependencies sync knows are the ones it orders by: an investigation_plan
+// record calls checks (`use: template:<name>`, `check: template:<name>`) and
+// uses packs (any other `use: <name>`). A record whose check or pack was
+// refused or skipped in this push is skipped. In a forced push a record is not
+// removed while a record that stays in the org because it was refused or
+// skipped still calls or uses it.
+
+// Values of SyncRefusedRecord.Operation and SyncSkippedRecord.Operation.
+const (
+	SyncRecordAdd    = "add"
+	SyncRecordUpdate = "update"
+	SyncRecordRemove = "remove"
+)
+
+// SyncRefusedRecord is a hive record the API refused to write or remove.
+type SyncRefusedRecord struct {
+	Hive string `json:"hive"`
+	Key  string `json:"key"`
+	// Operation is SyncRecordAdd, SyncRecordUpdate or SyncRecordRemove.
+	Operation string `json:"operation"`
+	// Code is the most specific code the API gave: the hive's own code when
+	// the message starts with one (`[legacy_template_format] ...`) or the
+	// validation envelope names one (`policy_enum`), else the API error code
+	// (`INVALID`, `UNAUTHORIZED`), else the HTTP status (`HTTP_400`).
+	Code string `json:"code"`
+	// Error is the API's message.
+	Error string `json:"error"`
+}
+
+// SyncSkippedRecord is a hive record the push did not write or remove because
+// a record it depends on was refused or skipped.
+type SyncSkippedRecord struct {
+	Hive      string `json:"hive"`
+	Key       string `json:"key"`
+	Operation string `json:"operation"`
+	// DependsOn names, as <hive>/<key>, the refused or skipped records that
+	// held this one back.
+	DependsOn []string `json:"depends_on"`
+}
+
+// SyncPushReport lists the hive records a push did not apply. Both lists are
+// empty (never nil) when every record was applied, and always empty without
+// SyncOptions.ContinuePastRefusedRecords. Records are listed in the order the
+// push reached them.
+type SyncPushReport struct {
+	Refused []SyncRefusedRecord `json:"refused"`
+	Skipped []SyncSkippedRecord `json:"skipped"`
+}
+
+// IsPartial reports whether some record of the config was not applied.
+func (r SyncPushReport) IsPartial() bool {
+	return len(r.Refused) != 0 || len(r.Skipped) != 0
+}
+
+// ErrSyncRecordsNotApplied is what SyncPush returns, wrapped in a
+// *SyncRecordsNotAppliedError, when ContinuePastRefusedRecords is set and some
+// records were not applied. SyncPushWithReport returns no error then: the
+// report says it.
+var ErrSyncRecordsNotApplied = errors.New("some records were not applied")
+
+// SyncRecordsNotAppliedError carries the report of a partial push to callers
+// of SyncPush, which has no report to return it in, so that a partial push is
+// never mistaken for a complete one.
+type SyncRecordsNotAppliedError struct {
+	Report SyncPushReport
+}
+
+func (e *SyncRecordsNotAppliedError) Error() string {
+	return e.Report.Summary()
+}
+
+func (e *SyncRecordsNotAppliedError) Unwrap() error { return ErrSyncRecordsNotApplied }
+
+// Summary is a one-line description of the records not applied, naming each.
+func (r SyncPushReport) Summary() string {
+	parts := make([]string, 0, len(r.Refused)+len(r.Skipped))
+	for _, rr := range r.Refused {
+		parts = append(parts, fmt.Sprintf("%s/%s refused (%s): %s", rr.Hive, rr.Key, rr.Code, rr.Error))
+	}
+	for _, s := range r.Skipped {
+		parts = append(parts, fmt.Sprintf("%s/%s skipped (depends on %s)", s.Hive, s.Key, strings.Join(s.DependsOn, ", ")))
+	}
+	return fmt.Sprintf("%d record(s) refused and %d skipped: %s", len(r.Refused), len(r.Skipped), strings.Join(parts, "; "))
+}
+
+// syncPushState is what a push that continues past refusals tracks across
+// hives: the report, and the records that stay as they are in the org (held)
+// with what their stored version calls or uses.
+type syncPushState struct {
+	report SyncPushReport
+	// held: "<hive>/<key>" of every record refused or skipped in this push.
+	held map[string]bool
+	// heldRefs: for each held record, the records its stored version (the one
+	// that stays in the org) calls or uses, as "<hive>/<key>".
+	heldRefs map[string][]string
+}
+
+func newSyncPushState() *syncPushState {
+	return &syncPushState{
+		report:   SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{}},
+		held:     map[string]bool{},
+		heldRefs: map[string][]string{},
+	}
+}
+
+func (s *syncPushState) hold(hive, key string, stored *SyncHiveData) {
+	id := hive + "/" + key
+	s.held[id] = true
+	if stored != nil {
+		s.heldRefs[id] = investigationReferences(hive, stored.Data)
+	}
+}
+
+func (s *syncPushState) refuse(hive, key, operation, code, msg string, stored *SyncHiveData) {
+	id := hive + "/" + key
+	if s.held[id] {
+		// The secret, yara and lookup hives are pushed twice (before the
+		// resources that use them, then with every hive): report once.
+		return
+	}
+	s.hold(hive, key, stored)
+	s.report.Refused = append(s.report.Refused, SyncRefusedRecord{Hive: hive, Key: key, Operation: operation, Code: code, Error: msg})
+}
+
+func (s *syncPushState) skip(hive, key, operation string, dependsOn []string, stored *SyncHiveData) {
+	id := hive + "/" + key
+	if s.held[id] {
+		return
+	}
+	s.hold(hive, key, stored)
+	s.report.Skipped = append(s.report.Skipped, SyncSkippedRecord{Hive: hive, Key: key, Operation: operation, DependsOn: dependsOn})
+}
+
+// heldWriteDeps returns the held records that the desired version of a record
+// calls or uses: a write of the record must wait for them.
+func (s *syncPushState) heldWriteDeps(hive string, data map[string]interface{}) []string {
+	var out []string
+	for _, ref := range investigationReferences(hive, data) {
+		if s.held[ref] {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// heldUsers returns the held records whose stored version calls or uses
+// hive/key: removing it would break them.
+func (s *syncPushState) heldUsers(hive, key string) []string {
+	id := hive + "/" + key
+	var out []string
+	for user, refs := range s.heldRefs {
+		for _, ref := range refs {
+			if ref == id {
+				out = append(out, user)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// investigationReferences returns, as "<hive>/<key>" sorted, the checks an
+// investigation_plan record calls and the packs it uses. Every other hive's
+// records reference nothing sync knows of.
+func investigationReferences(hive string, data map[string]interface{}) []string {
+	if hive != investigationPlanHive {
+		return nil
+	}
+	checks, packs := investigationRecordRefs(data)
+	out := make([]string, 0, len(checks)+len(packs))
+	for _, c := range checks {
+		out = append(out, investigationPlanHive+"/"+c)
+	}
+	for _, p := range packs {
+		out = append(out, investigationPackHive+"/"+p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// lcErrorCodeRe reads the API error code at the start of an error message:
+// "lc_error_code:<CODE> - <message>".
+var lcErrorCodeRe = regexp.MustCompile(`^lc_error_code:([A-Za-z0-9_]+)(?:\s+-\s+)?`)
+
+// hiveReasonCodeRe reads the hive's own code at the start of a message, or
+// right after its "<hive>/<key>: " prefix: "[legacy_template_format] ...".
+var hiveReasonCodeRe = regexp.MustCompile(`(?:^|: )\[([a-z][a-z0-9_]*)\]`)
+
+// recordRefusal reports whether err is the API refusing one record, and with
+// which code and message. See the top of this file for what counts.
+func recordRefusal(err error) (code string, msg string, ok bool) {
+	var restErr RESTError
+	if !errors.As(err, &restErr) {
+		return "", "", false
+	}
+	switch status := restErr.StatusCode(); {
+	case status < 400 || status >= 500,
+		status == http.StatusUnauthorized, // the credentials, not the record
+		status == http.StatusRequestTimeout,
+		status == http.StatusTooManyRequests:
+		return "", "", false
+	}
+	var body struct {
+		Error     *string `json:"error"`
+		ErrorCode string  `json:"error_code"`
+		Retry     *bool   `json:"retry"`
+	}
+	if json.Unmarshal([]byte(restErr.body), &body) != nil || body.Error == nil {
+		return "", "", false
+	}
+	if body.Retry != nil && *body.Retry {
+		return "", "", false
+	}
+	msg = strings.TrimSpace(*body.Error)
+	if body.ErrorCode != "" {
+		// The hive's validation envelope: {"error_code", "error", "path"}.
+		return body.ErrorCode, msg, true
+	}
+	code = fmt.Sprintf("HTTP_%d", restErr.StatusCode())
+	rest := msg
+	if m := lcErrorCodeRe.FindStringSubmatch(msg); m != nil {
+		code = m[1]
+		rest = msg[len(m[0]):]
+	}
+	if m := hiveReasonCodeRe.FindStringSubmatch(rest); m != nil {
+		code = m[1]
+	}
+	return code, msg, true
+}
+
+// SyncPushWithReport is SyncPush that also returns the report of the records
+// it did not apply. With SyncOptions.ContinuePastRefusedRecords set, a refused
+// record does not stop the push and the error is nil when refusals are all
+// that happened: check report.IsPartial(). Without it the report is always
+// empty and the push stops at the first refused write, as SyncPush always did.
+func (org *Organization) SyncPushWithReport(conf OrgConfig, options SyncOptions) ([]OrgSyncOperation, SyncPushReport, error) {
+	var state *syncPushState
+	if options.ContinuePastRefusedRecords {
+		state = newSyncPushState()
+	}
+	ops, err := org.syncPush(conf, options, state)
+	report := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{}}
+	if state != nil {
+		report = state.report
+	}
+	return ops, report, err
+}
+
+// SyncPushFromFilesWithReport is SyncPushFromFiles with the report of
+// SyncPushWithReport.
+func (org *Organization) SyncPushFromFilesWithReport(rootConfigFile string, options SyncOptions) ([]OrgSyncOperation, SyncPushReport, error) {
+	conf, err := loadSyncPushFiles(rootConfigFile, options)
+	if err != nil {
+		return nil, SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{}}, err
+	}
+	return org.SyncPushWithReport(conf, options)
+}
