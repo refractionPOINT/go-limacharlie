@@ -158,7 +158,17 @@ func (org *Organization) syncFetchHive(syncHiveOpts map[string]bool, skipUnautho
 	return hiveSync, skipped, nil
 }
 
-func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions) ([]OrgSyncOperation, error) {
+// strictSyncHives are the hives whose refused write stops a push even when it
+// continues past refused records: the sections before the hives use their
+// records, and sync cannot tell which (see sync_push_report.go).
+var strictSyncHives = map[string]bool{"secret": true, "yara": true, "lookup": true}
+
+// syncHive applies the hives of hiveConfigData that opts selects. With state
+// nil it stops at the first failed write. With a state (the push continues
+// past refused records) a write or removal the API refuses is recorded there
+// and the push goes on; a record that depends on a held one is skipped (see
+// sync_push_report.go).
+func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
 	orgInfo, err := org.GetInfo()
 	if err != nil {
 		return nil, err
@@ -186,6 +196,37 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 		// now check if we need to update or add new data for this particular hive
 		for _, hiveKey := range orderedSyncKeys(hiveName, newConfigData) {
 			ncd := newConfigData[hiveKey]
+			var stored *SyncHiveData
+			if cur, ok := currentConfigData[hiveKey]; ok {
+				stored = &cur
+			}
+			// writeFailed reports whether the push goes on past a failed
+			// write of this record: it does when the API refused the record
+			// and the push continues past refusals.
+			writeFailed := func(operation string, err error) bool {
+				if state == nil || strictSyncHives[hiveName] {
+					return false
+				}
+				code, msg, refused := recordRefusal(err)
+				if !refused {
+					return false
+				}
+				state.refuse(hiveName, hiveKey, operation, code, msg, stored)
+				return true
+			}
+			// heldBack reports whether the record waits on a record of this
+			// push that was refused or skipped, and if so skips it.
+			heldBack := func(operation string) bool {
+				if state == nil || opts.IsDryRun {
+					return false
+				}
+				deps := state.heldWriteDeps(hiveName, hiveKey, ncd.Data)
+				if len(deps) == 0 {
+					return false
+				}
+				state.skip(hiveName, hiveKey, operation, deps, stored)
+				return true
+			}
 			// A tag Hive manages is never sent, so a configuration exported
 			// before sync dropped it still compares equal.
 			ncd.UsrMtd.Tags = withoutServerManagedTags(hiveName, ncd.UsrMtd.Tags)
@@ -202,6 +243,9 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 					orgOps = append(orgOps, op)
 					continue
 				}
+				if heldBack(SyncRecordAdd) {
+					continue
+				}
 				ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
 				if isInvestigationSyncHive(hiveName) {
 					err = org.writeInvestigationHive(ha, ncd, "")
@@ -209,6 +253,9 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 					err = org.addHiveConfigData(ha, ncd)
 				}
 				if err != nil {
+					if writeFailed(SyncRecordAdd, err) {
+						continue
+					}
 					return orgOps, err
 				}
 				orgOps = append(orgOps, op)
@@ -238,6 +285,9 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 						orgOps = append(orgOps, op)
 						continue
 					}
+					if heldBack(SyncRecordUpdate) {
+						continue
+					}
 					ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
 					if isInvestigationSyncHive(hiveName) {
 						if curData.etag == "" {
@@ -248,6 +298,9 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 						err = org.updateHiveConfigData(ha, ncd)
 					}
 					if err != nil {
+						if writeFailed(SyncRecordUpdate, err) {
+							continue
+						}
 						return orgOps, err
 					}
 					op.IsAdded = true
@@ -265,13 +318,16 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions)
 		// identify what keys should be removed
 		removeStale := func() error {
 			var err error
-			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps)
+			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps, state)
 			return err
 		}
-		if isInvestigationSyncHive(hiveName) {
+		if state != nil || isInvestigationSyncHive(hiveName) {
 			// A template may use a pack, so what the other hives wrote is
 			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives).
+			// reverse of the apply order (see KnownHives). A push that
+			// continues past refused records defers every hive's removals
+			// so: a record refused in a later hive may still use a record
+			// of an earlier one, which then must stay.
 			deferredRemovals = append(deferredRemovals, removeStale)
 			continue
 		}
@@ -496,7 +552,12 @@ func (org *Organization) writeInvestigationHive(ha HiveArgs, hd SyncHiveData, et
 // removeStaleHiveRecords removes the records of a hive that the new
 // configuration does not name, honoring the tag filter and dry run. It returns
 // orgOps extended with what it did (or would do).
-func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, current, desired SyncHiveConfigData, opts SyncOptions, orgOps []OrgSyncOperation) ([]OrgSyncOperation, error) {
+//
+// With a state (the push continues past refused records), a record that a
+// held record's stored version still calls or uses is not removed and is
+// reported as skipped, and a removal the API refuses is reported and the
+// others go on.
+func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, current, desired SyncHiveConfigData, opts SyncOptions, orgOps []OrgSyncOperation, state *syncPushState) ([]OrgSyncOperation, error) {
 	for _, k := range orderedStaleKeys(hiveName, current, desired) {
 		op := OrgSyncOperation{
 			ElementType: OrgSyncOperationElementType.Hives,
@@ -516,7 +577,25 @@ func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, cur
 			continue
 		}
 
+		stored := current[k]
+		if state != nil {
+			if users := state.heldUsers(hiveName, k); len(users) != 0 {
+				state.skip(hiveName, k, SyncRecordRemove, users, &stored)
+				continue
+			}
+		}
 		if err := org.removeHiveConfigData(HiveArgs{Key: k, PartitionKey: oid, HiveName: hiveName}); err != nil {
+			if state != nil && apiErrorCode(err) == "RECORD_NOT_FOUND" {
+				// Already gone: what the removal was for.
+				orgOps = append(orgOps, op)
+				continue
+			}
+			if state != nil {
+				if code, msg, refused := recordRefusal(err); refused {
+					state.refuse(hiveName, k, SyncRecordRemove, code, msg, &stored)
+					continue
+				}
+			}
 			return orgOps, err
 		}
 		orgOps = append(orgOps, op)

@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"os"
@@ -57,6 +58,16 @@ type SyncOptions struct {
 	// credentials cover; a caller that names a hive wants it strict.
 	SkipUnauthorizedHives bool            `json:"skip_unauthorized_hives"`
 	IncludeLoader         IncludeLoaderCB `json:"-"`
+
+	// ContinuePastRefusedRecords makes SyncPush go on past a hive record the
+	// API refuses (a verdict on that record, such as a template in a format
+	// the hive no longer accepts) instead of stopping there. The records it
+	// did not apply, refused ones and the ones that depend on them, are
+	// listed by SyncPushWithReport; SyncPush returns a
+	// *SyncRecordsNotAppliedError naming them. Any other failure still stops
+	// the push. Unset, a push stops at the first refused write, as before.
+	// See sync_push_report.go.
+	ContinuePastRefusedRecords bool `json:"continue_past_refused_records,omitempty"`
 }
 
 var KnownHives = []string{
@@ -1021,16 +1032,21 @@ func (org *Organization) syncFetchYara() (*orgSyncYara, error) {
 }
 
 func (org *Organization) SyncPushFromFiles(rootConfigFile string, options SyncOptions) ([]OrgSyncOperation, error) {
-	// If no custom loader was included, default to the built-in
-	// local file system loader.
-	if options.IncludeLoader == nil {
-		return nil, fmt.Errorf("no include loader provided")
-	}
-	conf, err := loadEffectiveConfig("", rootConfigFile, options)
+	conf, err := loadSyncPushFiles(rootConfigFile, options)
 	if err != nil {
 		return nil, err
 	}
 	return org.SyncPush(conf, options)
+}
+
+// loadSyncPushFiles reads the config of a push from files.
+func loadSyncPushFiles(rootConfigFile string, options SyncOptions) (OrgConfig, error) {
+	// If no custom loader was included, default to the built-in
+	// local file system loader.
+	if options.IncludeLoader == nil {
+		return OrgConfig{}, fmt.Errorf("no include loader provided")
+	}
+	return loadEffectiveConfig("", rootConfigFile, options)
 }
 
 func loadEffectiveConfig(parent string, configFile string, options SyncOptions) (OrgConfig, error) {
@@ -1100,7 +1116,29 @@ func LocalFileIncludeLoader(parent string, toInclude string) ([]byte, error) {
 	return data, nil
 }
 
+// SyncPush applies conf to the org. With ContinuePastRefusedRecords set, a
+// push that applied everything but some refused records (and those depending
+// on them) returns a *SyncRecordsNotAppliedError naming them; use
+// SyncPushWithReport to get them as a list instead.
 func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyncOperation, error) {
+	ops, report, err := org.SyncPushWithReport(conf, options)
+	if report.IsPartial() {
+		notApplied := &SyncRecordsNotAppliedError{Report: report}
+		if err == nil {
+			err = notApplied
+		} else {
+			// The push stopped on another failure after some refusals:
+			// name both, so a caller does not learn of the refusals only
+			// on the next run.
+			err = errors.Join(err, notApplied)
+		}
+	}
+	return ops, err
+}
+
+// syncPush applies conf. state is nil unless the push continues past refused
+// records, which it then collects.
+func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
 	ops := []OrgSyncOperation{}
 
 	who, err := org.client.WhoAmI()
@@ -1124,7 +1162,18 @@ func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyn
 			justOne := orgSyncHives{
 				hive: conf.Hives[hive],
 			}
-			newOps, err := org.syncHive(justOne, options)
+			// Strict even when the push continues past refused records
+			// (strictSyncHives): the sections that follow (extensions, D&R
+			// rules, outputs, other hives) use these records, and sync
+			// cannot tell which, so a refused one stops the push here as it
+			// always did.
+			firstPass := options
+			if state != nil {
+				// Removals wait for the pass over every hive, which
+				// holds these hives again and knows what stays in use.
+				firstPass.IsForce = false
+			}
+			newOps, err := org.syncHive(justOne, firstPass, nil)
 			ops = append(ops, newOps...)
 			if err != nil {
 				return ops, fmt.Errorf("sync_hives %q: %+v ", hive, err)
@@ -1188,7 +1237,7 @@ func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyn
 		}
 	}
 	if len(options.SyncHives) != 0 {
-		newOps, err := org.syncHive(conf.Hives, options)
+		newOps, err := org.syncHive(conf.Hives, options, state)
 		ops = append(ops, newOps...)
 		if err != nil {
 			return ops, fmt.Errorf("sync_hives: %+v ", err)
