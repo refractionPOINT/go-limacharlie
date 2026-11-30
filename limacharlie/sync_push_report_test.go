@@ -487,6 +487,14 @@ func TestUsersFirst(t *testing.T) {
 		rec("l", "x"), rec("d", "r", "l/x"), rec("c", "a", "c/b"), rec("c", "b"), rec("p", "1", "p/2"), rec("p", "2", "p/1"),
 	}))
 	require.Equal(t, []string{"d/r", "l/x", "c/a", "c/b", "p/1", "p/2"}, got)
+	// A cycle that uses a record outside it goes before that record.
+	require.Equal(t, []string{"c/b", "c/c", "c/a"}, names(usersFirst([]staleRecord{
+		rec("c", "a"), rec("c", "b", "c/c", "c/a"), rec("c", "c", "c/b"),
+	})))
+	// A record that uses a cycle goes before it.
+	require.Equal(t, []string{"u/0", "p/1", "p/2"}, names(usersFirst([]staleRecord{
+		rec("p", "1", "p/2"), rec("p", "2", "p/1"), rec("u", "0", "p/2"),
+	})))
 }
 
 func TestSyncPushReportSummaryIsBounded(t *testing.T) {

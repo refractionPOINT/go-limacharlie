@@ -380,49 +380,109 @@ func staleRecordsOf(hive string, current, desired SyncHiveConfigData, opts SyncO
 
 // usersFirst orders stale records so that a record comes before every stale
 // record it uses (recordReferences of its stored version): a removal refused
-// or skipped then holds what it uses before that comes up. Among the records
-// that are ready the first of the given order goes first; records that use
-// each other (a cycle) are released in the given order.
+// or skipped then holds what it uses before that comes up. Records that use
+// each other (a cycle, found as a strongly connected component) go together,
+// in the given order, once nothing outside them still uses them. Among the
+// records (or cycles) that are ready, the one first in the given order goes
+// first.
 func usersFirst(stale []staleRecord) []staleRecord {
-	index := make(map[string]int, len(stale))
+	n := len(stale)
+	index := make(map[string]int, n)
 	for i, r := range stale {
 		index[r.hive+"/"+r.key] = i
 	}
-	uses := make([][]int, len(stale))
-	waiting := make([]int, len(stale)) // users of i not removed yet
+	uses := make([][]int, n)
 	for i, r := range stale {
 		for _, ref := range recordReferences(r.hive, r.key, r.stored.Data) {
 			if j, ok := index[ref]; ok {
 				uses[i] = append(uses[i], j)
-				waiting[j]++
 			}
 		}
 	}
-	out := make([]staleRecord, 0, len(stale))
-	done := make([]bool, len(stale))
-	for len(out) < len(stale) {
-		next := -1
-		for i := range stale {
-			if !done[i] && waiting[i] == 0 {
-				next = i
-				break
+	comp, members := stronglyConnected(uses)
+	// waiting[c]: uses of a record of c by records of other components not
+	// removed yet.
+	waiting := make([]int, len(members))
+	for i := range uses {
+		for _, j := range uses[i] {
+			if comp[i] != comp[j] {
+				waiting[comp[j]]++
 			}
 		}
-		if next == -1 { // every record left is used by another one left
-			for i := range stale {
-				if !done[i] {
-					next = i
-					break
-				}
+	}
+	out := make([]staleRecord, 0, n)
+	done := make([]bool, len(members))
+	for len(out) < n {
+		next := -1
+		for c := range members { // members[c] is sorted; pick the earliest ready
+			if !done[c] && waiting[c] == 0 && (next == -1 || members[c][0] < members[next][0]) {
+				next = c
 			}
 		}
 		done[next] = true
-		out = append(out, stale[next])
-		for _, j := range uses[next] {
-			waiting[j]--
+		for _, i := range members[next] {
+			out = append(out, stale[i])
+			for _, j := range uses[i] {
+				if comp[j] != next {
+					waiting[comp[j]]--
+				}
+			}
 		}
 	}
 	return out
+}
+
+// stronglyConnected returns the strongly connected component of every node of
+// the graph (Tarjan), and each component's nodes in ascending order. The
+// condensation is acyclic, so some component is always ready in usersFirst.
+func stronglyConnected(edges [][]int) (comp []int, members [][]int) {
+	n := len(edges)
+	comp = make([]int, n)
+	order := make([]int, n)
+	low := make([]int, n)
+	onStack := make([]bool, n)
+	for i := range order {
+		order[i] = -1
+	}
+	var stack []int
+	counter := 0
+	var visit func(v int)
+	visit = func(v int) {
+		order[v], low[v] = counter, counter
+		counter++
+		stack = append(stack, v)
+		onStack[v] = true
+		for _, w := range edges[v] {
+			if order[w] == -1 {
+				visit(w)
+				low[v] = min(low[v], low[w])
+			} else if onStack[w] {
+				low[v] = min(low[v], order[w])
+			}
+		}
+		if low[v] == order[v] {
+			c := len(members)
+			var group []int
+			for {
+				w := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				onStack[w] = false
+				comp[w] = c
+				group = append(group, w)
+				if w == v {
+					break
+				}
+			}
+			sort.Ints(group)
+			members = append(members, group)
+		}
+	}
+	for v := 0; v < n; v++ {
+		if order[v] == -1 {
+			visit(v)
+		}
+	}
+	return comp, members
 }
 
 // removeStaleInOrder removes stale records in the given order, for a push that
