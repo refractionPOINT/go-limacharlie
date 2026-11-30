@@ -58,7 +58,7 @@ type SyncRefusedRecord struct {
 	// Code is the most specific code the API gave: the hive's own code when
 	// the message starts with one (`[legacy_template_format] ...`) or the
 	// validation envelope names one (`policy_enum`), else the API error code
-	// (`INVALID`, `UNAUTHORIZED`), else the HTTP status (`HTTP_400`).
+	// (`INVALID`).
 	Code string `json:"code"`
 	// Error is the API's message.
 	Error string `json:"error"`
