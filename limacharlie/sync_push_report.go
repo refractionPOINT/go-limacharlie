@@ -14,9 +14,9 @@ import (
 // record the API refuses, instead of stopping there, and reports every record
 // it did not write in a SyncPushReport.
 //
-// "Refused" means the API judged that one record: a 400 (or 422) carrying the
-// API's error code, such as INVALID, or the hive's validation envelope, that
-// it does not mark as worth retrying. Anything else (a 5xx, a rate limit,
+// "Refused" means the API judged that one record: a 400 (or 422) carrying one
+// of the API's verdict codes (INVALID, INVALID_RECORD, INVALID_EXPIRY_TIME) or
+// the hive's validation envelope, that it does not mark as worth retrying. Anything else (a 5xx, a rate limit,
 // missing permissions, a concurrent writer, an answer that is not the API's
 // JSON, a failure reading the hive) still stops the push and is returned as
 // its error, as without the option: a later attempt could get past it, and
@@ -37,10 +37,12 @@ import (
 // call each other, is not caught, and the hive judges it. The
 // secret, yara and lookup records are the exception: the sections before the
 // hives (extensions, D&R rules, outputs and so on) use them too, and sync
-// cannot tell which, so a refused one of those still stops the push, as
-// without the option. In a forced push a record is not removed while a record
-// that stays in the org because it was refused or skipped still uses it
-// (through its stored version).
+// cannot tell which, so a refused write of one of those still stops the push,
+// as without the option (a refused removal of one leaves it in place, which
+// breaks nothing, and is reported). In a forced push every removal waits until every hive
+// is written, and they run in the reverse of the hive order; a record is not
+// removed while a record that stays in the org because it was refused or
+// skipped still uses it (through its stored version).
 
 // Values of SyncRefusedRecord.Operation and SyncSkippedRecord.Operation.
 const (
@@ -262,16 +264,13 @@ var lcErrorCodeRe = regexp.MustCompile(`^lc_error_code:([A-Za-z0-9_]+)(?:\s+-\s+
 // "investigation_plan/x: [legacy_template_format] ...".
 var hiveReasonCodeRe = regexp.MustCompile(`^(?:[^:]*: )?\[([a-z][a-z0-9_]*)\]`)
 
-// notAVerdict are the API error codes that are non-retriable but say nothing
-// about the record's content: the credentials, a concurrent writer, a rate
-// limit, the deployment. A push stops on them, as without the option.
-var notAVerdict = map[string]bool{
-	"UNAUTHORIZED":        true,
-	"AUTH_FAILED":         true,
-	"ETAG_MISMATCH":       true,
-	"RATE_LIMIT_EXCEEDED": true,
-	"UNKNOWN_HIVE":        true,
-	"RECORD_NOT_FOUND":    true,
+// verdictCodes are the API error codes that judge a record's content. Every
+// other code (missing permissions, a concurrent writer, a rate limit, the
+// deployment) stops the push, as without the option.
+var verdictCodes = map[string]bool{
+	"INVALID":             true,
+	"INVALID_RECORD":      true,
+	"INVALID_EXPIRY_TIME": true,
 }
 
 // apiErrorCode returns the lc_error_code an API error carries, or "".
@@ -294,8 +293,8 @@ func apiErrorCode(err error) string {
 
 // recordRefusal reports whether err is the API refusing one record, and with
 // which code and message: a 400 or 422 carrying the API's error code (or the
-// hive's validation envelope), not marked retriable, and not one of
-// notAVerdict. See the top of this file.
+// hive's validation envelope), not marked retriable, whose code is one of
+// verdictCodes. See the top of this file.
 func recordRefusal(err error) (code string, msg string, ok bool) {
 	var restErr RESTError
 	if !errors.As(err, &restErr) {
@@ -322,7 +321,7 @@ func recordRefusal(err error) (code string, msg string, ok bool) {
 		return body.ErrorCode, msg, true
 	}
 	m := lcErrorCodeRe.FindStringSubmatch(msg)
-	if m == nil || notAVerdict[m[1]] {
+	if m == nil || !verdictCodes[m[1]] {
 		// Not the API's verdict on a record (a gateway answer such as
 		// "site not found"), or one that is not about the record.
 		return "", "", false

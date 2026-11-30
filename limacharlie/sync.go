@@ -1162,11 +1162,18 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 			justOne := orgSyncHives{
 				hive: conf.Hives[hive],
 			}
-			// Strict even when the push continues past refused records:
-			// the sections that follow (extensions, D&R rules, outputs,
-			// other hives) use these records, and sync cannot tell which,
-			// so a refused one stops the push here as it always did.
-			newOps, err := org.syncHive(justOne, options, nil)
+			// Strict even when the push continues past refused records
+			// (strictSyncHives): the sections that follow (extensions, D&R
+			// rules, outputs, other hives) use these records, and sync
+			// cannot tell which, so a refused one stops the push here as it
+			// always did.
+			firstPass := options
+			if state != nil {
+				// Removals wait for the pass over every hive, which
+				// holds these hives again and knows what stays in use.
+				firstPass.IsForce = false
+			}
+			newOps, err := org.syncHive(justOne, firstPass, nil)
 			ops = append(ops, newOps...)
 			if err != nil {
 				return ops, fmt.Errorf("sync_hives %q: %+v ", hive, err)

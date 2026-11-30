@@ -158,6 +158,11 @@ func (org *Organization) syncFetchHive(syncHiveOpts map[string]bool, skipUnautho
 	return hiveSync, skipped, nil
 }
 
+// strictSyncHives are the hives whose refused write stops a push even when it
+// continues past refused records: the sections before the hives use their
+// records, and sync cannot tell which (see sync_push_report.go).
+var strictSyncHives = map[string]bool{"secret": true, "yara": true, "lookup": true}
+
 // syncHive applies the hives of hiveConfigData that opts selects. With state
 // nil it stops at the first failed write. With a state (the push continues
 // past refused records) a write or removal the API refuses is recorded there
@@ -199,7 +204,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			// write of this record: it does when the API refused the record
 			// and the push continues past refusals.
 			writeFailed := func(operation string, err error) bool {
-				if state == nil {
+				if state == nil || strictSyncHives[hiveName] {
 					return false
 				}
 				code, msg, refused := recordRefusal(err)
@@ -316,10 +321,13 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps, state)
 			return err
 		}
-		if isInvestigationSyncHive(hiveName) {
+		if state != nil || isInvestigationSyncHive(hiveName) {
 			// A template may use a pack, so what the other hives wrote is
 			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives).
+			// reverse of the apply order (see KnownHives). A push that
+			// continues past refused records defers every hive's removals
+			// so: a record refused in a later hive may still use a record
+			// of an earlier one, which then must stay.
 			deferredRemovals = append(deferredRemovals, removeStale)
 			continue
 		}

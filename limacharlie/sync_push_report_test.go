@@ -258,6 +258,8 @@ func TestSyncPushContinueStillStopsOnOtherFailures(t *testing.T) {
 		"missing permission": {http.StatusBadRequest, `{"error":"lc_error_code:UNAUTHORIZED - cloudsec_query/b: needs cloudsec.set","retry":false}`},
 		"concurrent writer":  {http.StatusBadRequest, `{"error":"lc_error_code:ETAG_MISMATCH - cloudsec_query/b","retry":false}`},
 		"hive rate limit":    {http.StatusBadRequest, `{"error":"lc_error_code:RATE_LIMIT_EXCEEDED","retry":false}`},
+		"hive permission":    {http.StatusBadRequest, `{"error":"lc_error_code:PERMISSION_ERROR","retry":false}`},
+		"unknown code":       {http.StatusBadRequest, `{"error":"lc_error_code:SOMETHING_NEW - x","retry":false}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ms, org := setupMock(t)
@@ -334,6 +336,74 @@ func TestSyncPushContinueSkipsHiveReferences(t *testing.T) {
 	require.Equal(t, []string{"POST external_adapter/other"}, log.list())
 	require.Equal(t, []SyncSkippedRecord{{Hive: "external_adapter", Key: "uses-bad", Operation: SyncRecordAdd,
 		DependsOn: []string{"cloud_sensor/bad"}}}, report.Skipped)
+}
+
+// In a forced push, a record of an earlier hive is not removed while a record
+// of a later hive that still uses it was refused, secrets included.
+func TestSyncPushContinueForcedRemovalAcrossHives(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.HiveStore["cloud_sensor/"+testOID] = map[string]HiveData{
+		"old":   {Data: Dict{"n": "old"}, UsrMtd: UsrMtd{Enabled: true}},
+		"stale": {Data: Dict{"n": "stale"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["secret/"+testOID] = map[string]HiveData{
+		"key": {Data: Dict{"secret": "s"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["external_adapter/"+testOID] = map[string]HiveData{
+		"x": {Data: Dict{"src": "hive://cloud_sensor/old", "auth": "hive://secret/key"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	log := &hiveReplyLog{}
+	log.install(ms, []string{"secret", "cloud_sensor", "external_adapter"}, func(method, hive, key string) (int, string) {
+		if method == http.MethodPost && hive == "external_adapter" && key == "x" {
+			return http.StatusBadRequest, refusalBody(hive, key)
+		}
+		return 0, ""
+	})
+	// The config drops cloud_sensor/old, cloud_sensor/stale and secret/key,
+	// and changes x to stop using them; the update of x is refused.
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"secret":           SyncHiveConfigData{"other": {Data: Dict{"secret": "o"}, UsrMtd: UsrMtd{Enabled: true}}},
+		"cloud_sensor":     SyncHiveConfigData{},
+		"external_adapter": SyncHiveConfigData{"x": {Data: Dict{"src": "none"}, UsrMtd: UsrMtd{Enabled: true}}},
+	}}
+	opts := continueOpts("secret", "cloud_sensor", "external_adapter")
+	opts.IsForce = true
+	_, report, err := org.SyncPushWithReport(cfg, opts)
+	require.NoError(t, err)
+	require.Equal(t, []string{"POST secret/other", "DELETE cloud_sensor/stale"}, log.list())
+	require.Equal(t, []SyncSkippedRecord{
+		// Removals run in the reverse of the hive order.
+		{Hive: "secret", Key: "key", Operation: SyncRecordRemove, DependsOn: []string{"external_adapter/x"}},
+		{Hive: "cloud_sensor", Key: "old", Operation: SyncRecordRemove, DependsOn: []string{"external_adapter/x"}},
+	}, report.Skipped)
+	require.Contains(t, ms.HiveStore["secret/"+testOID], "key")
+	require.Contains(t, ms.HiveStore["cloud_sensor/"+testOID], "old")
+}
+
+// A forced push with an empty secret section: a refused removal of a secret
+// leaves it in place and is reported; a refused secret write in the pass over
+// every hive would still stop the push (strictSyncHives).
+func TestSyncPushContinueForcedEmptySecretSection(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.HiveStore["secret/"+testOID] = map[string]HiveData{
+		"a": {Data: Dict{"secret": "a"}, UsrMtd: UsrMtd{Enabled: true}},
+		"b": {Data: Dict{"secret": "b"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	log := &hiveReplyLog{}
+	log.install(ms, []string{"secret"}, func(method, hive, key string) (int, string) {
+		if method == http.MethodDelete && key == "a" {
+			return http.StatusBadRequest, refusalBody(hive, key)
+		}
+		return 0, ""
+	})
+	opts := continueOpts("secret")
+	opts.IsForce = true
+	_, report, err := org.SyncPushWithReport(OrgConfig{Version: 3, Hives: orgSyncHives{"secret": SyncHiveConfigData{}}}, opts)
+	require.NoError(t, err)
+	require.Equal(t, []string{"DELETE secret/b"}, log.list())
+	require.Len(t, report.Refused, 1)
+	require.Equal(t, SyncRecordRemove, report.Refused[0].Operation)
+	require.Contains(t, ms.HiveStore["secret/"+testOID], "a")
 }
 
 // A push that stops on another failure after refusing records names both.
@@ -440,6 +510,10 @@ func TestRecordRefusal(t *testing.T) {
 		{"hive rate limit", 400, `{"error":"lc_error_code:RATE_LIMIT_EXCEEDED","retry":false}`, false, ""},
 		{"unknown hive", 400, `{"error":"lc_error_code:UNKNOWN_HIVE - nope","retry":false}`, false, ""},
 		{"record gone", 400, `{"error":"lc_error_code:RECORD_NOT_FOUND","retry":false}`, false, ""},
+		{"hive permission error", 400, `{"error":"lc_error_code:PERMISSION_ERROR","retry":false}`, false, ""},
+		{"no schema", 400, `{"error":"lc_error_code:NO_SCHEMA_AVAILABLE","retry":false}`, false, ""},
+		{"invalid record", 400, `{"error":"lc_error_code:INVALID_RECORD - x/y","retry":false}`, true, "INVALID_RECORD"},
+		{"invalid expiry", 400, `{"error":"lc_error_code:INVALID_EXPIRY_TIME","retry":false}`, true, "INVALID_EXPIRY_TIME"},
 		{"gateway message without a code", 400, `{"error":"site not found"}`, false, ""},
 		{"not found route", 404, `{"error":"lc_error_code:INVALID - x"}`, false, ""},
 		{"retriable", 400, `{"error":"lc_error_code:INVALID - x","retry":true}`, false, ""},
