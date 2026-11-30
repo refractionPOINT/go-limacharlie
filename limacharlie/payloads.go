@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -40,6 +41,17 @@ type PayloadTransferError struct {
 
 func (e *PayloadTransferError) Error() string {
 	return fmt.Sprintf("failed to %s payload, http status: %d", e.Op, e.StatusCode)
+}
+
+// withoutSignedURL drops the request URL from a transport error. A
+// *url.Error quotes it, and a signed storage URL works as a credential until
+// it expires, so it must not reach the caller's logs.
+func withoutSignedURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("payload %s: %w", strings.ToLower(ue.Op), ue.Err)
+	}
+	return err
 }
 
 // Is reports whether a 404 is compared with ErrPayloadNotFound.
@@ -88,7 +100,7 @@ func (org *Organization) PayloadWithContext(ctx context.Context, name PayloadNam
 	}
 	httpResp, err := org.client.httpClient.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, withoutSignedURL(err)
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {
@@ -131,7 +143,7 @@ func (org *Organization) CreatePayloadFromReader(name PayloadName, data io.Reade
 	req.Header.Set("Content-Type", "application/octet-stream")
 	httpResp, err := org.client.httpClient.Do(req)
 	if err != nil {
-		return err
+		return withoutSignedURL(err)
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {

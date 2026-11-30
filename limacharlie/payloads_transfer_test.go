@@ -88,3 +88,23 @@ func TestPayloadUploadChecksStatus(t *testing.T) {
 	require.Equal(t, "PUT", te.Op)
 	require.Equal(t, http.StatusForbidden, te.StatusCode)
 }
+
+// A transport error must not quote the signed URL, which works as a
+// credential until it expires.
+func TestPayloadTransferErrorHidesSignedURL(t *testing.T) {
+	org, _ := newSIDsTestOrg(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		key := "get_url"
+		if r.Method == http.MethodPost {
+			key = "put_url"
+		}
+		// A port nothing listens on: the transfer fails to connect.
+		_, _ = fmt.Fprintf(w, `{%q:"http://127.0.0.1:1/blob?X-Goog-Signature=secret"}`, key)
+	}))
+	_, err := org.Payload("p")
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
+	err = org.CreatePayloadFromBytes("p", []byte("x"))
+	require.Error(t, err)
+	require.NotContains(t, err.Error(), "secret")
+}
