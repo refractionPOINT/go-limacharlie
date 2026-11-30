@@ -115,6 +115,9 @@ func (e *SyncRecordsNotAppliedError) Unwrap() error { return ErrSyncRecordsNotAp
 // them all.
 const maxSummaryRecords = 20
 
+// maxSummaryMessageLen bounds each message Summary quotes.
+const maxSummaryMessageLen = 256
+
 // Summary is a one-line description of the records not applied, naming the
 // first maxSummaryRecords.
 func (r SyncPushReport) Summary() string {
@@ -124,7 +127,11 @@ func (r SyncPushReport) Summary() string {
 		if len(parts) == maxSummaryRecords {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s/%s refused (%s): %s", rr.Hive, rr.Key, rr.Code, rr.Error))
+		msg := rr.Error
+		if len(msg) > maxSummaryMessageLen {
+			msg = strings.ToValidUTF8(msg[:maxSummaryMessageLen], "") + "..."
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s refused (%s): %s", rr.Hive, rr.Key, rr.Code, msg))
 	}
 	for _, s := range r.Skipped {
 		if len(parts) == maxSummaryRecords {

@@ -1,6 +1,7 @@
 package limacharlie
 
 import (
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -410,21 +411,24 @@ func usersFirst(stale []staleRecord) []staleRecord {
 			}
 		}
 	}
-	out := make([]staleRecord, 0, n)
-	done := make([]bool, len(members))
-	for len(out) < n {
-		next := -1
-		for c := range members { // members[c] is sorted; pick the earliest ready
-			if !done[c] && waiting[c] == 0 && (next == -1 || members[c][0] < members[next][0]) {
-				next = c
-			}
+	// ready holds the components nothing left uses, earliest first (members
+	// are sorted, so members[c][0] is a component's place in the given order).
+	ready := &readyComponents{first: func(c int) int { return members[c][0] }}
+	for c := range members {
+		if waiting[c] == 0 {
+			heap.Push(ready, c)
 		}
-		done[next] = true
+	}
+	out := make([]staleRecord, 0, n)
+	for ready.Len() > 0 {
+		next := heap.Pop(ready).(int)
 		for _, i := range members[next] {
 			out = append(out, stale[i])
 			for _, j := range uses[i] {
 				if comp[j] != next {
-					waiting[comp[j]]--
+					if waiting[comp[j]]--; waiting[comp[j]] == 0 {
+						heap.Push(ready, comp[j])
+					}
 				}
 			}
 		}
@@ -432,9 +436,25 @@ func usersFirst(stale []staleRecord) []staleRecord {
 	return out
 }
 
+// readyComponents is a min-heap of component ids by their first record.
+type readyComponents struct {
+	ids   []int
+	first func(int) int
+}
+
+func (r *readyComponents) Len() int           { return len(r.ids) }
+func (r *readyComponents) Less(a, b int) bool { return r.first(r.ids[a]) < r.first(r.ids[b]) }
+func (r *readyComponents) Swap(a, b int)      { r.ids[a], r.ids[b] = r.ids[b], r.ids[a] }
+func (r *readyComponents) Push(x any)         { r.ids = append(r.ids, x.(int)) }
+func (r *readyComponents) Pop() any {
+	x := r.ids[len(r.ids)-1]
+	r.ids = r.ids[:len(r.ids)-1]
+	return x
+}
+
 // stronglyConnected returns the strongly connected component of every node of
 // the graph (Tarjan), and each component's nodes in ascending order. The
-// condensation is acyclic, so some component is always ready in usersFirst.
+// condensation is acyclic, so usersFirst releases every component.
 func stronglyConnected(edges [][]int) (comp []int, members [][]int) {
 	n := len(edges)
 	comp = make([]int, n)

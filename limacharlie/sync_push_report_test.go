@@ -502,10 +502,13 @@ func TestSyncPushReportSummaryIsBounded(t *testing.T) {
 	for i := 0; i < maxSummaryRecords+5; i++ {
 		r.Refused = append(r.Refused, SyncRefusedRecord{Hive: "h", Key: fmt.Sprint(i), Code: "INVALID", Error: "bad"})
 	}
+	r.Refused[1].Error = strings.Repeat("y", 10*maxSummaryMessageLen)
 	sum := r.Summary()
 	require.True(t, strings.HasPrefix(sum, fmt.Sprintf("%d record(s) refused and 1 skipped: h/0 refused (INVALID): bad; ", maxSummaryRecords+5)))
 	require.True(t, strings.HasSuffix(sum, "; and 6 more"))
 	require.Equal(t, maxSummaryRecords+1, strings.Count(sum, "; ")+1)
+	require.Contains(t, sum, "h/1 refused (INVALID): "+strings.Repeat("y", maxSummaryMessageLen)+"...;")
+	require.Less(t, len(sum), maxSummaryRecords*(maxSummaryMessageLen+64))
 }
 
 // A push that stops on another failure after refusing records names both.
