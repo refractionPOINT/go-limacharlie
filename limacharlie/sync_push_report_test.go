@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -404,6 +405,117 @@ func TestSyncPushContinueForcedEmptySecretSection(t *testing.T) {
 	require.Len(t, report.Refused, 1)
 	require.Equal(t, SyncRecordRemove, report.Refused[0].Operation)
 	require.Contains(t, ms.HiveStore["secret/"+testOID], "a")
+}
+
+// A record found to stay only during the removals (its own removal refused, or
+// a chain of stale records) keeps what it uses: stale records are removed
+// before the stale records they use.
+func TestSyncPushContinueRemovalKeepsWhatAStayingRecordUses(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.HiveStore["lookup/"+testOID] = map[string]HiveData{
+		"x": {Data: Dict{"lookup_data": Dict{}}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["secret/"+testOID] = map[string]HiveData{
+		"k": {Data: Dict{"secret": "s"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["dr-general/"+testOID] = map[string]HiveData{
+		// Its removal is refused; it uses lookup/x.
+		"r": {Data: Dict{"detect": Dict{"resource": "hive://lookup/x"}}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["cloud_sensor/"+testOID] = map[string]HiveData{
+		// a uses b, b uses secret/k; the refused external_adapter/x uses a.
+		"a": {Data: Dict{"next": "hive://cloud_sensor/b"}, UsrMtd: UsrMtd{Enabled: true}},
+		"b": {Data: Dict{"auth": "hive://secret/k"}, UsrMtd: UsrMtd{Enabled: true}},
+		"z": {Data: Dict{"n": "z"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	ms.HiveStore["external_adapter/"+testOID] = map[string]HiveData{
+		"x": {Data: Dict{"src": "hive://cloud_sensor/a"}, UsrMtd: UsrMtd{Enabled: true}},
+	}
+	hives := []string{"lookup", "secret", "dr-general", "cloud_sensor", "external_adapter"}
+	log := &hiveReplyLog{}
+	log.install(ms, hives, func(method, hive, key string) (int, string) {
+		if (method == http.MethodDelete && hive == "dr-general" && key == "r") ||
+			(method == http.MethodPost && hive == "external_adapter" && key == "x") {
+			return http.StatusBadRequest, refusalBody(hive, key)
+		}
+		return 0, ""
+	})
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"lookup": SyncHiveConfigData{}, "secret": SyncHiveConfigData{}, "dr-general": SyncHiveConfigData{},
+		"cloud_sensor":     SyncHiveConfigData{},
+		"external_adapter": SyncHiveConfigData{"x": {Data: Dict{"src": "none"}, UsrMtd: UsrMtd{Enabled: true}}},
+	}}
+	opts := continueOpts(hives...)
+	opts.IsForce = true
+	_, report, err := org.SyncPushWithReport(cfg, opts)
+	require.NoError(t, err)
+	require.Equal(t, []string{"DELETE cloud_sensor/z"}, log.list())
+	for hive, key := range map[string]string{"lookup": "x", "secret": "k", "dr-general": "r", "cloud_sensor": "a"} {
+		require.Contains(t, ms.HiveStore[hive+"/"+testOID], key)
+	}
+	require.Contains(t, ms.HiveStore["cloud_sensor/"+testOID], "b")
+	require.Equal(t, []SyncRefusedRecord{
+		{Hive: "external_adapter", Key: "x", Operation: SyncRecordUpdate, Code: "INVALID", Error: "lc_error_code:INVALID - external_adapter/x: invalid record"},
+		{Hive: "dr-general", Key: "r", Operation: SyncRecordRemove, Code: "INVALID", Error: "lc_error_code:INVALID - dr-general/r: invalid record"},
+	}, report.Refused)
+	require.Equal(t, []SyncSkippedRecord{
+		{Hive: "cloud_sensor", Key: "a", Operation: SyncRecordRemove, DependsOn: []string{"external_adapter/x"}},
+		{Hive: "cloud_sensor", Key: "b", Operation: SyncRecordRemove, DependsOn: []string{"cloud_sensor/a"}},
+		{Hive: "secret", Key: "k", Operation: SyncRecordRemove, DependsOn: []string{"cloud_sensor/b"}},
+		{Hive: "lookup", Key: "x", Operation: SyncRecordRemove, DependsOn: []string{"dr-general/r"}},
+	}, report.Skipped)
+}
+
+func TestUsersFirst(t *testing.T) {
+	rec := func(hive, key string, refs ...string) staleRecord {
+		d := Dict{}
+		for i, r := range refs {
+			d[fmt.Sprintf("r%d", i)] = "hive://" + r
+		}
+		return staleRecord{hive: hive, key: key, stored: SyncHiveData{Data: d}}
+	}
+	names := func(in []staleRecord) []string {
+		var out []string
+		for _, r := range in {
+			out = append(out, r.hive+"/"+r.key)
+		}
+		return out
+	}
+	// Given order kept where nothing is used; a user goes before what it uses;
+	// a cycle is released in the given order.
+	got := names(usersFirst([]staleRecord{
+		rec("l", "x"), rec("d", "r", "l/x"), rec("c", "a", "c/b"), rec("c", "b"), rec("p", "1", "p/2"), rec("p", "2", "p/1"),
+	}))
+	require.Equal(t, []string{"d/r", "l/x", "c/a", "c/b", "p/1", "p/2"}, got)
+	// A cycle that uses a record outside it goes before that record.
+	require.Equal(t, []string{"c/b", "c/c", "c/a"}, names(usersFirst([]staleRecord{
+		rec("c", "a"), rec("c", "b", "c/c", "c/a"), rec("c", "c", "c/b"),
+	})))
+	// A record that uses a cycle goes before it.
+	require.Equal(t, []string{"u/0", "p/1", "p/2"}, names(usersFirst([]staleRecord{
+		rec("p", "1", "p/2"), rec("p", "2", "p/1"), rec("u", "0", "p/2"),
+	})))
+}
+
+func TestSyncPushReportSummaryIsBounded(t *testing.T) {
+	r := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{{Hive: "h", Key: "s", DependsOn: []string{"h/0"}}}}
+	many := SyncSkippedRecord{Hive: "h", Key: "pack"}
+	for i := 0; i < 3000; i++ {
+		many.DependsOn = append(many.DependsOn, fmt.Sprintf("investigation_plan/t%04d", i))
+	}
+	one := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{many}}
+	require.Equal(t, "0 record(s) refused and 1 skipped: h/pack skipped (depends on investigation_plan/t0000, investigation_plan/t0001, "+
+		"investigation_plan/t0002, investigation_plan/t0003, investigation_plan/t0004, +2995 more)", one.Summary())
+	for i := 0; i < maxSummaryRecords+5; i++ {
+		r.Refused = append(r.Refused, SyncRefusedRecord{Hive: "h", Key: fmt.Sprint(i), Code: "INVALID", Error: "bad"})
+	}
+	r.Refused[1].Error = strings.Repeat("y", 10*maxSummaryMessageLen)
+	sum := r.Summary()
+	require.True(t, strings.HasPrefix(sum, fmt.Sprintf("%d record(s) refused and 1 skipped: h/0 refused (INVALID): bad; ", maxSummaryRecords+5)))
+	require.True(t, strings.HasSuffix(sum, "; and 6 more"))
+	require.Equal(t, maxSummaryRecords+1, strings.Count(sum, "; ")+1)
+	require.Contains(t, sum, "h/1 refused (INVALID): "+strings.Repeat("y", maxSummaryMessageLen)+"...;")
+	require.Less(t, len(sum), maxSummaryRecords*(maxSummaryMessageLen+64))
 }
 
 // A push that stops on another failure after refusing records names both.

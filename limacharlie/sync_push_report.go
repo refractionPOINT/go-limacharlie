@@ -39,10 +39,13 @@ import (
 // hives (extensions, D&R rules, outputs and so on) use them too, and sync
 // cannot tell which, so a refused write of one of those still stops the push,
 // as without the option (a refused removal of one leaves it in place, which
-// breaks nothing, and is reported). In a forced push every removal waits until every hive
-// is written, and they run in the reverse of the hive order; a record is not
-// removed while a record that stays in the org because it was refused or
-// skipped still uses it (through its stored version).
+// breaks nothing, and is reported). In a forced push every removal waits until
+// every hive is written; they run in the reverse of the hive order, except
+// that a stale record is removed before the stale records it uses, so a record
+// is not removed while a record that stays in the org (refused or skipped, in
+// a write or its own removal) still uses it through its stored version. The
+// exception is records that use each other (a cycle): they are removed in
+// hive order, so when one's removal is refused, the ones before it are gone.
 
 // Values of SyncRefusedRecord.Operation and SyncSkippedRecord.Operation.
 const (
@@ -110,14 +113,44 @@ func (e *SyncRecordsNotAppliedError) Error() string {
 
 func (e *SyncRecordsNotAppliedError) Unwrap() error { return ErrSyncRecordsNotApplied }
 
-// Summary is a one-line description of the records not applied, naming each.
+// maxSummaryRecords bounds how many records Summary names; the report holds
+// them all.
+const maxSummaryRecords = 20
+
+// maxSummaryMessageLen bounds each message Summary quotes, and
+// maxSummaryDependsOn the records it names for one skipped record.
+const (
+	maxSummaryMessageLen = 256
+	maxSummaryDependsOn  = 5
+)
+
+// Summary is a one-line description of the records not applied, naming the
+// first maxSummaryRecords.
 func (r SyncPushReport) Summary() string {
-	parts := make([]string, 0, len(r.Refused)+len(r.Skipped))
+	parts := make([]string, 0, maxSummaryRecords+1)
+	total := len(r.Refused) + len(r.Skipped)
 	for _, rr := range r.Refused {
-		parts = append(parts, fmt.Sprintf("%s/%s refused (%s): %s", rr.Hive, rr.Key, rr.Code, rr.Error))
+		if len(parts) == maxSummaryRecords {
+			break
+		}
+		msg := rr.Error
+		if len(msg) > maxSummaryMessageLen {
+			msg = strings.ToValidUTF8(msg[:maxSummaryMessageLen], "") + "..."
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s refused (%s): %s", rr.Hive, rr.Key, rr.Code, msg))
 	}
 	for _, s := range r.Skipped {
-		parts = append(parts, fmt.Sprintf("%s/%s skipped (depends on %s)", s.Hive, s.Key, strings.Join(s.DependsOn, ", ")))
+		if len(parts) == maxSummaryRecords {
+			break
+		}
+		deps := s.DependsOn
+		if len(deps) > maxSummaryDependsOn {
+			deps = append(append([]string{}, deps[:maxSummaryDependsOn]...), fmt.Sprintf("+%d more", len(s.DependsOn)-maxSummaryDependsOn))
+		}
+		parts = append(parts, fmt.Sprintf("%s/%s skipped (depends on %s)", s.Hive, s.Key, strings.Join(deps, ", ")))
+	}
+	if more := total - len(parts); more > 0 {
+		parts = append(parts, fmt.Sprintf("and %d more", more))
 	}
 	return fmt.Sprintf("%d record(s) refused and %d skipped: %s", len(r.Refused), len(r.Skipped), strings.Join(parts, "; "))
 }
