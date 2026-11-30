@@ -191,11 +191,6 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 		// now check if we need to update or add new data for this particular hive
 		for _, hiveKey := range orderedSyncKeys(hiveName, newConfigData) {
 			ncd := newConfigData[hiveKey]
-			if state != nil && state.held[hiveName+"/"+hiveKey] {
-				// Already refused or skipped earlier in this push (the
-				// secret, yara and lookup hives are pushed twice).
-				continue
-			}
 			var stored *SyncHiveData
 			if cur, ok := currentConfigData[hiveKey]; ok {
 				stored = &cur
@@ -220,7 +215,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				if state == nil || opts.IsDryRun {
 					return false
 				}
-				deps := state.heldWriteDeps(hiveName, ncd.Data)
+				deps := state.heldWriteDeps(hiveName, hiveKey, ncd.Data)
 				if len(deps) == 0 {
 					return false
 				}
@@ -582,6 +577,11 @@ func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, cur
 			}
 		}
 		if err := org.removeHiveConfigData(HiveArgs{Key: k, PartitionKey: oid, HiveName: hiveName}); err != nil {
+			if state != nil && apiErrorCode(err) == "RECORD_NOT_FOUND" {
+				// Already gone: what the removal was for.
+				orgOps = append(orgOps, op)
+				continue
+			}
 			if state != nil {
 				if code, msg, refused := recordRefusal(err); refused {
 					state.refuse(hiveName, k, SyncRecordRemove, code, msg, &stored)

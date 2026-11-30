@@ -14,22 +14,33 @@ import (
 // record the API refuses, instead of stopping there, and reports every record
 // it did not write in a SyncPushReport.
 //
-// "Refused" means the API judged that one record: its answer is a client error
-// (4xx) that it does not mark as worth retrying. Anything else (a 5xx, a rate
-// limit, an expired or rejected credential, an answer that is not the API's
+// "Refused" means the API judged that one record: a 400 (or 422) carrying the
+// API's error code, such as INVALID, or the hive's validation envelope, that
+// it does not mark as worth retrying. Anything else (a 5xx, a rate limit,
+// missing permissions, a concurrent writer, an answer that is not the API's
 // JSON, a failure reading the hive) still stops the push and is returned as
 // its error, as without the option: a later attempt could get past it, and
 // going on would apply the rest of a config to an org the push cannot see
-// clearly.
+// clearly. In a forced push, a record that is already gone when it is
+// removed (RECORD_NOT_FOUND) counts as removed.
 //
-// A record that depends on a refused one is not written either, and is
-// reported as skipped, so the org never holds half of a change. The
-// dependencies sync knows are the ones it orders by: an investigation_plan
-// record calls checks (`use: template:<name>`, `check: template:<name>`) and
-// uses packs (any other `use: <name>`). A record whose check or pack was
-// refused or skipped in this push is skipped. In a forced push a record is not
-// removed while a record that stays in the org because it was refused or
-// skipped still calls or uses it.
+// A record that depends on a record refused or skipped earlier in the push is
+// not written either, and is reported as skipped. The dependencies sync knows
+// are:
+//   - an investigation_plan record calls checks (`use: template:<name>`,
+//     `check: template:<name>`) and uses packs (any other `use: <name>`);
+//   - any hive record names another one with a `hive://<hive>/<key>` string.
+//
+// Hives are applied in KnownHives order, which puts the records that others
+// use first, so the record used is usually reached before the one using it;
+// a reference to a record of a hive applied later, or between checks that
+// call each other, is not caught, and the hive judges it. The
+// secret, yara and lookup records are the exception: the sections before the
+// hives (extensions, D&R rules, outputs and so on) use them too, and sync
+// cannot tell which, so a refused one of those still stops the push, as
+// without the option. In a forced push a record is not removed while a record
+// that stays in the org because it was refused or skipped still uses it
+// (through its stored version).
 
 // Values of SyncRefusedRecord.Operation and SyncSkippedRecord.Operation.
 const (
@@ -133,16 +144,14 @@ func (s *syncPushState) hold(hive, key string, stored *SyncHiveData) {
 	id := hive + "/" + key
 	s.held[id] = true
 	if stored != nil {
-		s.heldRefs[id] = investigationReferences(hive, stored.Data)
+		s.heldRefs[id] = recordReferences(hive, key, stored.Data)
 	}
 }
 
 func (s *syncPushState) refuse(hive, key, operation, code, msg string, stored *SyncHiveData) {
 	id := hive + "/" + key
 	if s.held[id] {
-		// The secret, yara and lookup hives are pushed twice (before the
-		// resources that use them, then with every hive): report once.
-		return
+		return // a record is reported once
 	}
 	s.hold(hive, key, stored)
 	s.report.Refused = append(s.report.Refused, SyncRefusedRecord{Hive: hive, Key: key, Operation: operation, Code: code, Error: msg})
@@ -159,9 +168,9 @@ func (s *syncPushState) skip(hive, key, operation string, dependsOn []string, st
 
 // heldWriteDeps returns the held records that the desired version of a record
 // calls or uses: a write of the record must wait for them.
-func (s *syncPushState) heldWriteDeps(hive string, data map[string]interface{}) []string {
+func (s *syncPushState) heldWriteDeps(hive, key string, data map[string]interface{}) []string {
 	var out []string
-	for _, ref := range investigationReferences(hive, data) {
+	for _, ref := range recordReferences(hive, key, data) {
 		if s.held[ref] {
 			out = append(out, ref)
 		}
@@ -186,20 +195,59 @@ func (s *syncPushState) heldUsers(hive, key string) []string {
 	return out
 }
 
-// investigationReferences returns, as "<hive>/<key>" sorted, the checks an
-// investigation_plan record calls and the packs it uses. Every other hive's
-// records reference nothing sync knows of.
-func investigationReferences(hive string, data map[string]interface{}) []string {
-	if hive != investigationPlanHive {
-		return nil
+// hiveRefRe is a reference to a hive record in a record's data:
+// hive://<hive>/<key>.
+var hiveRefRe = regexp.MustCompile(`hive://([A-Za-z0-9_.-]+)/([^\s"'\x60/\[\]{}(),]+)`)
+
+// recordReferences returns, as "<hive>/<key>" sorted and without duplicates,
+// the records that record hive/key uses: the checks an investigation_plan
+// record calls and the packs it uses, and every hive://<hive>/<key> its data
+// names. A record never depends on itself.
+func recordReferences(hive, key string, data map[string]interface{}) []string {
+	seen := map[string]bool{}
+	add := func(ref string) {
+		if ref != hive+"/"+key {
+			seen[ref] = true
+		}
 	}
-	checks, packs := investigationRecordRefs(data)
-	out := make([]string, 0, len(checks)+len(packs))
-	for _, c := range checks {
-		out = append(out, investigationPlanHive+"/"+c)
+	if hive == investigationPlanHive {
+		checks, packs := investigationRecordRefs(data)
+		for _, c := range checks {
+			add(investigationPlanHive + "/" + c)
+		}
+		for _, p := range packs {
+			add(investigationPackHive + "/" + p)
+		}
 	}
-	for _, p := range packs {
-		out = append(out, investigationPackHive+"/"+p)
+	var walk func(v interface{})
+	walk = func(v interface{}) {
+		switch t := v.(type) {
+		case string:
+			for _, m := range hiveRefRe.FindAllStringSubmatch(t, -1) {
+				add(m[1] + "/" + m[2])
+			}
+		case map[string]interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		case Dict:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[interface{}]interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		case []interface{}:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(data)
+	out := make([]string, 0, len(seen))
+	for ref := range seen {
+		out = append(out, ref)
 	}
 	sort.Strings(out)
 	return out
@@ -209,22 +257,52 @@ func investigationReferences(hive string, data map[string]interface{}) []string 
 // "lc_error_code:<CODE> - <message>".
 var lcErrorCodeRe = regexp.MustCompile(`^lc_error_code:([A-Za-z0-9_]+)(?:\s+-\s+)?`)
 
-// hiveReasonCodeRe reads the hive's own code at the start of a message, or
-// right after its "<hive>/<key>: " prefix: "[legacy_template_format] ...".
-var hiveReasonCodeRe = regexp.MustCompile(`(?:^|: )\[([a-z][a-z0-9_]*)\]`)
+// hiveReasonCodeRe reads the hive's own code at the start of the message
+// after the API code, or right after its "<hive>/<key>: " prefix:
+// "investigation_plan/x: [legacy_template_format] ...".
+var hiveReasonCodeRe = regexp.MustCompile(`^(?:[^:]*: )?\[([a-z][a-z0-9_]*)\]`)
+
+// notAVerdict are the API error codes that are non-retriable but say nothing
+// about the record's content: the credentials, a concurrent writer, a rate
+// limit, the deployment. A push stops on them, as without the option.
+var notAVerdict = map[string]bool{
+	"UNAUTHORIZED":        true,
+	"AUTH_FAILED":         true,
+	"ETAG_MISMATCH":       true,
+	"RATE_LIMIT_EXCEEDED": true,
+	"UNKNOWN_HIVE":        true,
+	"RECORD_NOT_FOUND":    true,
+}
+
+// apiErrorCode returns the lc_error_code an API error carries, or "".
+func apiErrorCode(err error) string {
+	var restErr RESTError
+	if !errors.As(err, &restErr) {
+		return ""
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal([]byte(restErr.body), &body) != nil {
+		return ""
+	}
+	if m := lcErrorCodeRe.FindStringSubmatch(strings.TrimSpace(body.Error)); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // recordRefusal reports whether err is the API refusing one record, and with
-// which code and message. See the top of this file for what counts.
+// which code and message: a 400 or 422 carrying the API's error code (or the
+// hive's validation envelope), not marked retriable, and not one of
+// notAVerdict. See the top of this file.
 func recordRefusal(err error) (code string, msg string, ok bool) {
 	var restErr RESTError
 	if !errors.As(err, &restErr) {
 		return "", "", false
 	}
-	switch status := restErr.StatusCode(); {
-	case status < 400 || status >= 500,
-		status == http.StatusUnauthorized, // the credentials, not the record
-		status == http.StatusRequestTimeout,
-		status == http.StatusTooManyRequests:
+	if status := restErr.StatusCode(); status != http.StatusBadRequest && status != http.StatusUnprocessableEntity {
+		// 401/403: the credentials; 404: the route; 408/429: transient.
 		return "", "", false
 	}
 	var body struct {
@@ -243,14 +321,15 @@ func recordRefusal(err error) (code string, msg string, ok bool) {
 		// The hive's validation envelope: {"error_code", "error", "path"}.
 		return body.ErrorCode, msg, true
 	}
-	code = fmt.Sprintf("HTTP_%d", restErr.StatusCode())
-	rest := msg
-	if m := lcErrorCodeRe.FindStringSubmatch(msg); m != nil {
-		code = m[1]
-		rest = msg[len(m[0]):]
+	m := lcErrorCodeRe.FindStringSubmatch(msg)
+	if m == nil || notAVerdict[m[1]] {
+		// Not the API's verdict on a record (a gateway answer such as
+		// "site not found"), or one that is not about the record.
+		return "", "", false
 	}
-	if m := hiveReasonCodeRe.FindStringSubmatch(rest); m != nil {
-		code = m[1]
+	code = m[1]
+	if r := hiveReasonCodeRe.FindStringSubmatch(msg[len(m[0]):]); r != nil {
+		code = r[1]
 	}
 	return code, msg, true
 }

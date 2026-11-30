@@ -250,11 +250,14 @@ func TestSyncPushContinueSkipsDependentUpdate(t *testing.T) {
 // A failure that is not a verdict on the record still stops the push.
 func TestSyncPushContinueStillStopsOnOtherFailures(t *testing.T) {
 	for name, reply := range map[string]hiveReply{
-		"retriable 400":   {http.StatusBadRequest, `{"error":"lc_error_code:INVALID - cloudsec_query/b: lookup unavailable","retry":true}`},
-		"server error":    {http.StatusInternalServerError, `{"exception":"boom"}`},
-		"not the API":     {http.StatusBadRequest, `<html>bad gateway</html>`},
-		"no error field":  {http.StatusBadRequest, `{"retry":false}`},
-		"expired session": {http.StatusUnauthorized, `{"error":"lc_error_code:UNAUTHORIZED - token expired"}`},
+		"retriable 400":      {http.StatusBadRequest, `{"error":"lc_error_code:INVALID - cloudsec_query/b: lookup unavailable","retry":true}`},
+		"server error":       {http.StatusInternalServerError, `{"exception":"boom"}`},
+		"not the API":        {http.StatusBadRequest, `<html>bad gateway</html>`},
+		"no error field":     {http.StatusBadRequest, `{"retry":false}`},
+		"expired session":    {http.StatusUnauthorized, `{"error":"lc_error_code:UNAUTHORIZED - token expired"}`},
+		"missing permission": {http.StatusBadRequest, `{"error":"lc_error_code:UNAUTHORIZED - cloudsec_query/b: needs cloudsec.set","retry":false}`},
+		"concurrent writer":  {http.StatusBadRequest, `{"error":"lc_error_code:ETAG_MISMATCH - cloudsec_query/b","retry":false}`},
+		"hive rate limit":    {http.StatusBadRequest, `{"error":"lc_error_code:RATE_LIMIT_EXCEEDED","retry":false}`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ms, org := setupMock(t)
@@ -278,29 +281,82 @@ func TestSyncPushContinueStillStopsOnOtherFailures(t *testing.T) {
 	}
 }
 
-// The secret, yara and lookup hives are pushed twice: a refused secret is
-// written once and reported once.
-func TestSyncPushContinueRefusedSecretReportedOnce(t *testing.T) {
+// The secret, yara and lookup records are used by sections sync cannot see
+// into (D&R rules, outputs, extensions), so a refused one still stops the push,
+// and nothing that may use it is written.
+func TestSyncPushContinueRefusedLookupStillStops(t *testing.T) {
 	ms, org := setupMock(t)
 	log := &hiveReplyLog{}
-	attempts := 0
-	log.install(ms, []string{"secret"}, func(method, hive, key string) (int, string) {
-		if key == "bad" {
-			attempts++
+	log.install(ms, []string{"lookup", "dr-general"}, func(method, hive, key string) (int, string) {
+		if hive == "lookup" && key == "bad" {
 			return http.StatusBadRequest, refusalBody(hive, key)
 		}
 		return 0, ""
 	})
-	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"secret": SyncHiveConfigData{
-		"bad":  {Data: Dict{"secret": "x"}, UsrMtd: UsrMtd{Enabled: true}},
-		"good": {Data: Dict{"secret": "y"}, UsrMtd: UsrMtd{Enabled: true}},
-	}}}
-	_, report, err := org.SyncPushWithReport(cfg, continueOpts("secret"))
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"lookup": SyncHiveConfigData{
+			"bad":  {Data: Dict{"lookup_data": Dict{"x": Dict{}}}, UsrMtd: UsrMtd{Enabled: true}},
+			"good": {Data: Dict{"lookup_data": Dict{"y": Dict{}}}, UsrMtd: UsrMtd{Enabled: true}},
+		},
+		"dr-general": SyncHiveConfigData{
+			"rule": {Data: Dict{"detect": Dict{"op": "lookup", "resource": "hive://lookup/bad"}}, UsrMtd: UsrMtd{Enabled: true}},
+		},
+	}}
+	_, report, err := org.SyncPushWithReport(cfg, continueOpts("lookup", "dr-general"))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lookup/bad: invalid record")
+	require.Empty(t, log.list())
+	require.False(t, report.IsPartial())
+}
+
+// A hive record that names a record refused earlier in the push
+// (hive://<hive>/<key>) is skipped.
+func TestSyncPushContinueSkipsHiveReferences(t *testing.T) {
+	ms, org := setupMock(t)
+	log := &hiveReplyLog{}
+	log.install(ms, []string{"cloud_sensor", "external_adapter"}, func(method, hive, key string) (int, string) {
+		if hive == "cloud_sensor" && key == "bad" {
+			return http.StatusBadRequest, refusalBody(hive, key)
+		}
+		return 0, ""
+	})
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"cloud_sensor": SyncHiveConfigData{
+			"bad": {Data: Dict{"n": "bad"}, UsrMtd: UsrMtd{Enabled: true}},
+		},
+		"external_adapter": SyncHiveConfigData{
+			"uses-bad": {Data: Dict{"cfg": []interface{}{Dict{"src": "hive://cloud_sensor/bad"}}}, UsrMtd: UsrMtd{Enabled: true}},
+			"other":    {Data: Dict{"src": "hive://cloud_sensor/fine"}, UsrMtd: UsrMtd{Enabled: true}},
+		},
+	}}
+	_, report, err := org.SyncPushWithReport(cfg, continueOpts("cloud_sensor", "external_adapter"))
 	require.NoError(t, err)
-	require.Equal(t, 1, attempts)
-	require.Equal(t, []string{"POST secret/good"}, log.list())
-	require.Len(t, report.Refused, 1)
-	require.Equal(t, "bad", report.Refused[0].Key)
+	require.Equal(t, []string{"POST external_adapter/other"}, log.list())
+	require.Equal(t, []SyncSkippedRecord{{Hive: "external_adapter", Key: "uses-bad", Operation: SyncRecordAdd,
+		DependsOn: []string{"cloud_sensor/bad"}}}, report.Skipped)
+}
+
+// A push that stops on another failure after refusing records names both.
+func TestSyncPushRefusalThenFailureNamesBoth(t *testing.T) {
+	ms, org := setupMock(t)
+	(&hiveReplyLog{}).install(ms, []string{"cloudsec_query"}, func(method, hive, key string) (int, string) {
+		switch key {
+		case "a":
+			return http.StatusBadRequest, refusalBody(hive, key)
+		case "b":
+			return http.StatusInternalServerError, `{"exception":"boom"}`
+		}
+		return 0, ""
+	})
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"cloudsec_query": SyncHiveConfigData{
+		"a": {Data: Dict{"n": "a"}, UsrMtd: UsrMtd{Enabled: true}},
+		"b": {Data: Dict{"n": "b"}, UsrMtd: UsrMtd{Enabled: true}},
+	}}}
+	_, err := org.SyncPush(cfg, continueOpts("cloudsec_query"))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrSyncRecordsNotApplied)
+	require.Contains(t, err.Error(), "boom")
+	require.Contains(t, err.Error(), "cloudsec_query/a refused (INVALID)")
 }
 
 // A forced push keeps a record that a held record still calls, reports a
@@ -309,15 +365,20 @@ func TestSyncPushContinueForcedRemovals(t *testing.T) {
 	ms, org := setupMock(t)
 	ms.HiveStore["investigation_plan/"+testOID] = map[string]HiveData{
 		// a-alert stays (its update is refused) and its stored version calls y-check.
-		"a-alert": {Data: Dict{"yaml": alertSource("a-alert", "y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-a"}},
-		"y-check": {Data: Dict{"yaml": checkSource("y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-y"}},
-		"stuck":   {Data: Dict{"yaml": "kind: alert\nname: stuck\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-s"}},
-		"gone":    {Data: Dict{"yaml": "kind: alert\nname: gone\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-g"}},
+		"a-alert":  {Data: Dict{"yaml": alertSource("a-alert", "y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-a"}},
+		"y-check":  {Data: Dict{"yaml": checkSource("y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-y"}},
+		"stuck":    {Data: Dict{"yaml": "kind: alert\nname: stuck\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-s"}},
+		"gone":     {Data: Dict{"yaml": "kind: alert\nname: gone\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-g"}},
+		"vanished": {Data: Dict{"yaml": "kind: alert\nname: vanished\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-v"}},
 	}
 	log := &hiveReplyLog{}
 	log.install(ms, []string{"investigation_plan"}, func(method, hive, key string) (int, string) {
 		if (method == http.MethodPost && key == "a-alert") || (method == http.MethodDelete && key == "stuck") {
 			return http.StatusBadRequest, refusalBody(hive, key)
+		}
+		if method == http.MethodDelete && key == "vanished" {
+			// Another writer removed it after the listing.
+			return http.StatusBadRequest, `{"error":"lc_error_code:RECORD_NOT_FOUND","retry":false}`
 		}
 		return 0, ""
 	})
@@ -326,9 +387,10 @@ func TestSyncPushContinueForcedRemovals(t *testing.T) {
 	}}}
 	opts := continueOpts("investigation_plan")
 	opts.IsForce = true
-	_, report, err := org.SyncPushWithReport(cfg, opts)
+	ops, report, err := org.SyncPushWithReport(cfg, opts)
 	require.NoError(t, err)
 	require.Equal(t, []string{"DELETE investigation_plan/gone"}, log.list())
+	require.Contains(t, opNames(ops), "investigation_plan/vanished add=false rm=true", "a record already gone counts as removed")
 	require.Equal(t, []SyncRefusedRecord{
 		{Hive: "investigation_plan", Key: "a-alert", Operation: SyncRecordUpdate, Code: "INVALID", Error: "lc_error_code:INVALID - investigation_plan/a-alert: invalid record"},
 		{Hive: "investigation_plan", Key: "stuck", Operation: SyncRecordRemove, Code: "INVALID", Error: "lc_error_code:INVALID - investigation_plan/stuck: invalid record"},
@@ -369,9 +431,17 @@ func TestRecordRefusal(t *testing.T) {
 		{"api code only", 400, `{"error":"lc_error_code:INVALID - dr-general/x: invalid rule","retry":false}`, true, "INVALID"},
 		{"no retry field", 400, `{"error":"lc_error_code:INVALID - x/y: bad"}`, true, "INVALID"},
 		{"policy envelope", 400, `{"error_code":"policy_enum","error":"unsupported field value","path":"/autonomy/x"}`, true, "policy_enum"},
-		{"permission", 403, `{"error":"lc_error_code:UNAUTHORIZED - access to oid requires investigation_plan.set"}`, true, "UNAUTHORIZED"},
-		{"plain message", 400, `{"error":"missing_arg"}`, true, "HTTP_400"},
+		{"unprocessable", 422, `{"error":"lc_error_code:INVALID - x/y: bad"}`, true, "INVALID"},
 		{"bracket later in text is not a code", 400, `{"error":"lc_error_code:INVALID - x/y: value [a_b] not allowed"}`, true, "INVALID"},
+		{"bracket after a later colon is not a code", 400, `{"error":"lc_error_code:INVALID - x/y: field foo: [bar] wrong"}`, true, "INVALID"},
+		{"permission at the gateway", 403, `{"error":"lc_error_code:UNAUTHORIZED - access to oid requires investigation_plan.set"}`, false, ""},
+		{"permission in the hive", 400, `{"error":"lc_error_code:UNAUTHORIZED - x/y: needs investigation_plan.activate","retry":false}`, false, ""},
+		{"concurrent writer", 400, `{"error":"lc_error_code:ETAG_MISMATCH - x/y","retry":false}`, false, ""},
+		{"hive rate limit", 400, `{"error":"lc_error_code:RATE_LIMIT_EXCEEDED","retry":false}`, false, ""},
+		{"unknown hive", 400, `{"error":"lc_error_code:UNKNOWN_HIVE - nope","retry":false}`, false, ""},
+		{"record gone", 400, `{"error":"lc_error_code:RECORD_NOT_FOUND","retry":false}`, false, ""},
+		{"gateway message without a code", 400, `{"error":"site not found"}`, false, ""},
+		{"not found route", 404, `{"error":"lc_error_code:INVALID - x"}`, false, ""},
 		{"retriable", 400, `{"error":"lc_error_code:INVALID - x","retry":true}`, false, ""},
 		{"unauthorized session", 401, `{"error":"lc_error_code:UNAUTHORIZED - expired"}`, false, ""},
 		{"rate limit", 429, `{"error":"slow down"}`, false, ""},
@@ -395,6 +465,13 @@ func TestInvestigationRecordRefs(t *testing.T) {
 		"on_lease_end:\n  check: template:c2\n"})
 	require.Equal(t, []string{"c1", "c2"}, checks)
 	require.Equal(t, []string{"p1"}, packs)
+	require.Equal(t, []string{"investigation_pack/p1", "investigation_plan/c1", "investigation_plan/c2", "secret/k"},
+		recordReferences("investigation_plan", "self", Dict{"yaml": "kind: alert\ngather:\n  a:\n    use: template:c1\n  b:\n    use: p1\n" +
+			"  c:\n    use: template:self\n    args: {key: \"hive://secret/k\"}\non_lease_end:\n  check: template:c2\n"}))
+	require.Equal(t, []string{"lookup/l", "secret/s"}, recordReferences("dr-general", "r", Dict{
+		"detect": Dict{"resource": "hive://lookup/l"}, "respond": []interface{}{map[string]interface{}{"k": "[[hive://secret/s]]"}},
+		"self": "hive://dr-general/r",
+	}))
 	checks, packs = investigationRecordRefs(Dict{"yaml": ":\n\t- not yaml {"})
 	require.Empty(t, checks)
 	require.Empty(t, packs)

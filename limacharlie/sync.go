@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"os"
@@ -1121,8 +1122,16 @@ func LocalFileIncludeLoader(parent string, toInclude string) ([]byte, error) {
 // SyncPushWithReport to get them as a list instead.
 func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyncOperation, error) {
 	ops, report, err := org.SyncPushWithReport(conf, options)
-	if err == nil && report.IsPartial() {
-		err = &SyncRecordsNotAppliedError{Report: report}
+	if report.IsPartial() {
+		notApplied := &SyncRecordsNotAppliedError{Report: report}
+		if err == nil {
+			err = notApplied
+		} else {
+			// The push stopped on another failure after some refusals:
+			// name both, so a caller does not learn of the refusals only
+			// on the next run.
+			err = errors.Join(err, notApplied)
+		}
 	}
 	return ops, err
 }
@@ -1153,7 +1162,11 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 			justOne := orgSyncHives{
 				hive: conf.Hives[hive],
 			}
-			newOps, err := org.syncHive(justOne, options, state)
+			// Strict even when the push continues past refused records:
+			// the sections that follow (extensions, D&R rules, outputs,
+			// other hives) use these records, and sync cannot tell which,
+			// so a refused one stops the push here as it always did.
+			newOps, err := org.syncHive(justOne, options, nil)
 			ops = append(ops, newOps...)
 			if err != nil {
 				return ops, fmt.Errorf("sync_hives %q: %+v ", hive, err)
