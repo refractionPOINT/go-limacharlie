@@ -176,6 +176,10 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 
 	var orgOps []OrgSyncOperation
 	var deferredRemovals []func() error
+	// With a state, every hive's stale records are collected here, in the
+	// reverse of the apply order, and removed after all writes (see
+	// removeStaleInOrder).
+	var staleByHive [][]staleRecord
 	for _, hiveName := range orderedSyncHiveNames(hiveConfigData) {
 		newConfigData := hiveConfigData[hiveName]
 
@@ -316,18 +320,22 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 
 		// now that keys have been added or updated for this hive
 		// identify what keys should be removed
+		if state != nil {
+			// A push that continues past refused records removes nothing
+			// until every hive is written: a record refused in a later hive
+			// may still use a record of an earlier one, which then must stay.
+			staleByHive = append(staleByHive, staleRecordsOf(hiveName, currentConfigData, newConfigData, opts))
+			continue
+		}
 		removeStale := func() error {
 			var err error
-			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps, state)
+			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps)
 			return err
 		}
-		if state != nil || isInvestigationSyncHive(hiveName) {
+		if isInvestigationSyncHive(hiveName) {
 			// A template may use a pack, so what the other hives wrote is
 			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives). A push that
-			// continues past refused records defers every hive's removals
-			// so: a record refused in a later hive may still use a record
-			// of an earlier one, which then must stay.
+			// reverse of the apply order (see KnownHives).
 			deferredRemovals = append(deferredRemovals, removeStale)
 			continue
 		}
@@ -339,6 +347,119 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 		if err := deferredRemovals[i](); err != nil {
 			return orgOps, err
 		}
+	}
+	if state != nil {
+		var stale []staleRecord
+		for i := len(staleByHive) - 1; i >= 0; i-- {
+			stale = append(stale, staleByHive[i]...)
+		}
+		return org.removeStaleInOrder(orgInfo.OID, usersFirst(stale), opts, orgOps, state)
+	}
+	return orgOps, nil
+}
+
+// staleRecord is a record a forced push removes: in the org, not in the config.
+type staleRecord struct {
+	hive   string
+	key    string
+	stored SyncHiveData
+}
+
+// staleRecordsOf returns the records of a hive that the new configuration does
+// not name and whose tags match the tag filter, in the hive's removal order.
+func staleRecordsOf(hive string, current, desired SyncHiveConfigData, opts SyncOptions) []staleRecord {
+	var out []staleRecord
+	for _, k := range orderedStaleKeys(hive, current, desired) {
+		if len(opts.Tags) != 0 && !slicesContainSameItems(current[k].UsrMtd.Tags, opts.Tags) {
+			continue
+		}
+		out = append(out, staleRecord{hive: hive, key: k, stored: current[k]})
+	}
+	return out
+}
+
+// usersFirst orders stale records so that a record comes before every stale
+// record it uses (recordReferences of its stored version): a removal refused
+// or skipped then holds what it uses before that comes up. Among the records
+// that are ready the first of the given order goes first; records that use
+// each other (a cycle) are released in the given order.
+func usersFirst(stale []staleRecord) []staleRecord {
+	index := make(map[string]int, len(stale))
+	for i, r := range stale {
+		index[r.hive+"/"+r.key] = i
+	}
+	uses := make([][]int, len(stale))
+	waiting := make([]int, len(stale)) // users of i not removed yet
+	for i, r := range stale {
+		for _, ref := range recordReferences(r.hive, r.key, r.stored.Data) {
+			if j, ok := index[ref]; ok {
+				uses[i] = append(uses[i], j)
+				waiting[j]++
+			}
+		}
+	}
+	out := make([]staleRecord, 0, len(stale))
+	done := make([]bool, len(stale))
+	for len(out) < len(stale) {
+		next := -1
+		for i := range stale {
+			if !done[i] && waiting[i] == 0 {
+				next = i
+				break
+			}
+		}
+		if next == -1 { // every record left is used by another one left
+			for i := range stale {
+				if !done[i] {
+					next = i
+					break
+				}
+			}
+		}
+		done[next] = true
+		out = append(out, stale[next])
+		for _, j := range uses[next] {
+			waiting[j]--
+		}
+	}
+	return out
+}
+
+// removeStaleInOrder removes stale records in the given order, for a push that
+// continues past refused records: a record that a held record (refused or
+// skipped, in a write or a removal before it) still uses stays and is reported
+// as skipped, a refused removal is reported and the others go on, and a record
+// already gone counts as removed.
+func (org *Organization) removeStaleInOrder(oid string, stale []staleRecord, opts SyncOptions, orgOps []OrgSyncOperation, state *syncPushState) ([]OrgSyncOperation, error) {
+	for _, r := range stale {
+		op := OrgSyncOperation{
+			ElementType: OrgSyncOperationElementType.Hives,
+			ElementName: r.hive + "/" + r.key,
+			IsAdded:     false,
+			IsRemoved:   true,
+		}
+		if opts.IsDryRun {
+			orgOps = append(orgOps, op)
+			continue
+		}
+		stored := r.stored
+		if users := state.heldUsers(r.hive, r.key); len(users) != 0 {
+			state.skip(r.hive, r.key, SyncRecordRemove, users, &stored)
+			continue
+		}
+		if err := org.removeHiveConfigData(HiveArgs{Key: r.key, PartitionKey: oid, HiveName: r.hive}); err != nil {
+			if apiErrorCode(err) == "RECORD_NOT_FOUND" {
+				// Already gone: what the removal was for.
+				orgOps = append(orgOps, op)
+				continue
+			}
+			if code, msg, refused := recordRefusal(err); refused {
+				state.refuse(r.hive, r.key, SyncRecordRemove, code, msg, &stored)
+				continue
+			}
+			return orgOps, err
+		}
+		orgOps = append(orgOps, op)
 	}
 	return orgOps, nil
 }
@@ -551,13 +672,9 @@ func (org *Organization) writeInvestigationHive(ha HiveArgs, hd SyncHiveData, et
 
 // removeStaleHiveRecords removes the records of a hive that the new
 // configuration does not name, honoring the tag filter and dry run. It returns
-// orgOps extended with what it did (or would do).
-//
-// With a state (the push continues past refused records), a record that a
-// held record's stored version still calls or uses is not removed and is
-// reported as skipped, and a removal the API refuses is reported and the
-// others go on.
-func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, current, desired SyncHiveConfigData, opts SyncOptions, orgOps []OrgSyncOperation, state *syncPushState) ([]OrgSyncOperation, error) {
+// orgOps extended with what it did (or would do). It stops at the first failed
+// removal; a push that continues past refused records uses removeStaleInOrder.
+func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, current, desired SyncHiveConfigData, opts SyncOptions, orgOps []OrgSyncOperation) ([]OrgSyncOperation, error) {
 	for _, k := range orderedStaleKeys(hiveName, current, desired) {
 		op := OrgSyncOperation{
 			ElementType: OrgSyncOperationElementType.Hives,
@@ -577,25 +694,7 @@ func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, cur
 			continue
 		}
 
-		stored := current[k]
-		if state != nil {
-			if users := state.heldUsers(hiveName, k); len(users) != 0 {
-				state.skip(hiveName, k, SyncRecordRemove, users, &stored)
-				continue
-			}
-		}
 		if err := org.removeHiveConfigData(HiveArgs{Key: k, PartitionKey: oid, HiveName: hiveName}); err != nil {
-			if state != nil && apiErrorCode(err) == "RECORD_NOT_FOUND" {
-				// Already gone: what the removal was for.
-				orgOps = append(orgOps, op)
-				continue
-			}
-			if state != nil {
-				if code, msg, refused := recordRefusal(err); refused {
-					state.refuse(hiveName, k, SyncRecordRemove, code, msg, &stored)
-					continue
-				}
-			}
 			return orgOps, err
 		}
 		orgOps = append(orgOps, op)
