@@ -664,6 +664,12 @@ func (org *Organization) syncFetchResources() (orgSyncResources, error) {
 
 	resources := orgSyncResources{}
 	for category, names := range orgResources {
+		// Legacy service subscriptions cannot be synced any more (SyncPush
+		// rejects them), so a fetch leaves them out; otherwise a fetched
+		// config could not be pushed back.
+		if category == ResourceCategories.Replicant || category == ResourceCategories.Service {
+			continue
+		}
 		resourceNames := []string{}
 		for name := range names {
 			resourceNames = append(resourceNames, name)
@@ -825,12 +831,13 @@ func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyn
 func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
 	ops := []OrgSyncOperation{}
 
-	who, err := org.client.WhoAmI()
-	if err != nil {
+	// Checked first: it needs nothing from the API.
+	if err := rejectLegacyServices(legacyServiceConfig(conf)); err != nil {
 		return ops, err
 	}
 
-	if err := rejectLegacyServices(legacyServiceConfig(conf)); err != nil {
+	who, err := org.client.WhoAmI()
+	if err != nil {
 		return ops, err
 	}
 

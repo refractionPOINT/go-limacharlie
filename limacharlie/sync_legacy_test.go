@@ -39,11 +39,14 @@ func TestSyncPushRejectsLegacyServiceConfig(t *testing.T) {
 				assert.Equal(t, tc.want, legacyErr.What)
 				assert.Contains(t, err.Error(), "use extensions instead")
 			}
-			// Nothing was subscribed or written.
+			// Rejected before any write: only reads (if anything) reached the API.
+			for _, call := range ms.Calls() {
+				assert.Equal(t, "GET", call.Method, "unexpected write %s %s", call.Method, call.Path)
+			}
 			res, err := org.Resources()
 			require.NoError(t, err)
 			assert.Empty(t, res[ResourceCategories.Replicant])
-			_ = ms
+			assert.Empty(t, res[ResourceCategories.Service])
 		})
 	}
 }
@@ -82,4 +85,26 @@ func TestMergeKeepsLegacySectionsSoPushStillRejects(t *testing.T) {
 	require.NoError(t, yaml.Unmarshal([]byte("version: 3\nintegrity:\n  r1: {patterns: [/x]}\n"), &b))
 	merged := a.Merge(b)
 	assert.Equal(t, []string{"integrity"}, legacyServiceConfig(merged))
+}
+
+// A config fetched from an org that still holds a legacy subscription must be
+// pushable again: the fetch leaves the legacy categories out.
+func TestSyncFetchOmitsLegacyResourcesSoRoundTripPushes(t *testing.T) {
+	_, org := setupMock(t)
+	require.NoError(t, org.ResourceSubscribe("responder", ResourceCategories.Replicant))
+	require.NoError(t, org.ResourceSubscribe("vt", ResourceCategories.API))
+	// An org that only unsubscribed keeps an empty category.
+	require.NoError(t, org.ResourceSubscribe("tmp", ResourceCategories.Replicant))
+	require.NoError(t, org.ResourceUnsubscribe("tmp", ResourceCategories.Replicant))
+
+	conf, err := org.SyncFetch(SyncAll())
+	require.NoError(t, err)
+	assert.NotContains(t, conf.Resources, ResourceCategories.Replicant)
+	assert.NotContains(t, conf.Resources, ResourceCategories.Service)
+	assert.Contains(t, conf.Resources, ResourceCategories.API)
+
+	opts := SyncAll()
+	opts.IsDryRun = true
+	_, err = org.SyncPush(conf, opts)
+	assert.NoError(t, err)
 }
