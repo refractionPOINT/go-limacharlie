@@ -1405,7 +1405,6 @@ func TestMockIntegration_FullWorkflow(t *testing.T) {
 
 // --- Extension requests ---
 
-
 // --- Pre-populated state ---
 
 func TestMockPrePopulated(t *testing.T) {
