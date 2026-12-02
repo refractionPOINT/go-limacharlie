@@ -41,14 +41,20 @@ type SyncOptions struct {
 	SyncOutputs          bool            `json:"sync_outputs"`
 	SyncResources        bool            `json:"sync_resources"`
 	SyncExtensions       bool            `json:"sync_extensions"`
-	SyncIntegrity        bool            `json:"sync_integrity"`
 	SyncFPRules          bool            `json:"sync_fp"`
-	SyncExfil            bool            `json:"sync_exfil"`
-	SyncArtifacts        bool            `json:"sync_artifacts"`
 	SyncOrgValues        bool            `json:"sync_org_values"`
 	SyncHives            map[string]bool `json:"sync_hives"`
 	SyncInstallationKeys bool            `json:"sync_installation_keys"`
-	SyncYara             bool            `json:"sync_yara"`
+
+	// Deprecated: the legacy integrity, exfil, artifact (logging) and yara
+	// services were retired and SyncFetch fails when one of these is set.
+	// The fields stay so callers that still set them keep compiling and
+	// get a clear error. Use the extensions (ext-integrity, ext-exfil,
+	// ext-artifact, ext-yara) and the hives they own instead.
+	SyncIntegrity bool `json:"sync_integrity"`
+	SyncExfil     bool `json:"sync_exfil"`
+	SyncArtifacts bool `json:"sync_artifacts"`
+	SyncYara      bool `json:"sync_yara"`
 
 	// SkipUnauthorizedHives makes SyncFetch leave out any hive in SyncHives
 	// that the credentials in use are not permitted to read, instead of
@@ -120,13 +126,9 @@ func SyncAll() SyncOptions {
 		SyncOutputs:          true,
 		SyncResources:        true,
 		SyncExtensions:       true,
-		SyncIntegrity:        true,
 		SyncFPRules:          true,
-		SyncExfil:            true,
-		SyncArtifacts:        true,
 		SyncOrgValues:        true,
 		SyncInstallationKeys: true,
-		SyncYara:             true,
 		SyncHives: map[string]bool{
 			"acl":                  true,
 			"dr-general":           true,
@@ -227,129 +229,20 @@ func (r OrgSyncFPRule) DetectionEquals(fpRule FPRule) bool {
 	return string(orgRuleDetectionBytes) == string(fpRuleDetectionBytes)
 }
 
-type OrgSyncIntegrityRule struct {
-	Patterns  []string `json:"patterns" yaml:"patterns"`
-	Tags      []string `json:"tags" yaml:"tags"`
-	Platforms []string `json:"platforms" yaml:"platforms"`
-}
-
-func (oir OrgSyncIntegrityRule) EqualsContent(ir IntegrityRule) bool {
-	orgRulePatterns := oir.Patterns
-	if orgRulePatterns == nil {
-		orgRulePatterns = []string{}
-	}
-	orgRuleTags := oir.Tags
-	if orgRuleTags == nil {
-		orgRuleTags = []string{}
-	}
-	orgRulePlatforms := oir.Platforms
-	if orgRulePlatforms == nil {
-		orgRulePlatforms = []string{}
-	}
-	bytes, err := json.Marshal(Dict{
-		"patterns":  orgRulePatterns,
-		"tags":      orgRuleTags,
-		"platforms": orgRulePlatforms,
-	})
-	if err != nil {
-		return false
-	}
-
-	rulePattern := ir.Patterns
-	if rulePattern == nil {
-		rulePattern = []string{}
-	}
-	ruleTags := ir.Filters.Tags
-	if ruleTags == nil {
-		ruleTags = []string{}
-	}
-	rulePlatforms := ir.Filters.Platforms
-	if rulePlatforms == nil {
-		rulePlatforms = []string{}
-	}
-	otherBytes, err := json.Marshal(Dict{
-		"patterns":  rulePattern,
-		"tags":      ruleTags,
-		"platforms": rulePlatforms,
-	})
-	if err != nil {
-		return false
-	}
-	return string(bytes) == string(otherBytes)
-}
-
-type OrgSyncArtifactRule struct {
-	IsIgnoreCert   bool     `json:"is_ignore_cert" yaml:"is_ignore_cert"`
-	IsDeleteAfter  bool     `json:"is_delete_after" yaml:"is_delete_after"`
-	DaysRetentions uint     `json:"days_retention" yaml:"days_retention"`
-	Patterns       []string `json:"patterns" yaml:"patterns"`
-	Tags           []string `json:"tags" yaml:"tags"`
-	Platforms      []string `json:"platforms" yaml:"platforms"`
-}
-
-func (oar OrgSyncArtifactRule) ToArtifactRule() ArtifactRule {
-	return ArtifactRule{
-		IsIgnoreCert:   oar.IsIgnoreCert,
-		IsDeleteAfter:  oar.IsDeleteAfter,
-		DaysRetentions: oar.DaysRetentions,
-		Patterns:       oar.Patterns,
-		Filters: ArtifactRuleFilter{
-			Tags:      oar.Tags,
-			Platforms: oar.Platforms,
-		},
-	}
-}
-
-func (oar OrgSyncArtifactRule) FromArtifactRule(artifact ArtifactRule) OrgSyncArtifactRule {
-	oar.IsIgnoreCert = artifact.IsIgnoreCert
-	oar.IsDeleteAfter = artifact.IsDeleteAfter
-	oar.DaysRetentions = artifact.DaysRetentions
-	oar.Patterns = artifact.Patterns
-	oar.Tags = artifact.Filters.Tags
-	oar.Platforms = artifact.Filters.Platforms
-	return oar
-}
-
-func (oar OrgSyncArtifactRule) ToJson() ([]byte, error) {
-	if oar.Patterns == nil {
-		oar.Patterns = []string{}
-	}
-	if oar.Tags == nil {
-		oar.Tags = []string{}
-	}
-	if oar.Platforms == nil {
-		oar.Platforms = []string{}
-	}
-	return json.Marshal(oar)
-}
-
-func (oar OrgSyncArtifactRule) EqualsContent(artifact ArtifactRule) bool {
-	bytes, err := oar.ToJson()
-	if err != nil {
-		return false
-	}
-	otherBytes, err := OrgSyncArtifactRule{}.FromArtifactRule(artifact).ToJson()
-	if err != nil {
-		return false
-	}
-	return string(bytes) == string(otherBytes)
-}
-
 type orgSyncResources = map[ResourceName][]string
 type orgSyncExtensions = []ExtensionName
 type orgSyncDRRules = map[DRRuleName]CoreDRRule
 type orgSyncFPRules = map[FPRuleName]OrgSyncFPRule
 type orgSyncOutputs = map[OutputName]OutputConfig
-type orgSyncIntegrityRules = map[IntegrityRuleName]OrgSyncIntegrityRule
-type orgSyncExfilRules = ExfilRulesType
-type orgSyncArtifacts = map[ArtifactRuleName]OrgSyncArtifactRule
 type orgSyncOrgValues = map[OrgValueName]OrgValue
 type orgSyncHives = map[HiveName]map[HiveKey]SyncHiveData
 type orgSyncInstallationKeys = map[InstallationKeyName]InstallationKey
-type orgSyncYara = struct {
-	Rules   map[YaraRuleName]YaraRule     `json:"rules,omitempty" yaml:"rules,omitempty"`
-	Sources map[YaraSourceName]YaraSource `json:"sources,omitempty" yaml:"sources,omitempty"`
-}
+
+// orgSyncLegacySection holds a config section for a legacy service that was
+// retired (integrity, exfil, artifact, yara). It is only parsed so that a
+// config still carrying one fails with a clear error instead of being
+// silently ignored.
+type orgSyncLegacySection = map[string]interface{}
 
 type OrgConfig struct {
 	Version          int                     `json:"version" yaml:"version"`
@@ -359,13 +252,13 @@ type OrgConfig struct {
 	DRRules          orgSyncDRRules          `json:"rules,omitempty" yaml:"rules,omitempty"`
 	FPRules          orgSyncFPRules          `json:"fps,omitempty" yaml:"fps,omitempty"`
 	Outputs          orgSyncOutputs          `json:"outputs,omitempty" yaml:"outputs,omitempty"`
-	Integrity        orgSyncIntegrityRules   `json:"integrity,omitempty" yaml:"integrity,omitempty"`
-	Exfil            *orgSyncExfilRules      `json:"exfil,omitempty" yaml:"exfil,omitempty"`
-	Artifacts        orgSyncArtifacts        `json:"artifact,omitempty" yaml:"artifact,omitempty"`
+	Integrity        orgSyncLegacySection    `json:"integrity,omitempty" yaml:"integrity,omitempty"`
+	Exfil            orgSyncLegacySection    `json:"exfil,omitempty" yaml:"exfil,omitempty"`
+	Artifacts        orgSyncLegacySection    `json:"artifact,omitempty" yaml:"artifact,omitempty"`
 	OrgValues        orgSyncOrgValues        `json:"org-value,omitempty" yaml:"org-value,omitempty"`
 	Hives            orgSyncHives            `json:"hives,omitempty" yaml:"hives,omitempty"`
 	InstallationKeys orgSyncInstallationKeys `json:"installation_keys,omitempty" yaml:"installation_keys,omitempty"`
-	Yara             *orgSyncYara            `json:"yara,omitempty" yaml:"yara,omitempty"`
+	Yara             orgSyncLegacySection    `json:"yara,omitempty" yaml:"yara,omitempty"`
 }
 
 type orgConfigRaw OrgConfig
@@ -412,14 +305,30 @@ func (o OrgConfig) Merge(conf OrgConfig) OrgConfig {
 	o.DRRules = o.mergeDRRules(conf.DRRules)
 	o.FPRules = o.mergeFPRules(conf.FPRules)
 	o.Outputs = o.mergeOutputs(conf.Outputs)
-	o.Integrity = o.mergeIntegrity(conf.Integrity)
-	o.Exfil = o.mergeExfil(conf.Exfil)
-	o.Artifacts = o.mergeArtifacts(conf.Artifacts)
+	o.Integrity = mergeLegacySection(o.Integrity, conf.Integrity)
+	o.Exfil = mergeLegacySection(o.Exfil, conf.Exfil)
+	o.Artifacts = mergeLegacySection(o.Artifacts, conf.Artifacts)
 	o.OrgValues = o.mergeOrgValues(conf.OrgValues)
 	o.Hives = o.mergeHives(conf.Hives)
 	o.InstallationKeys = o.mergeInstallationKeys(conf.InstallationKeys)
-	o.Yara = o.mergeYara(conf.Yara)
+	o.Yara = mergeLegacySection(o.Yara, conf.Yara)
 	return o
+}
+
+// mergeLegacySection keeps the content of both sections so a merged config
+// still reports the legacy section when pushed.
+func mergeLegacySection(a, b orgSyncLegacySection) orgSyncLegacySection {
+	if a == nil && b == nil {
+		return nil
+	}
+	n := orgSyncLegacySection{}
+	for k, v := range a {
+		n[k] = v
+	}
+	for k, v := range b {
+		n[k] = v
+	}
+	return n
 }
 
 func (a OrgConfig) mergeResources(b orgSyncResources) orgSyncResources {
@@ -506,20 +415,6 @@ func (a OrgConfig) mergeOutputs(b orgSyncOutputs) orgSyncOutputs {
 	return n
 }
 
-func (a OrgConfig) mergeIntegrity(b orgSyncIntegrityRules) orgSyncIntegrityRules {
-	if a.Integrity == nil && b == nil {
-		return nil
-	}
-	n := orgSyncIntegrityRules{}
-	for k, v := range a.Integrity {
-		n[k] = v
-	}
-	for k, v := range b {
-		n[k] = v
-	}
-	return n
-}
-
 func (a OrgConfig) mergeHives(hiveConfig orgSyncHives) orgSyncHives {
 	if a.Hives == nil && hiveConfig == nil {
 		return orgSyncHives{}
@@ -556,91 +451,8 @@ func (a OrgConfig) mergeInstallationKeys(ikeys orgSyncInstallationKeys) orgSyncI
 	return nk
 }
 
-func (a OrgConfig) mergeYara(yara *orgSyncYara) *orgSyncYara {
-	ny := &orgSyncYara{}
-	if a.Yara != nil && a.Yara.Sources != nil && yara != nil && yara.Sources != nil {
-		ny.Sources = map[YaraSourceName]YaraSource{}
-		for k, v := range a.Yara.Sources {
-			ny.Sources[k] = v
-		}
-		if yara != nil {
-			for k, v := range yara.Sources {
-				ny.Sources[k] = v
-			}
-		}
-	}
-	if a.Yara != nil && a.Yara.Rules != nil && yara != nil && yara.Rules != nil {
-		ny.Rules = map[YaraRuleName]YaraRule{}
-		for k, v := range a.Yara.Rules {
-			ny.Rules[k] = v
-		}
-		if yara != nil {
-			for k, v := range yara.Rules {
-				ny.Rules[k] = v
-			}
-		}
-	}
-
-	return yara
-}
-
 func IsInterfaceNil(v interface{}) bool {
 	return v == nil || reflect.ValueOf(v).Kind() == reflect.Ptr && reflect.ValueOf(v).IsNil()
-}
-
-func (a OrgConfig) mergeExfil(b *orgSyncExfilRules) *orgSyncExfilRules {
-	if IsInterfaceNil(a.Exfil) && IsInterfaceNil(b) {
-		return nil
-	}
-	if IsInterfaceNil(a.Exfil) {
-		a.Exfil = &orgSyncExfilRules{}
-	}
-	if IsInterfaceNil(b) {
-		b = &orgSyncExfilRules{}
-	}
-	n := &orgSyncExfilRules{}
-	if a.Exfil.Performance != nil || b.Performance != nil {
-		n.Performance = Dict{}
-		for k, v := range a.Exfil.Performance {
-			n.Performance[k] = v
-		}
-		for k, v := range b.Performance {
-			n.Performance[k] = v
-		}
-	}
-	if a.Exfil.Events != nil || b.Events != nil {
-		n.Events = map[string]ExfilRuleEvent{}
-		for k, v := range a.Exfil.Events {
-			n.Events[k] = v
-		}
-		for k, v := range b.Events {
-			n.Events[k] = v
-		}
-	}
-	if a.Exfil.Watches != nil || b.Watches != nil {
-		n.Watches = map[string]ExfilRuleWatch{}
-		for k, v := range a.Exfil.Watches {
-			n.Watches[k] = v
-		}
-		for k, v := range b.Watches {
-			n.Watches[k] = v
-		}
-	}
-	return n
-}
-
-func (a OrgConfig) mergeArtifacts(b orgSyncArtifacts) orgSyncArtifacts {
-	if a.Artifacts == nil && b == nil {
-		return nil
-	}
-	n := orgSyncArtifacts{}
-	for k, v := range a.Artifacts {
-		n[k] = v
-	}
-	for k, v := range b {
-		n[k] = v
-	}
-	return n
 }
 
 func (a OrgConfig) mergeOrgValues(b orgSyncOrgValues) orgSyncOrgValues {
@@ -663,31 +475,19 @@ var OrgSyncOperationElementType = struct {
 	Output          string
 	Resource        string
 	Extension       string
-	Integrity       string
-	ExfilEvent      string
-	ExfilWatch      string
-	Artifact        string
 	NetPolicy       string
 	OrgValue        string
 	Hives           string
 	InstallationKey string
-	YaraRule        string
-	YaraSource      string
 }{
 	DRRule:          "dr-rule",
 	FPRule:          "fp-rule",
 	Output:          "output",
 	Resource:        "resource",
 	Extension:       "extension",
-	Integrity:       "integrity",
-	ExfilEvent:      "exfil-list",
-	ExfilWatch:      "exfil-watch",
-	Artifact:        "artifact",
 	OrgValue:        "org-value",
 	Hives:           "hives",
 	InstallationKey: "installation-key",
-	YaraRule:        "yara-rule",
-	YaraSource:      "yara-source",
 }
 
 type OrgSyncOperation struct {
@@ -748,6 +548,9 @@ func (org *Organization) SyncFetch(options SyncOptions) (OrgConfig, error) {
 // hive has no key in OrgConfig.Hives.
 func (org *Organization) SyncFetchWithReport(options SyncOptions) (orgConfig OrgConfig, report SyncFetchReport, err error) {
 	report.SkippedHives = []SyncSkippedHive{}
+	if err := rejectLegacyServices(legacyServiceFetchOptions(options)); err != nil {
+		return orgConfig, report, err
+	}
 	if options.SyncResources {
 		orgConfig.Resources, err = org.syncFetchResources()
 		if err != nil {
@@ -782,24 +585,6 @@ func (org *Organization) SyncFetchWithReport(options SyncOptions) (orgConfig Org
 			return orgConfig, report, fmt.Errorf("outputs: %v", err)
 		}
 	}
-	if options.SyncIntegrity {
-		orgConfig.Integrity, err = org.syncFetchIntegrity()
-		if err != nil {
-			return orgConfig, report, fmt.Errorf("integrity: %v", err)
-		}
-	}
-	if options.SyncArtifacts {
-		orgConfig.Artifacts, err = org.syncFetchArtifacts()
-		if err != nil {
-			return orgConfig, report, fmt.Errorf("artifact: %v", err)
-		}
-	}
-	if options.SyncExfil {
-		orgConfig.Exfil, err = org.syncFetchExfil()
-		if err != nil {
-			return orgConfig, report, fmt.Errorf("exfil: %v", err)
-		}
-	}
 	if options.SyncOrgValues {
 		orgConfig.OrgValues, err = org.syncFetchOrgValues()
 		if err != nil {
@@ -816,12 +601,6 @@ func (org *Organization) SyncFetchWithReport(options SyncOptions) (orgConfig Org
 		orgConfig.InstallationKeys, err = org.syncFetchInstallationKeys()
 		if err != nil {
 			return orgConfig, report, fmt.Errorf("installation_keys: %v", err)
-		}
-	}
-	if options.SyncYara {
-		orgConfig.Yara, err = org.syncFetchYara()
-		if err != nil {
-			return orgConfig, report, fmt.Errorf("integrity: %v", err)
 		}
 	}
 
@@ -844,76 +623,6 @@ func (org *Organization) getSupportedOrgValues() (map[OrgValueName]OrgValue, err
 		ov[ovn] = ovi.Value
 	}
 	return ov, nil
-}
-
-func (org *Organization) syncFetchExfil() (*orgSyncExfilRules, error) {
-	exfils := &orgSyncExfilRules{}
-	orgExfil, err := org.ExfilRules()
-	if err != nil {
-		return exfils, err
-	}
-
-	if len(orgExfil.Events) != 0 {
-		exfils.Events = make(map[string]ExfilRuleEvent)
-	}
-	for name, rule := range orgExfil.Events {
-		rule.CreatedBy = ""
-		rule.LastUpdated = 0
-
-		exfils.Events[name] = rule
-	}
-
-	if len(orgExfil.Performance) != 0 {
-		exfils.Performance = make(Dict)
-	}
-	for name, rule := range orgExfil.Performance {
-		exfils.Performance[name] = rule
-	}
-
-	if len(orgExfil.Watches) != 0 {
-		exfils.Watches = make(map[string]ExfilRuleWatch)
-	}
-	for name, rule := range orgExfil.Watches {
-		rule.CreatedBy = ""
-		rule.LastUpdated = 0
-		exfils.Watches[name] = rule
-	}
-	return exfils, nil
-}
-
-func (org *Organization) syncFetchArtifacts() (orgSyncArtifacts, error) {
-	orgArtifacts, err := org.ArtifactsRules()
-	if err != nil {
-		return nil, err
-	}
-	rules := orgSyncArtifacts{}
-	for name, artifactRule := range orgArtifacts {
-		rules[name] = OrgSyncArtifactRule{
-			IsIgnoreCert:   artifactRule.IsIgnoreCert,
-			IsDeleteAfter:  artifactRule.IsDeleteAfter,
-			DaysRetentions: artifactRule.DaysRetentions,
-			Patterns:       artifactRule.Patterns,
-			Tags:           artifactRule.Filters.Tags,
-			Platforms:      artifactRule.Filters.Platforms,
-		}
-	}
-	return rules, nil
-}
-
-func (org *Organization) syncFetchIntegrity() (orgSyncIntegrityRules, error) {
-	orgRules, err := org.IntegrityRules()
-	if err != nil {
-		return nil, err
-	}
-	rules := orgSyncIntegrityRules{}
-	for ruleName, rule := range orgRules {
-		rules[ruleName] = OrgSyncIntegrityRule{
-			Patterns:  rule.Patterns,
-			Tags:      rule.Filters.Tags,
-			Platforms: rule.Filters.Platforms,
-		}
-	}
-	return rules, nil
 }
 
 func (org *Organization) syncFetchOutputs() (orgSyncOutputs, error) {
@@ -955,6 +664,12 @@ func (org *Organization) syncFetchResources() (orgSyncResources, error) {
 
 	resources := orgSyncResources{}
 	for category, names := range orgResources {
+		// Legacy service subscriptions cannot be synced any more (SyncPush
+		// rejects them), so a fetch leaves them out; otherwise a fetched
+		// config could not be pushed back.
+		if category == ResourceCategories.Replicant || category == ResourceCategories.Service {
+			continue
+		}
 		resourceNames := []string{}
 		for name := range names {
 			resourceNames = append(resourceNames, name)
@@ -1004,31 +719,6 @@ func (org *Organization) syncFetchInstallationKeys() (orgSyncInstallationKeys, e
 		keys[key.Description] = key
 	}
 	return keys, nil
-}
-
-func (org *Organization) syncFetchYara() (*orgSyncYara, error) {
-	rules, err := org.YaraListRules()
-	if err != nil {
-		return nil, err
-	}
-	for k, rule := range rules {
-		rule.Author = ""
-		rule.LastUpdated = 0
-		rules[k] = rule
-	}
-	sources, err := org.YaraListSources()
-	if err != nil {
-		return nil, err
-	}
-	for k, source := range sources {
-		source.Author = ""
-		source.LastUpdated = 0
-		sources[k] = source
-	}
-	return &orgSyncYara{
-		Rules:   rules,
-		Sources: sources,
-	}, nil
 }
 
 func (org *Organization) SyncPushFromFiles(rootConfigFile string, options SyncOptions) ([]OrgSyncOperation, error) {
@@ -1141,6 +831,11 @@ func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyn
 func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
 	ops := []OrgSyncOperation{}
 
+	// Checked first: it needs nothing from the API.
+	if err := rejectLegacyServices(legacyServiceConfig(conf)); err != nil {
+		return ops, err
+	}
+
 	who, err := org.client.WhoAmI()
 	if err != nil {
 		return ops, err
@@ -1215,27 +910,6 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 			return ops, fmt.Errorf("outputs: %v", err)
 		}
 	}
-	if options.SyncIntegrity {
-		newOps, err := org.syncIntegrity(conf.Integrity, options)
-		ops = append(ops, newOps...)
-		if err != nil {
-			return ops, fmt.Errorf("integrity: %v", err)
-		}
-	}
-	if options.SyncArtifacts {
-		newOps, err := org.syncArtifacts(conf.Artifacts, options)
-		ops = append(ops, newOps...)
-		if err != nil {
-			return ops, fmt.Errorf("artifact: %v", err)
-		}
-	}
-	if options.SyncExfil {
-		newOps, err := org.syncExfil(conf.Exfil, options)
-		ops = append(ops, newOps...)
-		if err != nil {
-			return ops, fmt.Errorf("exfil: %v", err)
-		}
-	}
 	if len(options.SyncHives) != 0 {
 		newOps, err := org.syncHive(conf.Hives, options, state)
 		ops = append(ops, newOps...)
@@ -1248,13 +922,6 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 		ops = append(ops, newOps...)
 		if err != nil {
 			return ops, fmt.Errorf("installation_keys: %v", err)
-		}
-	}
-	if options.SyncYara {
-		newOps, err := org.syncYara(conf.Yara, options)
-		ops = append(ops, newOps...)
-		if err != nil {
-			return ops, fmt.Errorf("yara: %v", err)
 		}
 	}
 
@@ -1352,304 +1019,6 @@ func (org *Organization) syncOrgValues(values orgSyncOrgValues, options SyncOpti
 		ops = append(ops, OrgSyncOperation{
 			ElementType: OrgSyncOperationElementType.OrgValue,
 			ElementName: name,
-			IsRemoved:   true,
-		})
-	}
-	return ops, nil
-}
-
-func (org *Organization) syncArtifacts(artifacts orgSyncArtifacts, options SyncOptions) ([]OrgSyncOperation, error) {
-	if !options.IsForce && len(artifacts) == 0 {
-		return nil, nil
-	}
-
-	ops := []OrgSyncOperation{}
-	orgArtifacts, err := org.ArtifactsRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-
-	for ruleName, artifact := range artifacts {
-		orgArtifact, found := orgArtifacts[ruleName]
-		if found {
-			if artifact.EqualsContent(orgArtifact) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.Artifact,
-					ElementName: ruleName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Artifact,
-				ElementName: ruleName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.ArtifactRuleAdd(ruleName, artifact.ToArtifactRule()); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.Artifact,
-			ElementName: ruleName,
-			IsAdded:     true,
-		})
-	}
-
-	if !options.IsForce {
-		return ops, nil
-	}
-
-	// remove non existing in config
-	orgArtifacts, err = org.ArtifactsRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-
-	for ruleName := range orgArtifacts {
-		_, found := artifacts[ruleName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Artifact,
-				ElementName: ruleName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-
-		if err := org.ArtifactRuleDelete(ruleName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.Artifact,
-			ElementName: ruleName,
-			IsRemoved:   true,
-		})
-	}
-	return ops, nil
-}
-
-func (org *Organization) syncExfil(exfil *orgSyncExfilRules, options SyncOptions) ([]OrgSyncOperation, error) {
-	if !options.IsForce && (exfil == nil || (len(exfil.Events) == 0 && len(exfil.Performance) == 0 && len(exfil.Watches) == 0)) {
-		return nil, nil
-	}
-
-	ops := []OrgSyncOperation{}
-	orgRules, err := org.ExfilRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-	if exfil == nil {
-		exfil = &orgSyncExfilRules{}
-	}
-
-	// watch
-	for ruleName, watch := range exfil.Watches {
-		orgWatch, found := orgRules.Watches[ruleName]
-		if found {
-			if watch.EqualsContent(orgWatch) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.ExfilWatch,
-					ElementName: ruleName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.ExfilWatch,
-				ElementName: ruleName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.ExfilRuleWatchAdd(ruleName, watch); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.ExfilWatch,
-			ElementName: ruleName,
-			IsAdded:     true,
-		})
-	}
-
-	for ruleName, event := range exfil.Events {
-		orgEvent, found := orgRules.Events[ruleName]
-		if found {
-			if event.EqualsContent(orgEvent) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.ExfilEvent,
-					ElementName: ruleName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.ExfilEvent,
-				ElementName: ruleName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.ExfilRuleEventAdd(ruleName, event); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.ExfilEvent,
-			ElementName: ruleName,
-			IsAdded:     true,
-		})
-	}
-
-	if !options.IsForce {
-		return ops, nil
-	}
-
-	// remove rules not in config
-	orgRules, err = org.ExfilRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-
-	for ruleName := range orgRules.Watches {
-		_, found := exfil.Watches[ruleName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.ExfilWatch,
-				ElementName: ruleName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-
-		if err := org.ExfilRuleWatchDelete(ruleName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.ExfilWatch,
-			ElementName: ruleName,
-			IsRemoved:   true,
-		})
-	}
-
-	for ruleName := range orgRules.Events {
-		_, found := exfil.Events[ruleName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.ExfilEvent,
-				ElementName: ruleName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-
-		if err := org.ExfilRuleEventDelete(ruleName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.ExfilEvent,
-			ElementName: ruleName,
-			IsRemoved:   true,
-		})
-	}
-	return ops, nil
-}
-
-func (org *Organization) syncIntegrity(integrity orgSyncIntegrityRules, options SyncOptions) ([]OrgSyncOperation, error) {
-	if !options.IsForce && len(integrity) == 0 {
-		return nil, nil
-	}
-
-	ops := []OrgSyncOperation{}
-	orgIntRules, err := org.IntegrityRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-
-	for ruleName, rule := range integrity {
-		orgIntRules, found := orgIntRules[ruleName]
-		if found {
-			if rule.EqualsContent(orgIntRules) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.Integrity,
-					ElementName: ruleName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Integrity,
-				ElementName: ruleName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.IntegrityRuleAdd(ruleName, IntegrityRule{
-			Patterns: rule.Patterns,
-			Filters: IntegrityRuleFilter{
-				Tags:      rule.Tags,
-				Platforms: rule.Platforms,
-			},
-		}); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.Integrity,
-			ElementName: ruleName,
-			IsAdded:     true,
-		})
-	}
-
-	if !options.IsForce {
-		return ops, nil
-	}
-
-	// refetch
-	orgIntRules, err = org.IntegrityRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-	// list the existing rules and remove the ones not in our list
-	for ruleName := range orgIntRules {
-		_, found := integrity[ruleName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Integrity,
-				ElementName: ruleName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-		if err := org.IntegrityRuleDelete(ruleName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.Integrity,
-			ElementName: ruleName,
 			IsRemoved:   true,
 		})
 	}
@@ -1907,155 +1276,6 @@ func (org *Organization) syncInstallationKeys(ikeys orgSyncInstallationKeys, opt
 	return ops, nil
 }
 
-func (org *Organization) syncYara(yara *orgSyncYara, options SyncOptions) ([]OrgSyncOperation, error) {
-	if !options.IsForce && (yara == nil || (len(yara.Rules) == 0 && len(yara.Sources) == 0)) {
-		return nil, nil
-	}
-
-	ops := []OrgSyncOperation{}
-	orgRules, err := org.YaraListRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-	orgSources, err := org.YaraListSources()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-
-	if yara == nil {
-		yara = &orgSyncYara{}
-	}
-	if yara.Sources == nil {
-		yara.Sources = map[string]YaraSource{}
-	}
-	if yara.Rules == nil {
-		yara.Rules = map[string]YaraRule{}
-	}
-
-	for sourceName, source := range yara.Sources {
-		orgSource, found := orgSources[sourceName]
-		if found {
-			if source.EqualsContent(orgSource) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.YaraSource,
-					ElementName: sourceName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.YaraSource,
-				ElementName: sourceName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.YaraSourceAdd(sourceName, source); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.YaraSource,
-			ElementName: sourceName,
-			IsAdded:     true,
-		})
-	}
-
-	for ruleName, rule := range yara.Rules {
-		orgRule, found := orgRules[ruleName]
-		if found {
-			if rule.EqualsContent(orgRule) {
-				ops = append(ops, OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.YaraRule,
-					ElementName: ruleName,
-				})
-				continue
-			}
-		}
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.YaraRule,
-				ElementName: ruleName,
-				IsAdded:     true,
-			})
-			continue
-		}
-
-		if err := org.YaraRuleAdd(ruleName, rule); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.YaraRule,
-			ElementName: ruleName,
-			IsAdded:     true,
-		})
-	}
-
-	if !options.IsForce {
-		return ops, nil
-	}
-
-	// refetch
-	orgRules, err = org.YaraListRules()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-	orgSources, err = org.YaraListSources()
-	if err != nil && (!IsServiceNotRegisteredError(err) || !options.IsDryRun) {
-		return ops, err
-	}
-	// list the existing rules and remove the ones not in our list
-	for ruleName := range orgRules {
-		_, found := yara.Rules[ruleName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.YaraRule,
-				ElementName: ruleName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-		if err := org.YaraRuleDelete(ruleName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.YaraRule,
-			ElementName: ruleName,
-			IsRemoved:   true,
-		})
-	}
-
-	for sourceName := range orgSources {
-		_, found := yara.Sources[sourceName]
-		if found {
-			continue
-		}
-
-		if options.IsDryRun {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.YaraSource,
-				ElementName: sourceName,
-				IsRemoved:   true,
-			})
-			continue
-		}
-		if err := org.YaraSourceDelete(sourceName); err != nil {
-			return ops, err
-		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.YaraSource,
-			ElementName: sourceName,
-			IsRemoved:   true,
-		})
-	}
-	return ops, nil
-}
-
 func (org *Organization) resolveAvailableNamespaces(who WhoAmIJsonResponse) map[string]struct{} {
 	// Check which namespaces we have available.
 	availableNamespaces := map[string]struct{}{}
@@ -2190,11 +1410,6 @@ func (org *Organization) syncResources(resources orgSyncResources, options SyncO
 	}
 
 	for resCat, resNames := range resources {
-		// The service category is an alias of the
-		// legacy replicant category.
-		if resCat == "service" {
-			resCat = "replicant"
-		}
 		orgResCat, found := orgResources[resCat]
 		if !found {
 			// cat does not exist in org, subscribe to all
@@ -2260,15 +1475,7 @@ func (org *Organization) syncResources(resources orgSyncResources, options SyncO
 	// Only remove resources if it is present in the config.
 	// This avoids unexpected disabling of all configs.
 	for orgResCat, orgResNames := range orgResources {
-		var resNames []string
-		found := false
-		if orgResCat == "replicant" || orgResCat == "service" {
-			// Check for the replicant -> service possible alias.
-			resNames = mergeStringSets(resources["replicant"], resources["service"])
-			found = resNames != nil
-		} else {
-			resNames, found = resources[orgResCat]
-		}
+		resNames, found := resources[orgResCat]
 		if !found {
 			continue
 		}

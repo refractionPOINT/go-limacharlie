@@ -103,13 +103,6 @@ type MockServer struct {
 	// Hive: "hiveName/partition" -> key -> HiveData
 	HiveStore map[string]map[string]HiveData
 
-	// Exfil rules
-	ExfilEventRules map[ExfilRuleName]ExfilRuleEvent
-	ExfilWatchRules map[ExfilRuleName]ExfilRuleWatch
-
-	// Artifact rules
-	ArtifactRuleStore map[ArtifactRuleName]ArtifactRule
-
 	// Org values: name -> value
 	OrgValues map[string]string
 
@@ -180,9 +173,6 @@ func NewMockServer(oid string) *MockServer {
 		PayloadData:          map[PayloadName][]byte{},
 		ExtensionStore:       map[ExtensionName]bool{},
 		HiveStore:            map[string]map[string]HiveData{},
-		ExfilEventRules:      map[ExfilRuleName]ExfilRuleEvent{},
-		ExfilWatchRules:      map[ExfilRuleName]ExfilRuleWatch{},
-		ArtifactRuleStore:    map[ArtifactRuleName]ArtifactRule{},
 		OrgValues:            map[string]string{},
 		IOCSummaries:         map[string]IOCSummaryResponse{},
 		HostnameResults:      map[string][]HostnameSearchResult{},
@@ -343,9 +333,6 @@ func (ms *MockServer) registerRoutes(mux *http.ServeMux) {
 	// Hive
 	mux.HandleFunc("/v1/hive/", ms.handleHive)
 	mux.HandleFunc("/v1/hive", ms.handleHiveBatch)
-
-	// Service requests (exfil, logging/artifacts)
-	mux.HandleFunc(fmt.Sprintf("/v1/service/%s/", ms.OID), ms.handleServiceRequest)
 
 	// Org Values
 	mux.HandleFunc(fmt.Sprintf("/v1/configs/%s/", ms.OID), ms.handleOrgValues)
@@ -1292,131 +1279,6 @@ func (ms *MockServer) handleHiveBatch(w http.ResponseWriter, r *http.Request) {
 	ms.recordCall(r, body)
 	// Minimal batch support
 	ms.writeJSON(w, hiveBatchResponses{Responses: []BatchResponse{}})
-}
-
-// --- Service Requests (exfil, artifacts) ---
-
-func (ms *MockServer) handleServiceRequest(w http.ResponseWriter, r *http.Request) {
-	body := readBody(r)
-	ms.recordCall(r, body)
-
-	// Extract service name from path: /v1/service/{oid}/{service}
-	prefix := fmt.Sprintf("/v1/service/%s/", ms.OID)
-	service := strings.TrimPrefix(r.URL.Path, prefix)
-
-	form := parseFormFromBody(body)
-	reqDataB64 := form.Get("request_data")
-	reqDataBytes, _ := base64.StdEncoding.DecodeString(reqDataB64)
-	reqData := Dict{}
-	_ = json.Unmarshal(reqDataBytes, &reqData)
-
-	action, _ := reqData["action"].(string)
-
-	ms.mu.Lock()
-	defer ms.mu.Unlock()
-
-	switch service {
-	case "exfil":
-		ms.handleExfilService(w, action, reqData)
-	case "logging":
-		ms.handleLoggingService(w, action, reqData)
-	default:
-		ms.writeJSON(w, Dict{})
-	}
-}
-
-func (ms *MockServer) handleExfilService(w http.ResponseWriter, action string, data Dict) {
-	switch action {
-	case "list_rules":
-		ms.writeJSON(w, ExfilRulesType{
-			Events:  ms.ExfilEventRules,
-			Watches: ms.ExfilWatchRules,
-		})
-	case "add_event_rule":
-		name, _ := data["name"].(string)
-		events := []string{}
-		if ev, ok := data["events"].([]interface{}); ok {
-			for _, e := range ev {
-				if s, ok := e.(string); ok {
-					events = append(events, s)
-				}
-			}
-		}
-		tags := toStringSlice(data["tags"])
-		platforms := toStringSlice(data["platforms"])
-		ms.ExfilEventRules[name] = ExfilRuleEvent{
-			Events: events,
-			Filters: ExfilEventFilters{
-				Tags:      tags,
-				Platforms: platforms,
-			},
-		}
-		ms.writeJSON(w, Dict{"success": true})
-	case "remove_event_rule":
-		name, _ := data["name"].(string)
-		delete(ms.ExfilEventRules, name)
-		ms.writeJSON(w, Dict{"success": true})
-	case "add_watch":
-		name, _ := data["name"].(string)
-		path := toStringSlice(data["path"])
-		tags := toStringSlice(data["tags"])
-		platforms := toStringSlice(data["platforms"])
-		event, _ := data["event"].(string)
-		value, _ := data["value"].(string)
-		operator, _ := data["operator"].(string)
-		ms.ExfilWatchRules[name] = ExfilRuleWatch{
-			Event:    event,
-			Value:    value,
-			Path:     path,
-			Operator: operator,
-			Filters: ExfilEventFilters{
-				Tags:      tags,
-				Platforms: platforms,
-			},
-		}
-		ms.writeJSON(w, Dict{"success": true})
-	case "remove_watch":
-		name, _ := data["name"].(string)
-		delete(ms.ExfilWatchRules, name)
-		ms.writeJSON(w, Dict{"success": true})
-	default:
-		ms.writeJSON(w, Dict{})
-	}
-}
-
-func (ms *MockServer) handleLoggingService(w http.ResponseWriter, action string, data Dict) {
-	switch action {
-	case "list_rules":
-		ms.writeJSON(w, ms.ArtifactRuleStore)
-	case "add_rule":
-		name, _ := data["name"].(string)
-		patterns := toStringSlice(data["patterns"])
-		tags := toStringSlice(data["tags"])
-		platforms := toStringSlice(data["platforms"])
-		isDeleteAfter, _ := data["is_delete_after"].(bool)
-		isIgnoreCert, _ := data["is_ignore_cert"].(bool)
-		var daysRetention uint
-		if dr, ok := data["days_retention"].(float64); ok {
-			daysRetention = uint(dr)
-		}
-		ms.ArtifactRuleStore[name] = ArtifactRule{
-			Patterns:       patterns,
-			IsDeleteAfter:  isDeleteAfter,
-			IsIgnoreCert:   isIgnoreCert,
-			DaysRetentions: daysRetention,
-			Filters: ArtifactRuleFilter{
-				Tags:      tags,
-				Platforms: platforms,
-			},
-		}
-		ms.writeJSON(w, Dict{"success": true})
-	case "remove_rule":
-		name, _ := data["name"].(string)
-		delete(ms.ArtifactRuleStore, name)
-		ms.writeJSON(w, Dict{"success": true})
-	default:
-		ms.writeJSON(w, Dict{})
-	}
 }
 
 // --- Org Values ---

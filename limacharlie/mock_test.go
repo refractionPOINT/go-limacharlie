@@ -975,110 +975,6 @@ func TestMockHive_Rename(t *testing.T) {
 	assert.Equal(t, "test", hd.Data["value"])
 }
 
-// --- Exfil Rules ---
-
-func TestMockExfilRules_Events(t *testing.T) {
-	_, org := setupMock(t)
-
-	// Initially empty
-	rules, err := org.ExfilRules()
-	require.NoError(t, err)
-	assert.Empty(t, rules.Events)
-
-	// Add event rule
-	err = org.ExfilRuleEventAdd("exfil-1", ExfilRuleEvent{
-		Events: []string{"NEW_PROCESS", "DNS_REQUEST"},
-		Filters: ExfilEventFilters{
-			Tags:      []string{"vip"},
-			Platforms: []string{"windows"},
-		},
-	})
-	require.NoError(t, err)
-
-	rules, err = org.ExfilRules()
-	require.NoError(t, err)
-	assert.Len(t, rules.Events, 1)
-	assert.Contains(t, rules.Events, ExfilRuleName("exfil-1"))
-	assert.Equal(t, []string{"NEW_PROCESS", "DNS_REQUEST"}, rules.Events["exfil-1"].Events)
-
-	// Delete event rule
-	err = org.ExfilRuleEventDelete("exfil-1")
-	require.NoError(t, err)
-
-	rules, err = org.ExfilRules()
-	require.NoError(t, err)
-	assert.Empty(t, rules.Events)
-}
-
-func TestMockExfilRules_Watches(t *testing.T) {
-	_, org := setupMock(t)
-
-	// Add watch rule
-	err := org.ExfilRuleWatchAdd("watch-1", ExfilRuleWatch{
-		Event:    "NEW_PROCESS",
-		Value:    "evil.exe",
-		Path:     []string{"event", "FILE_PATH"},
-		Operator: "contains",
-		Filters: ExfilEventFilters{
-			Tags:      []string{},
-			Platforms: []string{},
-		},
-	})
-	require.NoError(t, err)
-
-	rules, err := org.ExfilRules()
-	require.NoError(t, err)
-	assert.Len(t, rules.Watches, 1)
-	assert.Equal(t, "evil.exe", rules.Watches["watch-1"].Value)
-	assert.Equal(t, "contains", rules.Watches["watch-1"].Operator)
-
-	// Delete
-	err = org.ExfilRuleWatchDelete("watch-1")
-	require.NoError(t, err)
-
-	rules, err = org.ExfilRules()
-	require.NoError(t, err)
-	assert.Empty(t, rules.Watches)
-}
-
-// --- Artifact Rules ---
-
-func TestMockArtifactRules_CRUD(t *testing.T) {
-	_, org := setupMock(t)
-
-	// Initially empty
-	rules, err := org.ArtifactsRules()
-	require.NoError(t, err)
-	assert.Empty(t, rules)
-
-	// Add
-	err = org.ArtifactRuleAdd("logs-rule", ArtifactRule{
-		Patterns:       []string{"/var/log/**"},
-		DaysRetentions: 30,
-		IsDeleteAfter:  true,
-		Filters: ArtifactRuleFilter{
-			Tags:      []string{"servers"},
-			Platforms: []string{"linux"},
-		},
-	})
-	require.NoError(t, err)
-
-	rules, err = org.ArtifactsRules()
-	require.NoError(t, err)
-	assert.Len(t, rules, 1)
-	assert.Contains(t, rules, ArtifactRuleName("logs-rule"))
-	assert.Equal(t, []string{"/var/log/**"}, rules["logs-rule"].Patterns)
-	assert.True(t, rules["logs-rule"].IsDeleteAfter)
-
-	// Delete
-	err = org.ArtifactRuleDelete("logs-rule")
-	require.NoError(t, err)
-
-	rules, err = org.ArtifactsRules()
-	require.NoError(t, err)
-	assert.Empty(t, rules)
-}
-
 // --- Org Values ---
 
 func TestMockOrgValues_GetSet(t *testing.T) {
@@ -1507,26 +1403,7 @@ func TestMockIntegration_FullWorkflow(t *testing.T) {
 	assert.True(t, len(calls) > 5, "expected many calls, got %d", len(calls))
 }
 
-// --- Service and Extension requests ---
-
-func TestMockServiceRequest(t *testing.T) {
-	ms, org := setupMock(t)
-
-	// Direct service request
-	resp := Dict{}
-	err := org.ServiceRequest(&resp, "exfil", Dict{"action": "list_rules"}, false)
-	require.NoError(t, err)
-
-	// Verify call recorded
-	found := false
-	for _, call := range ms.Calls() {
-		if call.Method == "POST" && strings.Contains(call.Path, "service") {
-			found = true
-			break
-		}
-	}
-	assert.True(t, found)
-}
+// --- Extension requests ---
 
 // --- Pre-populated state ---
 

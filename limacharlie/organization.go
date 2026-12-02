@@ -371,10 +371,6 @@ func (o *Organization) SetQuota(quota int64) (bool, error) {
 	return resp.Success, nil
 }
 
-func (o *Organization) ServiceRequest(responseData interface{}, serviceName string, serviceData Dict, isAsync bool) error {
-	return o.client.serviceRequest(responseData, serviceName, serviceData, isAsync)
-}
-
 func (o *Organization) ExtensionRequest(responseData interface{}, extensionName string, action string, data Dict, isImpersonate bool) error {
 	return o.client.extensionRequest(responseData, extensionName, action, data, isImpersonate)
 }
