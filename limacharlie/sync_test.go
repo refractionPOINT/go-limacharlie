@@ -572,14 +572,6 @@ resources:
     api:
         - vt
         - insight
-    replicant:
-        - infrastructure-service
-        - integrity
-        - reliable-tasking
-        - responder
-        - sigma
-        - logging
-        - yara
 rules:
     vt-domains:
         name: vt-domains
@@ -613,35 +605,6 @@ rules:
         respond:
             - action: report
               name: vt-bad-hash
-integrity:
-    linux-key:
-        patterns:
-            - /home/*/.ssh/*
-        tags: []
-        platforms:
-            - linux
-artifact:
-    linux-logs:
-        is_ignore_cert: false
-        is_delete_after: false
-        days_retention: 30
-        patterns:
-            - /var/log/syslog.1
-            - /var/log/auth.log.1
-        tags: []
-        platforms:
-            - linux
-    windows-logs:
-        is_ignore_cert: false
-        is_delete_after: false
-        days_retention: 30
-        patterns:
-            - wel://system:*
-            - wel://security:*
-            - wel://application:*
-        tags: []
-        platforms:
-            - windows
 `
 	c := OrgConfig{}
 	if err := yaml.Unmarshal([]byte(rawConf), &c); err != nil {
@@ -653,13 +616,6 @@ artifact:
 	}
 	if string(newConf) != rawConf {
 		t.Errorf("round trip through yaml failed to produce same output: %s\n\n!=\n\n%s", newConf, rawConf)
-	}
-}
-
-func deleteYaraRules(org *Organization) {
-	rules, _ := org.IntegrityRules()
-	for ruleName := range rules {
-		org.IntegrityRuleDelete(ruleName)
 	}
 }
 

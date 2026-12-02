@@ -3,7 +3,6 @@ package limacharlie
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -400,20 +399,6 @@ func waitForRetry(ctx context.Context, delay time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
-}
-
-func (c *Client) serviceRequest(responseData interface{}, serviceName string, serviceData Dict, isAsync bool) error {
-	bytes, err := json.Marshal(serviceData)
-	if err != nil {
-		return err
-	}
-	encodedData := base64.StdEncoding.EncodeToString(bytes)
-
-	req := makeDefaultRequest(responseData).withFormData(Dict{
-		"request_data": encodedData,
-		"is_async":     isAsync,
-	}).withTimeout(10 * time.Minute)
-	return c.reliableRequest(context.Background(), http.MethodPost, fmt.Sprintf("service/%s/%s", c.options.OID, serviceName), req)
 }
 
 func (c *Client) extensionRequest(responseData interface{}, extensionName string, action string, serviceData Dict, isImpersonate bool) error {
