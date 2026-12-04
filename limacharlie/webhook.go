@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -53,19 +54,19 @@ func (w *WebhookSender) Send(data interface{}) error {
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Content-Encoding", "gzip")
-	r.Header.Set("User-Agent", "lc-sdk-webhook")
+	r.Header.Set("User-Agent", "lc-sdk-webhook "+sdkUserAgent())
 	r.Header.Set("lc-secret", w.secret)
 
 	resp, err := w.client.Do(r)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		tmpErrString := [128]byte{}
-		resp.Body.Read(tmpErrString[:])
-		return fmt.Errorf("http status code %d: %s", resp.StatusCode, string(tmpErrString[:]))
+		// The first bytes of the body, for the error message only.
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 128))
+		return fmt.Errorf("http status code %d: %s", resp.StatusCode, string(errBody))
 	}
 	return nil
 }

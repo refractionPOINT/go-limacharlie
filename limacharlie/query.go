@@ -1,171 +1,325 @@
 package limacharlie
 
+// LCQL queries through the Search API.
+//
+// Organization.Query and Organization.QueryAll run an LCQL query whose first
+// segment is its time range ("-1h | * | * | ..."). They are a convenience over
+// the Search API in search.go: the time range is resolved from the query text
+// (lcql_time_range.go), the search is submitted to the search host, and its
+// pages are returned in the QueryResponse shape this SDK has always used.
+//
+// Contract, and how it maps onto the Search API:
+//
+//   - An empty Cursor runs the whole search and returns every result in one
+//     QueryResponse. Pages are fetched one after another under the hood, so
+//     this holds all results in memory at once; use QueryAll for a large
+//     result set.
+//   - A Cursor of "-" returns the first page and, when there are more, a
+//     Cursor that fetches the next one. QueryAll iterates the same pages.
+//   - A Cursor this SDK returned fetches the page it names. It is opaque: it
+//     identifies a search on the server and a position in it, and it stops
+//     working when the server expires that search.
+//   - Results holds the matched rows. Each row carries the event under "data",
+//     as before, plus the event's identity under "mtd".
+//   - Stats holds the Search API's statistics for the page (see SearchStats for
+//     the fields and their JSON names). A whole-search Query reports the last
+//     page's.
+//   - Partial is set when the results are known to be non-exhaustive.
+//   - Stream "detect" is sent as "detection", the Search API's name for it.
+//
+// Searches are billed by the Search API's rules.
+//
+// A query fails before anything is sent when its time range cannot be read.
+// A search left unfinished (an abandoned cursor, an iterator not drained) runs
+// on server-side until it completes or expires; QueryIterator.Close cancels it.
+
 import (
-	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 )
 
 // QueryRequest contains parameters for an LCQL query.
 type QueryRequest struct {
-	// Query is the LCQL query string (e.g., "timeframe | sensors | events | query_logic")
+	// Query is the LCQL query, starting with its time range
+	// (e.g. "-1h | * | NEW_PROCESS | event/FILE_PATH ends with '.exe'").
 	Query string
-	// Stream specifies which stream to query: "event", "detect", or "audit"
+	// Stream selects the stream to query: "event" (the default), "detect" or
+	// "audit".
 	Stream string
-	// LimitEvent approximately limits the number of events processed
+	// Deprecated: LimitEvent is ignored. The Search API has no limit on events
+	// processed; bound the results with LIMIT in the query instead.
 	LimitEvent int
-	// LimitEval approximately limits the number of rule evaluations
+	// Deprecated: LimitEval is ignored, for the same reason as LimitEvent.
 	LimitEval int
-	// Cursor is used for pagination ("-" for first page, empty to fetch all in one request)
+	// Cursor selects what Query returns: "" for every result, "-" for the first
+	// page, or a Cursor from a previous QueryResponse for the page it names.
 	Cursor string
 }
 
 // QueryResponse contains the results of an LCQL query.
 type QueryResponse struct {
-	// Results contains the query results
+	// Results are the matched rows: the event under "data" and its identity
+	// under "mtd".
 	Results []Dict `json:"results"`
-	// Cursor is the pagination cursor for the next page (empty if no more results)
+	// Cursor fetches the next page, or is empty when there is none.
 	Cursor string `json:"cursor"`
-	// Stats contains query statistics
+	// Stats are the Search API statistics for the page, keyed by the JSON
+	// names of SearchStats.
 	Stats Dict `json:"stats,omitempty"`
+	// Partial is set only when the results are known to be non-exhaustive.
+	// A caller that renders results must not drop it silently.
+	Partial *SearchPartialInfo `json:"partial,omitempty"`
 }
 
-// QueryIterator provides an iterator interface for paginated query results.
+// QueryIterator iterates the pages of an LCQL query. Get one from QueryAll.
 type QueryIterator struct {
-	org       *Organization
-	request   QueryRequest
-	replayURL string
-	hasMore   bool
-	ctx       context.Context
+	org     *Organization
+	ctx     context.Context
+	search  SearchRequest
+	queryID string
+	token   string
+	hasMore bool
 }
 
-// Query executes an LCQL query and returns the first page of results.
-// For cursor-based pagination, use QueryAll() to get an iterator.
+// queryCursorPrefix marks a cursor this SDK issued. The rest is the base64url
+// encoding of a queryCursor.
+const queryCursorPrefix = "lcq1."
+
+// queryCursor is what a cursor carries: the search and the continuation token
+// of the page it names.
+type queryCursor struct {
+	QueryID string `json:"q"`
+	Token   string `json:"t"`
+}
+
+// encodeQueryCursor packs a search id and a continuation token into a cursor.
+func encodeQueryCursor(queryID, token string) (string, error) {
+	b, err := json.Marshal(queryCursor{QueryID: queryID, Token: token})
+	if err != nil {
+		return "", err
+	}
+	return queryCursorPrefix + base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// decodeQueryCursor unpacks a cursor from encodeQueryCursor. A cursor from any
+// other source, including one the replay service issued to an earlier version
+// of this SDK, is refused with an error that says so.
+func decodeQueryCursor(cursor string) (queryCursor, error) {
+	encoded, ok := strings.CutPrefix(cursor, queryCursorPrefix)
+	if !ok {
+		return queryCursor{}, fmt.Errorf("invalid query cursor: not one this SDK issued (cursors from before LCQL " +
+			"queries moved to the Search API cannot be resumed; start the query again with Cursor \"-\")")
+	}
+	b, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return queryCursor{}, fmt.Errorf("invalid query cursor: %v", err)
+	}
+	var c queryCursor
+	if err := json.Unmarshal(b, &c); err != nil {
+		return queryCursor{}, fmt.Errorf("invalid query cursor: %v", err)
+	}
+	if c.QueryID == "" || c.Token == "" {
+		return queryCursor{}, fmt.Errorf("invalid query cursor: it names no search page")
+	}
+	return c, nil
+}
+
+// lcqlSearchStream maps a stream name to the Search API's. "detect" is what
+// outputs, Spout and Replay call the detection stream, and what this call
+// accepted before it used the Search API; the Search API calls it
+// "detection". Any other value goes to the server as given, so a stream added
+// there works without an SDK release.
+func lcqlSearchStream(stream string) string {
+	if strings.EqualFold(strings.TrimSpace(stream), "detect") {
+		return "detection"
+	}
+	return stream
+}
+
+// lcqlSearchRequest builds the Search API request for an LCQL query whose
+// first segment is its time range.
+func lcqlSearchRequest(query, stream string, now time.Time) (SearchRequest, error) {
+	tr, err := parseLCQLTimeRange(query, now)
+	if err != nil {
+		return SearchRequest{}, err
+	}
+	return SearchRequest{
+		Query:     tr.rest,
+		StartTime: tr.start,
+		EndTime:   tr.end,
+		Stream:    lcqlSearchStream(stream),
+	}, nil
+}
+
+// queryResponseFromPage converts one Search API page into a QueryResponse,
+// without its Cursor. Rows are taken from every result item, since only the
+// items that carry rows contribute any. Stats come from the "events" item, or
+// from the first item when there is none.
+func queryResponseFromPage(page *SearchPoll) (*QueryResponse, error) {
+	resp := &QueryResponse{Results: []Dict{}, Partial: page.Partial}
+	var stats *SearchStats
+	for i := range page.Results {
+		item := &page.Results[i]
+		resp.Results = append(resp.Results, item.Rows...)
+		if stats == nil || item.Type == "events" {
+			stats = &item.Stats
+		}
+	}
+	if stats != nil {
+		d, err := searchStatsDict(*stats)
+		if err != nil {
+			return nil, err
+		}
+		resp.Stats = d
+	}
+	return resp, nil
+}
+
+// searchStatsDict returns stats as a Dict keyed by their JSON names.
+func searchStatsDict(stats SearchStats) (Dict, error) {
+	b, err := json.Marshal(stats)
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode search stats: %v", err)
+	}
+	d := Dict{}
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, fmt.Errorf("failed to decode search stats: %v", err)
+	}
+	return d, nil
+}
+
+// mergePartial folds one page's Partial into the whole search's: a search is
+// partial when any of its pages is, for every reason any page gave, and the
+// counts add up. It never modifies page.
+func mergePartial(into, page *SearchPartialInfo) *SearchPartialInfo {
+	if page == nil {
+		return into
+	}
+	if into == nil {
+		merged := *page
+		merged.Reasons = append([]string(nil), page.Reasons...)
+		return &merged
+	}
+	for _, r := range page.Reasons {
+		found := false
+		for _, have := range into.Reasons {
+			if have == r {
+				found = true
+				break
+			}
+		}
+		if !found {
+			into.Reasons = append(into.Reasons, r)
+		}
+	}
+	into.BatchFetchErrors += page.BatchFetchErrors
+	into.EventsSkippedTooLarge += page.EventsSkippedTooLarge
+	into.BatchesAbandonedTooSlow += page.BatchesAbandonedTooSlow
+	return into
+}
+
+// Query runs an LCQL query through the Search API. See QueryRequest.Cursor for
+// what it returns, and the file comment of query.go for the full contract.
+//
+// Query has no deadline of its own. Use QueryWithContext to bound it.
 //
 // Example:
 //
 //	resp, err := org.Query(QueryRequest{
-//	    Query: "-1h | * | * | event.FILE_PATH ends with '.exe'",
+//	    Query:  "-1h | * | * | event/FILE_PATH ends with '.exe'",
 //	    Stream: "event",
-//	    LimitEvent: 1000,
 //	})
 func (org *Organization) Query(req QueryRequest) (*QueryResponse, error) {
 	return org.QueryWithContext(context.Background(), req)
 }
 
-// QueryWithContext executes an LCQL query with a context for cancellation.
+// QueryWithContext is Query with a context for cancellation and deadlines.
 func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest) (*QueryResponse, error) {
-	// Get replay URL from organization
-	urls, err := org.GetURLs()
+	if req.Cursor != "" && req.Cursor != "-" {
+		c, err := decodeQueryCursor(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		resp, _, err := org.fetchQueryPage(ctx, c.QueryID, c.Token)
+		return resp, err
+	}
+
+	search, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("failed to get organization URLs: %v", err)
+		return nil, fmt.Errorf("invalid query: %w", err)
 	}
 
-	replayURL, ok := urls["replay"]
-	if !ok {
-		return nil, fmt.Errorf("replay URL not found in organization URLs")
+	if req.Cursor == "-" {
+		queryID, err := org.InitiateSearchWithContext(ctx, search)
+		if err != nil {
+			return nil, err
+		}
+		resp, _, err := org.fetchQueryPage(ctx, queryID, "")
+		return resp, err
 	}
 
-	// Set default stream if not specified
-	if req.Stream == "" {
-		req.Stream = "event"
-	}
-
-	// Set cursor to empty string if not specified (non-paginated)
-	// Use "-" to start cursor-based pagination
-	cursor := req.Cursor
-	if cursor == "" {
-		cursor = ""
-	}
-
-	// Build the request body
-	requestBody := map[string]interface{}{
-		"oid":         org.GetOID(),
-		"query":       req.Query,
-		"limit_event": req.LimitEvent,
-		"limit_eval":  req.LimitEval,
-		"event_source": map[string]interface{}{
-			"stream": req.Stream,
-			"sensor_events": map[string]interface{}{
-				"cursor": cursor,
-			},
-		},
-	}
-
-	// Marshal the request body
-	bodyBytes, err := json.Marshal(requestBody)
+	all := &QueryResponse{Results: []Dict{}}
+	err = org.ExecuteSearch(ctx, search, SearchExecuteOptions{}, func(page *SearchPoll) (bool, error) {
+		resp, err := queryResponseFromPage(page)
+		if err != nil {
+			return false, err
+		}
+		all.Results = append(all.Results, resp.Results...)
+		if resp.Stats != nil {
+			all.Stats = resp.Stats
+		}
+		all.Partial = mergePartial(all.Partial, resp.Partial)
+		return true, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %v", err)
+		return nil, err
 	}
-
-	// Build the URL
-	url := replayQueryURL(replayURL)
-
-	// Create the HTTP request
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	// Set headers
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
-
-	// Add authentication
-	jwt := org.GetCurrentJWT()
-	if jwt != "" {
-		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwt))
-	}
-
-	// Execute the request
-	client := &http.Client{
-		Timeout: 120 * time.Second,
-	}
-	httpResp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute query request: %v", err)
-	}
-	defer httpResp.Body.Close()
-
-	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
-	}
-
-	// Check for HTTP errors
-	if httpResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query request failed with status %d: %s", httpResp.StatusCode, string(respBody))
-	}
-
-	// Parse the response
-	var response QueryResponse
-	if err := json.Unmarshal(respBody, &response); err != nil {
-		return nil, fmt.Errorf("failed to parse query response: %v", err)
-	}
-
-	return &response, nil
+	return all, nil
 }
 
-// QueryAll returns an iterator for paginated query results.
-// The iterator will automatically fetch subsequent pages as you call Next().
+// fetchQueryPage fetches one page of a search as a QueryResponse whose Cursor
+// names the page after it, and returns that page's continuation token too
+// ("" on the last page).
+func (org *Organization) fetchQueryPage(ctx context.Context, queryID, token string) (*QueryResponse, string, error) {
+	page, err := org.FetchSearchPage(ctx, queryID, token, SearchExecuteOptions{})
+	if err != nil {
+		return nil, "", err
+	}
+	resp, err := queryResponseFromPage(page)
+	if err != nil {
+		return nil, "", err
+	}
+	next := page.NextToken()
+	if next == "" {
+		return resp, "", nil
+	}
+	if next == token {
+		return nil, "", fmt.Errorf("search %s answered with the continuation token it was fetched with; "+
+			"stopping rather than fetching the same page again", queryID)
+	}
+	if resp.Cursor, err = encodeQueryCursor(queryID, next); err != nil {
+		return nil, "", fmt.Errorf("failed to encode query cursor: %v", err)
+	}
+	return resp, next, nil
+}
+
+// QueryAll returns an iterator over the pages of an LCQL query. Each Next
+// fetches one page. The query's time range is resolved here, so a relative
+// range is measured from this call rather than from the first Next.
 //
 // Example:
 //
 //	iter, err := org.QueryAll(QueryRequest{
-//	    Query: "-1h | * | * | event.FILE_PATH ends with '.exe'",
-//	    Stream: "event",
-//	    Cursor: "-", // Start pagination
+//	    Query: "-1h | * | * | event/FILE_PATH ends with '.exe'",
 //	})
 //	if err != nil {
 //	    return err
 //	}
-//
+//	defer iter.Close()
 //	for iter.HasMore() {
 //	    resp, err := iter.Next()
 //	    if err != nil {
@@ -177,119 +331,52 @@ func (org *Organization) QueryAll(req QueryRequest) (*QueryIterator, error) {
 	return org.QueryAllWithContext(context.Background(), req)
 }
 
-// QueryAllWithContext returns an iterator with context for cancellation.
+// QueryAllWithContext is QueryAll with a context, used for every request the
+// iterator makes.
+//
+// A Cursor from a previous QueryResponse resumes the query at the page it
+// names; "" and "-" both start from the first page.
 func (org *Organization) QueryAllWithContext(ctx context.Context, req QueryRequest) (*QueryIterator, error) {
-	// Get replay URL from organization
-	urls, err := org.GetURLs()
+	it := &QueryIterator{org: org, ctx: ctx, hasMore: true}
+	if req.Cursor != "" && req.Cursor != "-" {
+		c, err := decodeQueryCursor(req.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		it.queryID, it.token = c.QueryID, c.Token
+		return it, nil
+	}
+	search, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
-		return nil, fmt.Errorf("failed to get organization URLs: %v", err)
+		return nil, fmt.Errorf("invalid query: %w", err)
 	}
-
-	replayURL, ok := urls["replay"]
-	if !ok {
-		return nil, fmt.Errorf("replay URL not found in organization URLs")
-	}
-
-	// Set default stream if not specified
-	if req.Stream == "" {
-		req.Stream = "event"
-	}
-
-	// Set cursor to "-" to start pagination if not already set
-	if req.Cursor == "" {
-		req.Cursor = "-"
-	}
-
-	return &QueryIterator{
-		org:       org,
-		request:   req,
-		replayURL: replayURL,
-		hasMore:   true,
-		ctx:       ctx,
-	}, nil
+	it.search = search
+	return it, nil
 }
 
-// Next fetches the next page of query results.
-// Returns nil when there are no more results.
+// Next fetches the next page. It returns nil, nil once there are no more.
+// The returned page's Cursor resumes the query after it, through QueryAll or
+// Query, even from another process.
 func (qi *QueryIterator) Next() (*QueryResponse, error) {
 	if !qi.hasMore {
 		return nil, nil
 	}
-
-	// Build the request body
-	requestBody := map[string]interface{}{
-		"oid":         qi.org.GetOID(),
-		"query":       qi.request.Query,
-		"limit_event": qi.request.LimitEvent,
-		"limit_eval":  qi.request.LimitEval,
-		"event_source": map[string]interface{}{
-			"stream": qi.request.Stream,
-			"sensor_events": map[string]interface{}{
-				"cursor": qi.request.Cursor,
-			},
-		},
+	if qi.queryID == "" {
+		queryID, err := qi.org.InitiateSearchWithContext(qi.ctx, qi.search)
+		if err != nil {
+			return nil, err
+		}
+		qi.queryID = queryID
 	}
-
-	// Marshal the request body
-	bodyBytes, err := json.Marshal(requestBody)
+	resp, next, err := qi.org.fetchQueryPage(qi.ctx, qi.queryID, qi.token)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %v", err)
+		return nil, err
 	}
-
-	// Build the URL
-	url := replayQueryURL(qi.replayURL)
-
-	// Create the HTTP request
-	httpReq, err := http.NewRequestWithContext(qi.ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	// Set headers
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
-
-	// Add authentication
-	jwt := qi.org.GetCurrentJWT()
-	if jwt != "" {
-		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwt))
-	}
-
-	// Execute the request
-	client := &http.Client{
-		Timeout: 120 * time.Second,
-	}
-	httpResp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute query request: %v", err)
-	}
-	defer httpResp.Body.Close()
-
-	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
-	}
-
-	// Check for HTTP errors
-	if httpResp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("query request failed with status %d: %s", httpResp.StatusCode, string(respBody))
-	}
-
-	// Parse the response
-	var response QueryResponse
-	if err := json.Unmarshal(respBody, &response); err != nil {
-		return nil, fmt.Errorf("failed to parse query response: %v", err)
-	}
-
-	// Update cursor and hasMore flag
-	if response.Cursor == "" {
+	if next == "" {
 		qi.hasMore = false
-	} else {
-		qi.request.Cursor = response.Cursor
 	}
-
-	return &response, nil
+	qi.token = next
+	return resp, nil
 }
 
 // HasMore returns true if there are more pages of results to fetch.
@@ -297,8 +384,20 @@ func (qi *QueryIterator) HasMore() bool {
 	return qi.hasMore
 }
 
-// replayQueryURL builds the endpoint URL from a replay/query host. A bare host
-// is resolved to https; a host that already carries an explicit scheme (e.g.
+// Close stops an iterator that has not reached its last page and cancels its
+// search server-side, best effort, so the search stops holding a concurrency
+// slot. It is a no-op on an exhausted iterator and safe to call more than
+// once. It always returns nil; the error is there to satisfy io.Closer.
+func (qi *QueryIterator) Close() error {
+	if qi.hasMore && qi.queryID != "" {
+		qi.org.cancelSearchBestEffort(qi.ctx, qi.queryID)
+	}
+	qi.hasMore = false
+	return nil
+}
+
+// replayQueryURL builds the endpoint URL from a replay host. A bare host is
+// resolved to https; a host that already carries an explicit scheme (e.g.
 // "http://...") is used as-is, which lets the SDK target an endpoint served
 // over a non-default scheme (for example a plain-HTTP endpoint in development
 // or testing).

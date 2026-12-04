@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -45,17 +44,6 @@ type QueryValidationResult struct {
 	BillingEstimate *BillingEstimate `json:"billing_estimate,omitempty"`
 }
 
-// lcqlValidationRawResponse is the raw response structure from the replay endpoint.
-// Used internally to parse the billing stats from LCQL validation responses.
-// The Stats field uses the same ReplayStats structure as the replay endpoint.
-type lcqlValidationRawResponse struct {
-	// Error contains any error message from validation
-	Error string `json:"error,omitempty"`
-	// Stats contains statistics from the replay service, including billing information.
-	// Uses the same ReplayStats structure as ReplayDRRuleResponse.
-	Stats ReplayStats `json:"stats"`
-}
-
 // USPMappingValidationRequest contains the parameters for validating USP adapter mappings.
 type USPMappingValidationRequest struct {
 	// Platform is the parser platform type (e.g., 'text', 'json', 'cef', 'gcp', 'aws')
@@ -82,10 +70,16 @@ type USPMappingValidationResponse struct {
 	Errors []string `json:"errors,omitempty"`
 }
 
-// ValidateLCQLQuery validates an LCQL query syntax without executing it.
-// This method sends the query to the replay service with the is_validation flag set to true.
+// ValidateLCQLQuery checks an LCQL query without running it, through the
+// Search API's validation endpoint (POST /v1/search/validate).
 //
-// Note: This only validates query syntax. To get billing estimates, use EstimateLCQLQueryBilling.
+// The query must start with its time range ("-24h | ..." or
+// "2025-01-01 to 2025-01-15 | ..."). A query the Search API rejects, or whose
+// time range cannot be read, comes back as a ValidationResponse with Error set
+// and a nil error; the error return is for a call that could not be made.
+//
+// The same call also estimates what running the query would cost:
+// ValidateAndEstimateLCQLQuery returns both from one request.
 //
 // Parameters:
 //   - query: The LCQL query string to validate.
@@ -109,119 +103,22 @@ func (org *Organization) ValidateLCQLQuery(query string) (*ValidationResponse, e
 
 // ValidateLCQLQueryWithContext validates an LCQL query with a context for cancellation.
 // See ValidateLCQLQuery for full documentation.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeouts.
-//   - query: The LCQL query string to validate.
-//
-// Returns:
-//   - *ValidationResponse: Contains validation result and billing estimate if available.
-//   - error: An error if the validation request fails.
 func (org *Organization) ValidateLCQLQueryWithContext(ctx context.Context, query string) (*ValidationResponse, error) {
-	// Get replay URL from organization
-	urls, err := org.GetURLs()
+	result, err := org.ValidateAndEstimateLCQLQueryWithContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get organization URLs: %v", err)
+		return nil, err
 	}
-
-	replayURL, ok := urls["replay"]
-	if !ok {
-		return nil, fmt.Errorf("replay URL not found in organization URLs")
-	}
-
-	// Build the request body for LCQL validation
-	requestBody := map[string]interface{}{
-		"oid":           org.GetOID(),
-		"query":         query,
-		"is_validation": true,
-		"limit_event":   0,
-		"limit_eval":    0,
-		"event_source": map[string]interface{}{
-			"stream": "event",
-			"sensor_events": map[string]interface{}{
-				"cursor": "",
-			},
-		},
-	}
-
-	// Marshal the request body
-	bodyBytes, err := json.Marshal(requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %v", err)
-	}
-
-	// Build the URL (scheme-aware; see replayQueryURL in query.go).
-	url := replayQueryURL(replayURL)
-
-	// Create the HTTP request
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	// Set headers
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
-
-	// Add authentication
-	jwt := org.GetCurrentJWT()
-	if jwt != "" {
-		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwt))
-	}
-
-	// Execute the request
-	client := &http.Client{
-		Timeout: 30 * time.Second,
-	}
-	httpResp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute validation request: %v", err)
-	}
-	defer httpResp.Body.Close()
-
-	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
-	}
-
-	// Parse the response using the raw response structure that includes stats
-	// The replay endpoint returns stats with billing information
-	var rawResponse lcqlValidationRawResponse
-	if err := json.Unmarshal(respBody, &rawResponse); err != nil {
-		// If we can't parse the response, check if it's an HTTP error
-		if httpResp.StatusCode != http.StatusOK {
-			return &ValidationResponse{
-				Error: fmt.Sprintf("validation request failed with status %d: %s", httpResp.StatusCode, string(respBody)),
-			}, nil
-		}
-		return nil, fmt.Errorf("failed to parse validation response: %v", err)
-	}
-
-	// Build the validation response
-	// Note: is_validation: true only validates syntax, it does not return billing stats.
-	// Use EstimateLCQLQueryBilling for billing estimates.
-	response := &ValidationResponse{
-		Error: rawResponse.Error,
-	}
-
-	// Check for errors in the response
-	if response.Error != "" {
-		return response, nil
-	}
-
-	// Success
-	response.Success = true
-	return response, nil
+	return result.Validation, nil
 }
 
-// EstimateLCQLQueryBilling returns the billing estimate for an LCQL query without executing it.
-// This method sends the query to the replay service with is_dry_run: true to get the estimated
-// number of events that would be billed vs free, based on the query's time range.
+// EstimateLCQLQueryBilling returns what running an LCQL query is estimated to
+// cost, without running it: the events that would be billed, those inside the
+// free window, and the price of the billed ones. It uses the Search API's
+// validation endpoint (POST /v1/search/validate), so the estimate is at the
+// Search API's rates.
 //
-// Note: This is separate from ValidateLCQLQuery because billing estimation requires
-// is_validation: false (to actually count events) while validation uses is_validation: true
-// (which only checks syntax).
+// A query the Search API rejects is an error here, since there is no estimate
+// to return; use ValidateAndEstimateLCQLQuery to tell the two apart.
 //
 // Parameters:
 //   - query: The LCQL query string to estimate billing for.
@@ -244,110 +141,23 @@ func (org *Organization) EstimateLCQLQueryBilling(query string) (*BillingEstimat
 
 // EstimateLCQLQueryBillingWithContext returns billing estimate with a context for cancellation.
 // See EstimateLCQLQueryBilling for full documentation.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeouts.
-//   - query: The LCQL query string to estimate billing for.
-//
-// Returns:
-//   - *BillingEstimate: Contains estimated billed and free event counts.
-//   - error: An error if the estimation request fails.
 func (org *Organization) EstimateLCQLQueryBillingWithContext(ctx context.Context, query string) (*BillingEstimate, error) {
-	// Get replay URL from organization
-	urls, err := org.GetURLs()
+	result, err := org.ValidateAndEstimateLCQLQueryWithContext(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get organization URLs: %v", err)
+		return nil, err
 	}
-
-	replayURL, ok := urls["replay"]
-	if !ok {
-		return nil, fmt.Errorf("replay URL not found in organization URLs")
+	if result.Validation.Error != "" {
+		return nil, fmt.Errorf("billing estimate failed: %s", result.Validation.Error)
 	}
-
-	// Build the request body for billing estimation
-	// Key difference from validation: is_validation: false, is_dry_run: true
-	// This makes the service count events without actually processing them
-	requestBody := map[string]interface{}{
-		"oid":           org.GetOID(),
-		"query":         query,
-		"is_validation": false,
-		"is_dry_run":    true,
-		"limit_event":   0,
-		"limit_eval":    0,
-		"event_source": map[string]interface{}{
-			"stream": "event",
-			"sensor_events": map[string]interface{}{
-				"cursor": "",
-			},
-		},
-	}
-
-	// Marshal the request body
-	bodyBytes, err := json.Marshal(requestBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request body: %v", err)
-	}
-
-	// Build the URL (scheme-aware; see replayQueryURL in query.go).
-	url := replayQueryURL(replayURL)
-
-	// Create the HTTP request
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %v", err)
-	}
-
-	// Set headers
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
-
-	// Add authentication
-	jwt := org.GetCurrentJWT()
-	if jwt != "" {
-		httpReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", jwt))
-	}
-
-	// Execute the request with longer timeout for billing estimation
-	client := &http.Client{
-		Timeout: 60 * time.Second,
-	}
-	httpResp, err := client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute billing estimate request: %v", err)
-	}
-	defer httpResp.Body.Close()
-
-	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
-	}
-
-	// Parse the response
-	var rawResponse lcqlValidationRawResponse
-	if err := json.Unmarshal(respBody, &rawResponse); err != nil {
-		if httpResp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("billing estimate request failed with status %d: %s", httpResp.StatusCode, string(respBody))
-		}
-		return nil, fmt.Errorf("failed to parse billing estimate response: %v", err)
-	}
-
-	// Check for errors in the response
-	if rawResponse.Error != "" {
-		return nil, fmt.Errorf("billing estimate failed: %s", rawResponse.Error)
-	}
-
-	// Return the billing estimate from stats, including the calculated price
-	return &BillingEstimate{
-		BilledEvents:   rawResponse.Stats.BilledFor,
-		FreeEvents:     rawResponse.Stats.NotBilledFor,
-		EstimatedPrice: rawResponse.Stats.EstimatedPrice,
-	}, nil
+	return result.BillingEstimate, nil
 }
 
-// ValidateAndEstimateLCQLQuery validates an LCQL query and returns billing estimate concurrently.
-// This method runs both validation and billing estimation in parallel for better performance.
-// If validation fails, the billing request is cancelled early.
+// ValidateAndEstimateLCQLQuery validates an LCQL query and estimates what
+// running it would cost, in one call to the Search API's validation endpoint
+// (POST /v1/search/validate), which answers both.
+//
+// A query that fails validation has Validation.Error set and a nil
+// BillingEstimate. A query that passes always has a BillingEstimate.
 //
 // Parameters:
 //   - query: The LCQL query string to validate and estimate.
@@ -364,7 +174,7 @@ func (org *Organization) EstimateLCQLQueryBillingWithContext(ctx context.Context
 //	}
 //	if !result.Validation.Success {
 //	    fmt.Printf("Query validation failed: %s\n", result.Validation.Error)
-//	} else if result.BillingEstimate != nil {
+//	} else {
 //	    fmt.Printf("Estimated billed events: %d, price: %.4f %s\n",
 //	        result.BillingEstimate.BilledEvents,
 //	        result.BillingEstimate.EstimatedPrice.Price,
@@ -376,96 +186,51 @@ func (org *Organization) ValidateAndEstimateLCQLQuery(query string) (*QueryValid
 
 // ValidateAndEstimateLCQLQueryWithContext validates and estimates billing with a context for cancellation.
 // See ValidateAndEstimateLCQLQuery for full documentation.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeouts.
-//   - query: The LCQL query string to validate and estimate.
-//
-// Returns:
-//   - *QueryValidationResult: Contains both validation result and billing estimate.
-//   - error: An error if the request fails.
 func (org *Organization) ValidateAndEstimateLCQLQueryWithContext(ctx context.Context, query string) (*QueryValidationResult, error) {
-	var (
-		validationResp  *ValidationResponse
-		billingEstimate *BillingEstimate
-		validationErr   error
-		billingErr      error
-		wg              sync.WaitGroup
-	)
-
-	// Create a cancellable context for the billing request
-	// If validation fails, we cancel the billing request early
-	billingCtx, billingCancel := context.WithCancel(ctx)
-	defer billingCancel()
-
-	// Run validation request
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-
-		resp, err := org.ValidateLCQLQueryWithContext(ctx, query)
-		if err != nil {
-			validationErr = err
-			// Cancel billing request if validation fails
-			billingCancel()
-			return
-		}
-
-		validationResp = resp
-
-		// If validation returned an error, cancel billing
-		if resp.Error != "" {
-			billingCancel()
-		}
-	}()
-
-	// Run billing estimate request
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-
-		estimate, err := org.EstimateLCQLQueryBillingWithContext(billingCtx, query)
-
-		// Check if context was cancelled (expected if validation failed)
-		if billingCtx.Err() == context.Canceled {
-			return
-		}
-
-		if err != nil {
-			billingErr = err
-			return
-		}
-
-		billingEstimate = estimate
-	}()
-
-	// Wait for both requests to complete
-	wg.Wait()
-
-	// Check validation results first
-	if validationErr != nil {
-		return nil, fmt.Errorf("validation request failed: %w", validationErr)
+	search, err := lcqlSearchRequest(query, "", time.Now())
+	if err != nil {
+		return &QueryValidationResult{Validation: &ValidationResponse{Error: err.Error()}}, nil
 	}
-
-	// Build the result
-	result := &QueryValidationResult{
-		Validation: validationResp,
+	v, err := org.ValidateSearchWithContext(ctx, search)
+	if err != nil {
+		return nil, err
 	}
-
-	// If validation failed (has error message), return without billing estimate
-	if validationResp.Error != "" {
-		return result, nil
+	if v.Error != "" {
+		return &QueryValidationResult{Validation: &ValidationResponse{Error: v.Error}}, nil
 	}
-
-	// Add billing estimate if available (may be nil if billing request failed)
-	// We don't fail the whole operation if only billing failed
-	if billingErr != nil && billingCtx.Err() != context.Canceled {
-		// Billing failed but validation succeeded - return validation result without billing
-		return result, nil
+	estimate, err := billingEstimateFromValidation(v)
+	if err != nil {
+		return nil, err
 	}
+	return &QueryValidationResult{
+		Validation:      &ValidationResponse{Success: true},
+		BillingEstimate: estimate,
+	}, nil
+}
 
-	result.BillingEstimate = billingEstimate
-	return result, nil
+// billingEstimateFromValidation reads the billing estimate out of a Search API
+// validation answer. The price is decoded from the response's estimatedPrice,
+// which has the same {"value", "currency"} shape as EstimatedPrice.
+func billingEstimateFromValidation(v *SearchValidation) (*BillingEstimate, error) {
+	estimate := &BillingEstimate{
+		BilledEvents: v.Stats.BilledEvents,
+		FreeEvents:   v.Stats.FreeEvents,
+	}
+	price := v.EstimatedPrice
+	if len(price) == 0 {
+		price = v.Stats.EstimatedPrice
+	}
+	if len(price) == 0 {
+		return estimate, nil
+	}
+	b, err := json.Marshal(price)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the estimated price: %v", err)
+	}
+	if err := json.Unmarshal(b, &estimate.EstimatedPrice); err != nil {
+		return nil, fmt.Errorf("failed to read the estimated price: %v", err)
+	}
+	return estimate, nil
 }
 
 // ValidateDRRule validates a Detection & Response rule without executing it.
@@ -607,7 +372,7 @@ func (org *Organization) ValidateDRRuleWithLookups(ctx context.Context, rule Dic
 
 	// Set headers
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
+	httpReq.Header.Set("User-Agent", org.client.userAgent())
 
 	// Add authentication
 	jwt := org.GetCurrentJWT()
@@ -623,7 +388,7 @@ func (org *Organization) ValidateDRRuleWithLookups(ctx context.Context, rule Dic
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute validation request: %v", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
 	respBody, err := io.ReadAll(httpResp.Body)
@@ -765,7 +530,7 @@ func (org *Organization) ValidateUSPMappingWithContext(ctx context.Context, req 
 
 	// Set headers
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
+	httpReq.Header.Set("User-Agent", org.client.userAgent())
 
 	// Add authentication
 	jwt := org.GetCurrentJWT()
@@ -781,7 +546,7 @@ func (org *Organization) ValidateUSPMappingWithContext(ctx context.Context, req 
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute validation request: %v", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
 	respBody, err := io.ReadAll(httpResp.Body)
