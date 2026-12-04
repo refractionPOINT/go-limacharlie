@@ -145,6 +145,7 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Authorization", fmt.Sprintf("Basic %s", creds))
+		req.Header.Set("User-Agent", org.client.userAgent())
 		// Add the dynamic headers.
 		for k, v := range chunkHeaders {
 			req.Header.Set(k, v)
@@ -158,12 +159,12 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 			if err != nil {
 				return err
 			}
+			defer func() { _ = httpResp.Body.Close() }()
 
 			// Check if the API liked it.
 			if httpResp.StatusCode != 200 {
 				// Read the first 1KB of the response as it can contain details.
-				body := make([]byte, 1024)
-				httpResp.Body.Read(body)
+				body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1024))
 				return fmt.Errorf("failed to POST artifact, http status: %d (%s)", httpResp.StatusCode, string(body))
 			}
 			return nil
@@ -175,8 +176,7 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 
 func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (io.ReadCloser, error) {
 	resp := artifactExportResp{}
-	var request restRequest
-	request = makeDefaultRequest(&resp)
+	request := makeDefaultRequest(&resp)
 	if err := org.client.reliableRequest(context.Background(), http.MethodPost, fmt.Sprintf("insight/%s/artifacts/originals/%s", org.GetOID(), artifactID), request); err != nil {
 		return nil, err
 	}
@@ -207,6 +207,7 @@ func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (
 		if err != nil {
 			return nil, err
 		}
+		req.Header.Set("User-Agent", org.client.userAgent())
 		httpResp, err = c.Do(req)
 		if err != nil {
 			return nil, err
@@ -214,7 +215,7 @@ func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (
 		if httpResp.StatusCode == 200 {
 			break
 		}
-		httpResp.Body.Close()
+		_ = httpResp.Body.Close()
 		if httpResp.StatusCode == 404 {
 			time.Sleep(5 * time.Second)
 			continue
@@ -305,7 +306,7 @@ func (org *Organization) ExportArtifactToGCS(ctx context.Context, artifactID str
 		if err != nil {
 			return "", fmt.Errorf("failed to get object reader: %v", err)
 		}
-		r.Close()
+		_ = r.Close()
 		break
 	}
 

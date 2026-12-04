@@ -76,7 +76,9 @@ type USPMappingValidationResponse struct {
 // The query must start with its time range ("-24h | ..." or
 // "2025-01-01 to 2025-01-15 | ..."). A query the Search API rejects, or whose
 // time range cannot be read, comes back as a ValidationResponse with Error set
-// and a nil error; the error return is for a call that could not be made.
+// and a nil error. The error return is for a call that could not be made,
+// including a request the Search API refuses outright (an HTTP 4xx such as an
+// unknown stream or missing permission) rather than answering with a verdict.
 //
 // The same call also estimates what running the query would cost:
 // ValidateAndEstimateLCQLQuery returns both from one request.

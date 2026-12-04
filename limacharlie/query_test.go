@@ -2,42 +2,52 @@ package limacharlie
 
 // Live tests of Organization.Query and QueryAll against a real organization.
 //
-// They start real, billed searches, so they are opt-in exactly like the Search
-// API end-to-end tests in search_e2e_test.go: set LC_SEARCH_E2E=1 plus _OID and
-// _KEY. Every query carries a LIMIT and runs under a deadline, so a run stays
-// small whatever the organization's volume. The request shapes, cursors and
+// They start real, billed searches, so they share the Search API end-to-end
+// harness in search_e2e_test.go: the same opt-in (LC_SEARCH_E2E=1 plus _OID and
+// _KEY), the same organization, and the same semaphore, so they run in parallel
+// with each other and with those tests without exceeding the organization's
+// search concurrency. Every query carries a LIMIT and runs under the harness's
+// per-search deadline, and a test that stops before the last page cancels its
+// search. The request shapes, cursors and
 // error paths are covered without a live organization in
 // query_search_test.go.
 
 import (
 	"context"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// liveQueryTimeout bounds each live query, inside the CI test timeout.
-const liveQueryTimeout = 5 * time.Minute
-
-// liveQueryOrg returns the live test organization, or skips the test when the
-// Search API end-to-end gate is not set.
+// liveQueryOrg marks the test parallel, takes a search slot for its duration
+// and returns the shared live organization with a context for one search. It
+// skips the test when the Search API end-to-end gate is not set. A test whose
+// subtests call it must not call it itself.
 func liveQueryOrg(t *testing.T) (*Organization, context.Context) {
 	t.Helper()
-	if os.Getenv(searchE2EGateEnv) == "" {
-		t.Skipf("skipping live LCQL query test: it starts billed searches; set %s=1 plus _OID and _KEY to run it", searchE2EGateEnv)
-	}
-	org := getTestOrgFromEnv(assert.New(t))
-	t.Cleanup(org.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), liveQueryTimeout)
+	env := newSearchE2EEnv(t)
+	t.Parallel()
+	t.Cleanup(env.acquire(t))
+	ctx, cancel := searchE2EContext(t)
 	t.Cleanup(cancel)
-	return org, ctx
+	return env.org, ctx
+}
+
+// cancelUnfinishedQuery cancels the search a cursor names, when there is one.
+func cancelUnfinishedQuery(t *testing.T, org *Organization, cursor string) {
+	t.Helper()
+	if cursor == "" {
+		return
+	}
+	c, err := decodeQueryCursor(cursor)
+	require.NoError(t, err)
+	cancelSearchE2E(t, org, c.QueryID)
 }
 
 func TestQuery_Live(t *testing.T) {
-	org, ctx := liveQueryOrg(t)
+	newSearchE2EEnv(t)
+	t.Parallel()
 
 	now := time.Now().UTC()
 	for _, tc := range []struct {
@@ -53,6 +63,7 @@ func TestQuery_Live(t *testing.T) {
 			now.Add(-time.Hour).Format("2006-01-02 15:04:05") + " | * | * | / exists | LIMIT 20", "event"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			org, ctx := liveQueryOrg(t)
 			resp, err := org.QueryWithContext(ctx, QueryRequest{Query: tc.query, Stream: tc.stream})
 			require.NoError(t, err)
 			require.NotNil(t, resp)
@@ -88,10 +99,13 @@ func TestQuery_LiveCursorPages(t *testing.T) {
 
 	resp, err := org.QueryWithContext(ctx, QueryRequest{Query: "-6h | * | * | / exists | LIMIT 50", Cursor: "-"})
 	require.NoError(t, err)
+	cursor := resp.Cursor
+	defer func() { cancelUnfinishedQuery(t, org, cursor) }()
 	pages := 1
-	for resp.Cursor != "" && pages < 3 {
-		resp, err = org.QueryWithContext(ctx, QueryRequest{Cursor: resp.Cursor})
+	for cursor != "" && pages < 3 {
+		resp, err = org.QueryWithContext(ctx, QueryRequest{Cursor: cursor})
 		require.NoError(t, err)
+		cursor = resp.Cursor
 		pages++
 	}
 	t.Logf("fetched %d pages by cursor", pages)
