@@ -55,12 +55,12 @@ func TestQuery_Live(t *testing.T) {
 		query  string
 		stream string
 	}{
-		{"default stream", "-1h | * | * | / exists | LIMIT 20", ""},
-		{"event stream, event types", "-1h | * | NEW_PROCESS DNS_REQUEST | / exists | LIMIT 20", "event"},
-		{"detect stream alias", "-24h | * | * | / exists | LIMIT 20", "detect"},
-		{"audit stream", "-24h | * | * | / exists | LIMIT 20", "audit"},
+		{"default stream", "-1h | * | * | / exists LIMIT 20", ""},
+		{"event stream, event types", "-1h | * | NEW_PROCESS DNS_REQUEST | / exists LIMIT 20", "event"},
+		{"detect stream alias", "-24h | * | * | / exists LIMIT 20", "detect"},
+		{"audit stream", "-24h | * | * | / exists LIMIT 20", "audit"},
 		{"absolute range", now.Add(-2*time.Hour).Format("2006-01-02 15:04:05") + " to " +
-			now.Add(-time.Hour).Format("2006-01-02 15:04:05") + " | * | * | / exists | LIMIT 20", "event"},
+			now.Add(-time.Hour).Format("2006-01-02 15:04:05") + " | * | * | / exists LIMIT 20", "event"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			org, ctx := liveQueryOrg(t)
@@ -82,7 +82,7 @@ func TestQuery_LiveFilterMatches(t *testing.T) {
 	org, ctx := liveQueryOrg(t)
 
 	resp, err := org.QueryWithContext(ctx, QueryRequest{
-		Query: "-1h | * | NEW_PROCESS | event/PROCESS_ID exists | LIMIT 20",
+		Query: "-1h | * | NEW_PROCESS | event/PROCESS_ID exists LIMIT 20",
 	})
 	require.NoError(t, err)
 	for _, row := range resp.Results {
@@ -97,7 +97,7 @@ func TestQuery_LiveFilterMatches(t *testing.T) {
 func TestQuery_LiveCursorPages(t *testing.T) {
 	org, ctx := liveQueryOrg(t)
 
-	resp, err := org.QueryWithContext(ctx, QueryRequest{Query: "-6h | * | * | / exists | LIMIT 50", Cursor: "-"})
+	resp, err := org.QueryWithContext(ctx, QueryRequest{Query: "-6h | * | * | / exists LIMIT 50", Cursor: "-"})
 	require.NoError(t, err)
 	cursor := resp.Cursor
 	defer func() { cancelUnfinishedQuery(t, org, cursor) }()
@@ -114,7 +114,7 @@ func TestQuery_LiveCursorPages(t *testing.T) {
 func TestQueryAll_Live(t *testing.T) {
 	org, ctx := liveQueryOrg(t)
 
-	iter, err := org.QueryAllWithContext(ctx, QueryRequest{Query: "-6h | * | * | / exists | LIMIT 50"})
+	iter, err := org.QueryAllWithContext(ctx, QueryRequest{Query: "-6h | * | * | / exists LIMIT 50"})
 	require.NoError(t, err)
 	defer func() { _ = iter.Close() }()
 
