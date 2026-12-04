@@ -10,6 +10,57 @@ import (
 	"strings"
 )
 
+// GetRetentionOptions controls whether GetRetention requests the live usage estimate.
+type GetRetentionOptions struct {
+	IncludeEstimate bool
+}
+
+// Retention describes the organization's requested and applied data retention.
+type Retention struct {
+	RequestedMonths int `json:"requested_months"`
+	AppliedMonths   int `json:"applied_months"`
+	PendingMonths   int `json:"pending_months"`
+	// PendingUntil is the pending change's deadline in Unix seconds.
+	PendingUntil  int64  `json:"pending_until"`
+	ExtendedBytes int64  `json:"extended_bytes"`
+	ExtendedAsOf  string `json:"extended_as_of"`
+	// UsageEstimate is nil when the API omits the estimate.
+	UsageEstimate *RetentionUsageEstimate `json:"usage_estimate,omitempty"`
+}
+
+// RetentionUsageEstimate reports bucket-wide usage, including artifacts.
+type RetentionUsageEstimate struct {
+	// AsOf is the estimate timestamp in RFC3339 format.
+	AsOf      string                     `json:"as_of"`
+	LiveBytes int64                      `json:"live_bytes"`
+	Monthly   []RetentionMonthlyEstimate `json:"monthly"`
+}
+
+// RetentionMonthlyEstimate describes bucket-wide upload traffic, including artifacts.
+type RetentionMonthlyEstimate struct {
+	// Month is the UTC calendar month in YYYY-MM format.
+	Month               string `json:"month"`
+	UploadBytesEstimate int64  `json:"upload_bytes_estimate"`
+	// Partial reports whether the estimate covers only part of the month.
+	Partial bool `json:"partial"`
+}
+
+// GetRetention returns the organization's data retention status. Set
+// GetRetentionOptions.IncludeEstimate to request live usage when available.
+// The API omits months without estimates. This call requires org.conf.get.
+func (org *Organization) GetRetention(options ...GetRetentionOptions) (*Retention, error) {
+	var query Dict
+	if len(options) > 0 && options[0].IncludeEstimate {
+		query = Dict{"include_estimate": true}
+	}
+
+	var retention Retention
+	if err := org.GenericGETRequest(fmt.Sprintf("orgs/%s/retention", org.GetOID()), query, &retention); err != nil {
+		return nil, err
+	}
+	return &retention, nil
+}
+
 type Stats struct {
 	Totals map[string]uint `json:"totals"`
 }
