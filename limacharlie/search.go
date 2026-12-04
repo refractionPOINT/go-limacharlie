@@ -37,8 +37,9 @@ package limacharlie
 // a client that persists a query id across processes, or resumes from a stored
 // token, wants the primitives rather than the driver.
 //
-// Organization.Query in query.go is a different, older endpoint on a different
-// host and is unrelated to this API.
+// Organization.Query in query.go runs an LCQL query that carries its time range
+// in its first segment through this API, returning results in its own
+// QueryResponse shape.
 
 import (
 	"context"
@@ -331,6 +332,11 @@ type SearchStats struct {
 	// EstimatedPrice is the cost estimate. Left untyped because its shape is
 	// owned by billing and grows independently of this API.
 	EstimatedPrice Dict `json:"estimatedPrice,omitempty"`
+	// BilledEvents and FreeEvents split the events the search reads, or a
+	// validation estimates it would read, into those billed and those inside
+	// the free window. EstimatedPrice is derived from BilledEvents.
+	BilledEvents uint64 `json:"billedEvents,omitempty"`
+	FreeEvents   uint64 `json:"freeEvents,omitempty"`
 }
 
 // SearchResultItem is one entry in a page's Results.
