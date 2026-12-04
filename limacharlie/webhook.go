@@ -16,6 +16,9 @@ type WebhookSender struct {
 	url    string
 	secret string
 	client *http.Client
+	// userAgent is "lc-sdk-webhook" followed by the organization client's
+	// User-Agent, so a caller's ClientOptions.UserAgent is kept.
+	userAgent string
 }
 
 func (o *Organization) NewWebhookSender(hookName string, secretValue string) (*WebhookSender, error) {
@@ -33,6 +36,7 @@ func (o *Organization) NewWebhookSender(hookName string, secretValue string) (*W
 		client: &http.Client{
 			Timeout: 30 * time.Second,
 		},
+		userAgent: "lc-sdk-webhook " + o.client.userAgent(),
 	}, nil
 }
 
@@ -54,7 +58,7 @@ func (w *WebhookSender) Send(data interface{}) error {
 	}
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Content-Encoding", "gzip")
-	r.Header.Set("User-Agent", "lc-sdk-webhook "+sdkUserAgent())
+	r.Header.Set("User-Agent", w.userAgent)
 	r.Header.Set("lc-secret", w.secret)
 
 	resp, err := w.client.Do(r)

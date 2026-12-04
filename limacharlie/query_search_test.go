@@ -313,6 +313,7 @@ func TestValidateAndEstimateLCQLQueryThroughSearchAPI(t *testing.T) {
 		require.Equal(t, "* | * | *", body["query"], "a date-only range is stripped by the SDK")
 		require.Equal(t, "1735689600", body["startTime"])
 		require.Equal(t, "1736899200", body["endTime"])
+		require.Equal(t, []string{sdkUserAgent()}, lo.userAgents, "the validate call sends the SDK's User-Agent")
 	})
 
 	t.Run("a rejected query is a validation error, not a call error", func(t *testing.T) {
