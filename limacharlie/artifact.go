@@ -201,32 +201,33 @@ func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (
 	}
 	defer c.CloseIdleConnections()
 
-	var httpResp *http.Response
 	for !time.Now().After(deadline) {
 		req, err := http.NewRequest(http.MethodGet, resp.Export, &bytes.Buffer{})
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("User-Agent", org.client.userAgent())
-		httpResp, err = c.Do(req)
+		httpResp, err := c.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		if httpResp.StatusCode == 200 {
-			break
+			return httpResp.Body, nil
 		}
-		_ = httpResp.Body.Close()
 		if httpResp.StatusCode == 404 {
+			// Not exported yet.
+			_ = httpResp.Body.Close()
 			time.Sleep(5 * time.Second)
 			continue
 		}
-		// Read all the data from the body in case it includes
-		// a relevant error to return.
-		body, _ := io.ReadAll(httpResp.Body)
+		// Read a bounded prefix of the body before closing it: it can
+		// explain the status.
+		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1024))
+		_ = httpResp.Body.Close()
 		return nil, fmt.Errorf("unexpected status getting data (%d): %s", httpResp.StatusCode, string(body))
 	}
 
-	return httpResp.Body, nil
+	return nil, fmt.Errorf("artifact %s was not available for export before the deadline", artifactID)
 }
 
 func (org *Organization) ExportArtifactThroughGCS(ctx context.Context, artifactID string, deadline time.Time, bucketName string, writeCreds string, readClient *storage.Client) (io.ReadCloser, error) {
