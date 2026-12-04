@@ -51,9 +51,11 @@ func TestExportArtifactDownload(t *testing.T) {
 		org := newArtifactExportOrg(t, func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 		})
-		_, err := org.ExportArtifact("a-1", time.Now().Add(100*time.Millisecond))
+		start := time.Now()
+		_, err := org.ExportArtifact("a-1", start.Add(100*time.Millisecond))
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "before the deadline")
+		require.Less(t, time.Since(start), artifactExportPollInterval, "the wait between attempts stops at the deadline")
 	})
 	t.Run("a ready export returns its open body with the SDK User-Agent sent", func(t *testing.T) {
 		var ua string

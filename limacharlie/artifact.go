@@ -174,6 +174,10 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 	return eg.Wait()
 }
 
+// artifactExportPollInterval is how long ExportArtifact waits between
+// attempts while the export is not ready yet.
+const artifactExportPollInterval = 5 * time.Second
+
 func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (io.ReadCloser, error) {
 	resp := artifactExportResp{}
 	request := makeDefaultRequest(&resp)
@@ -215,9 +219,10 @@ func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (
 			return httpResp.Body, nil
 		}
 		if httpResp.StatusCode == 404 {
-			// Not exported yet.
+			// Not exported yet. Wait before trying again, but never past
+			// the deadline.
 			_ = httpResp.Body.Close()
-			time.Sleep(5 * time.Second)
+			time.Sleep(min(artifactExportPollInterval, time.Until(deadline)))
 			continue
 		}
 		// Read a bounded prefix of the body before closing it: it can
