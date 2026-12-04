@@ -358,3 +358,34 @@ func TestValidateAndEstimateLCQLQueryThroughSearchAPI(t *testing.T) {
 		require.Equal(t, &BillingEstimate{FreeEvents: 12}, estimate)
 	})
 }
+
+func TestQueryFirstPageFailureCancelsSearch(t *testing.T) {
+	lo := newLCQLTestOrg(t)
+	lo.sr.on(http.MethodPost, "/v1/search", jsonOK(`{"queryId":"q-1"}`))
+	lo.sr.on(http.MethodGet, "/v1/search/q-1", jsonStatus(http.StatusBadRequest, `{"error":"bad page"}`))
+	lo.sr.on(http.MethodDelete, "/v1/search/q-1", jsonOK(`{}`))
+
+	_, err := lo.org.Query(QueryRequest{Query: "-1h | * | * | *", Cursor: "-"})
+	require.Error(t, err)
+	require.Len(t, lo.sr.callsFor(http.MethodDelete), 1, "the caller has no id to cancel the search with, so Query does")
+}
+
+func TestQueryRefusesWindowTheSearchAPICannotTake(t *testing.T) {
+	const query = "1960-01-01 to 1960-02-01 | * | * | *"
+
+	t.Run("query", func(t *testing.T) {
+		lo := newLCQLTestOrg(t)
+		_, err := lo.org.Query(QueryRequest{Query: query})
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid query")
+		require.Empty(t, lo.sr.Calls())
+	})
+	t.Run("validation reports it as a validation error", func(t *testing.T) {
+		lo := newLCQLTestOrg(t)
+		v, err := lo.org.ValidateLCQLQuery(query)
+		require.NoError(t, err)
+		require.False(t, v.Success)
+		require.Contains(t, v.Error, "negative")
+		require.Empty(t, lo.sr.Calls())
+	})
+}

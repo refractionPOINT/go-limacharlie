@@ -147,12 +147,19 @@ func lcqlSearchRequest(query, stream string, now time.Time) (SearchRequest, erro
 	if err != nil {
 		return SearchRequest{}, err
 	}
-	return SearchRequest{
+	req := SearchRequest{
 		Query:     tr.rest,
 		StartTime: tr.start,
 		EndTime:   tr.end,
 		Stream:    lcqlSearchStream(stream),
-	}, nil
+	}
+	// A range LCQL can read may still be one the Search API cannot take (a
+	// date before 1970, a year far in the future). Refusing it here keeps it
+	// an invalid query, reported without a request, on every path.
+	if err := req.validate(); err != nil {
+		return SearchRequest{}, err
+	}
+	return req, nil
 }
 
 // queryResponseFromPage converts one Search API page into a QueryResponse,
@@ -259,7 +266,13 @@ func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest)
 			return nil, err
 		}
 		resp, _, err := org.fetchQueryPage(ctx, queryID, "")
-		return resp, err
+		if err != nil {
+			// The caller never learns this search's id, so nothing else can
+			// cancel it.
+			org.cancelSearchBestEffort(ctx, queryID)
+			return nil, err
+		}
+		return resp, nil
 	}
 
 	all := &QueryResponse{Results: []Dict{}}

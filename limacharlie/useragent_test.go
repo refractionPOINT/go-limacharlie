@@ -165,3 +165,29 @@ func TestClientSendsUserAgent(t *testing.T) {
 type fixedOptionsLoader struct{ opts ClientOptions }
 
 func (l fixedOptionsLoader) Load(ClientOptions) (ClientOptions, error) { return l.opts, nil }
+
+// TestPayloadTransfersSendUserAgent checks the payload download and upload,
+// which go to a URL the API hands back rather than through the REST client.
+func TestPayloadTransfersSendUserAgent(t *testing.T) {
+	ms := NewMockServer(uuid.NewString())
+	t.Cleanup(ms.Close)
+	var mu sync.Mutex
+	seen := map[string]string{}
+	ms.CustomHandlers["/mock-payload-"] = func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen[r.Method] = r.Header.Get("User-Agent")
+		mu.Unlock()
+		_, _ = w.Write([]byte("payload"))
+	}
+	org, err := ms.NewOrganization()
+	require.NoError(t, err)
+
+	_, err = org.Payload("p")
+	require.NoError(t, err)
+	require.NoError(t, org.CreatePayloadFromBytes("p", []byte("x")))
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, sdkUserAgent(), seen[http.MethodGet], "download")
+	require.Equal(t, sdkUserAgent(), seen[http.MethodPut], "upload")
+}
