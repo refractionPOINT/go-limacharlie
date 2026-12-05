@@ -40,7 +40,7 @@ const hiveAIAgentPrefix = "hive://ai_agent/"
 var profileScalarFields = []string{
 	"allowed_tools", "denied_tools", "permission_mode",
 	"model", "effort", "max_turns", "max_budget_usd", "task_budget_tokens",
-	"ttl_seconds", "one_shot", "plugins",
+	"ttl_seconds", "one_shot", "plugins", "system_prompt_suffix",
 }
 
 // AISessions is the accessor for the org's AI sessions / usage REST endpoints.
@@ -226,6 +226,13 @@ type StartSessionOptions struct {
 	// Environment is merged with the template's environment (override wins on
 	// key collision). Values may be hive://secret/<name> references.
 	Environment map[string]string
+	// SystemPromptSuffix replaces the text appended to the end of the
+	// session's system prompt. Use it for fixed instructions: unlike Prompt
+	// (the first message, sent with the event data) it is the same in every
+	// session of the template, so the AI provider's prompt cache can reuse
+	// it. An empty string clears the template's value. Sent as is; the server
+	// caps it at 65536 bytes.
+	SystemPromptSuffix *string
 
 	// AnthropicKey replaces the Anthropic API key. Literal or
 	// hive://secret/<name> reference.
@@ -332,6 +339,13 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	}
 	if opts.Plugins != nil {
 		profile["plugins"] = opts.Plugins
+	}
+	if opts.SystemPromptSuffix != nil {
+		profile["system_prompt_suffix"] = *opts.SystemPromptSuffix
+	}
+	// An empty suffix means none: send nothing.
+	if s, _ := profile["system_prompt_suffix"].(string); s == "" {
+		delete(profile, "system_prompt_suffix")
 	}
 
 	// Environment: merge template + overrides (override wins on key collision).

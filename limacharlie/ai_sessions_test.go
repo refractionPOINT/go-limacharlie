@@ -369,3 +369,65 @@ func TestAISessions_UIDHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "user-123", gotUID)
 }
+
+func TestAISessions_StartSession_SystemPromptSuffix(t *testing.T) {
+	ms, org := setupMock(t)
+
+	const suffix = "## Triage rules\n\nFields look like {{ .event.HOST }}.\n"
+	ms.HiveStore["ai_agent/"+testOID] = map[string]HiveData{
+		"with-suffix": {
+			Data: map[string]interface{}{
+				"prompt":               "investigate",
+				"model":                "claude-sonnet-4-6",
+				"system_prompt_suffix": suffix,
+			},
+		},
+		"no-suffix": {
+			Data: map[string]interface{}{
+				"prompt": "investigate",
+				"model":  "claude-sonnet-4-6",
+			},
+		},
+	}
+
+	var gotBody Dict
+	ms.CustomHandlers["/v1/api/sessions"] = func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		gotBody = nil
+		require.NoError(t, json.Unmarshal(raw, &gotBody))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_id":"new-sess","status":"starting"}`))
+	}
+
+	start := func(definition string, opts *StartSessionOptions) (Dict, map[string]interface{}) {
+		t.Helper()
+		_, err := org.AI().StartSession(context.Background(), definition, opts)
+		require.NoError(t, err)
+		profile, _ := gotBody["profile"].(map[string]interface{})
+		require.NotNil(t, profile)
+		return gotBody, profile
+	}
+
+	// The template's suffix reaches the profile byte for byte and stays out of
+	// the prompt, even with event data, and off the top-level request.
+	body, profile := start("with-suffix", &StartSessionOptions{Data: Dict{"host": "web-1"}})
+	require.Equal(t, suffix, profile["system_prompt_suffix"])
+	require.NotContains(t, body, "system_prompt_suffix")
+	require.NotContains(t, body["prompt"], "Triage rules")
+
+	// An override replaces it, and applies to a template without one.
+	other := "Other rules."
+	_, profile = start("with-suffix", &StartSessionOptions{SystemPromptSuffix: &other})
+	require.Equal(t, "Other rules.", profile["system_prompt_suffix"])
+	_, profile = start("no-suffix", &StartSessionOptions{SystemPromptSuffix: &other})
+	require.Equal(t, "Other rules.", profile["system_prompt_suffix"])
+
+	// No template value and no override sends nothing; an empty override
+	// clears the template's value.
+	_, profile = start("no-suffix", nil)
+	require.NotContains(t, profile, "system_prompt_suffix")
+	empty := ""
+	_, profile = start("with-suffix", &StartSessionOptions{SystemPromptSuffix: &empty})
+	require.NotContains(t, profile, "system_prompt_suffix")
+	require.Equal(t, "claude-sonnet-4-6", profile["model"])
+}
