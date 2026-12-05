@@ -145,6 +145,7 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 
 		req.Header.Set("Content-Type", "application/octet-stream")
 		req.Header.Set("Authorization", fmt.Sprintf("Basic %s", creds))
+		req.Header.Set("User-Agent", org.client.userAgent())
 		// Add the dynamic headers.
 		for k, v := range chunkHeaders {
 			req.Header.Set(k, v)
@@ -158,12 +159,12 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 			if err != nil {
 				return err
 			}
+			defer func() { _ = httpResp.Body.Close() }()
 
 			// Check if the API liked it.
 			if httpResp.StatusCode != 200 {
 				// Read the first 1KB of the response as it can contain details.
-				body := make([]byte, 1024)
-				httpResp.Body.Read(body)
+				body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1024))
 				return fmt.Errorf("failed to POST artifact, http status: %d (%s)", httpResp.StatusCode, string(body))
 			}
 			return nil
@@ -173,10 +174,13 @@ func (org *Organization) UploadArtifact(data io.Reader, size int64, hint string,
 	return eg.Wait()
 }
 
+// artifactExportPollInterval is how long ExportArtifact waits between
+// attempts while the export is not ready yet.
+const artifactExportPollInterval = 5 * time.Second
+
 func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (io.ReadCloser, error) {
 	resp := artifactExportResp{}
-	var request restRequest
-	request = makeDefaultRequest(&resp)
+	request := makeDefaultRequest(&resp)
 	if err := org.client.reliableRequest(context.Background(), http.MethodPost, fmt.Sprintf("insight/%s/artifacts/originals/%s", org.GetOID(), artifactID), request); err != nil {
 		return nil, err
 	}
@@ -201,31 +205,34 @@ func (org *Organization) ExportArtifact(artifactID string, deadline time.Time) (
 	}
 	defer c.CloseIdleConnections()
 
-	var httpResp *http.Response
 	for !time.Now().After(deadline) {
 		req, err := http.NewRequest(http.MethodGet, resp.Export, &bytes.Buffer{})
 		if err != nil {
 			return nil, err
 		}
-		httpResp, err = c.Do(req)
+		req.Header.Set("User-Agent", org.client.userAgent())
+		httpResp, err := c.Do(req)
 		if err != nil {
 			return nil, err
 		}
 		if httpResp.StatusCode == 200 {
-			break
+			return httpResp.Body, nil
 		}
-		httpResp.Body.Close()
 		if httpResp.StatusCode == 404 {
-			time.Sleep(5 * time.Second)
+			// Not exported yet. Wait before trying again, but never past
+			// the deadline.
+			_ = httpResp.Body.Close()
+			time.Sleep(min(artifactExportPollInterval, time.Until(deadline)))
 			continue
 		}
-		// Read all the data from the body in case it includes
-		// a relevant error to return.
-		body, _ := io.ReadAll(httpResp.Body)
+		// Read a bounded prefix of the body before closing it: it can
+		// explain the status.
+		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, 1024))
+		_ = httpResp.Body.Close()
 		return nil, fmt.Errorf("unexpected status getting data (%d): %s", httpResp.StatusCode, string(body))
 	}
 
-	return httpResp.Body, nil
+	return nil, fmt.Errorf("artifact %s was not available for export before the deadline", artifactID)
 }
 
 func (org *Organization) ExportArtifactThroughGCS(ctx context.Context, artifactID string, deadline time.Time, bucketName string, writeCreds string, readClient *storage.Client) (io.ReadCloser, error) {
@@ -305,7 +312,7 @@ func (org *Organization) ExportArtifactToGCS(ctx context.Context, artifactID str
 		if err != nil {
 			return "", fmt.Errorf("failed to get object reader: %v", err)
 		}
-		r.Close()
+		_ = r.Close()
 		break
 	}
 

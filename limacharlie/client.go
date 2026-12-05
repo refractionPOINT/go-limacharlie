@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net"
 	"net/http"
 	"net/url"
@@ -37,6 +36,8 @@ type Client struct {
 	// gatewayTimeoutRetryDelay overrides the five-second default when positive.
 	// Set before making requests; kept per client so tests can run in parallel.
 	gatewayTimeoutRetryDelay time.Duration
+	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
+	userAgentHeader string
 }
 
 // ClientOptions holds all options for Client
@@ -52,6 +53,14 @@ type ClientOptions struct {
 	URL string
 	// JWTURL overrides the default JWT exchange URL ("https://jwt.limacharlie.io") when non-empty.
 	JWTURL string
+	// UserAgent, when non-empty, names the program using the SDK. It is sent
+	// in front of the SDK's own User-Agent ("my-tool/1.4.0
+	// limacharlie-sdk-go/<version> (<go version>; <os>/<arch>)"), so traffic
+	// from one program can be told apart from every other program built on
+	// the same SDK version. Use one or more "name/version" tokens. It must be
+	// a valid HTTP header value of at most 256 bytes, with no leading or
+	// trailing whitespace; NewClient refuses anything else.
+	UserAgent string
 }
 
 type jwtResponse struct {
@@ -152,10 +161,18 @@ func isEmpty(s string) bool {
 // NewClientFromLoader initialize a client from options loaders.
 // Will return a valid client as soon as one loader returns valid requirements
 func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...ClientOptionLoader) (*Client, error) {
+	// The User-Agent belongs to the calling program, not to the credentials,
+	// so it is checked and kept from the inline options whichever loader ends
+	// up supplying the rest.
+	if err := validateCallerUserAgent(inOpt.UserAgent); err != nil {
+		return nil, err
+	}
+	userAgent := buildClientUserAgent(inOpt.UserAgent)
+
 	errMin := inOpt.validateMinimumRequirements()
 	errVal := inOpt.validate()
 	if errMin == nil && errVal == nil {
-		return &Client{options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL)}, nil
+		return &Client{options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL), userAgentHeader: userAgent}, nil
 	}
 
 	loaderCount := len(optsLoaders)
@@ -185,13 +202,15 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	if err = opt.validate(); err != nil {
 		return nil, err
 	}
+	opt.UserAgent = inOpt.UserAgent
 
 	return &Client{
-		options:    opt,
-		logger:     logger,
-		httpClient: getHTTPClient(),
-		baseURL:    resolveBaseURL(opt.URL),
-		jwtURL:     resolveJWTURL(opt.JWTURL),
+		options:         opt,
+		logger:          logger,
+		httpClient:      getHTTPClient(),
+		baseURL:         resolveBaseURL(opt.URL),
+		jwtURL:          resolveJWTURL(opt.JWTURL),
+		userAgentHeader: userAgent,
 	}, nil
 }
 
@@ -268,14 +287,14 @@ func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
 		return "", err
 	}
 
-	r.Header.Set("User-Agent", "limacharlie-sdk")
+	r.Header.Set("User-Agent", c.userAgent())
 	r.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := c.httpClient.Do(r)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		return "", NewRESTError(resp.Status)
@@ -302,9 +321,9 @@ func getHTTPClient() *http.Client {
 			// Honour HTTPS_PROXY / HTTP_PROXY / NO_PROXY, as Go's default
 			// transport does, so the SDK works behind a corporate proxy.
 			Proxy: http.ProxyFromEnvironment,
-			Dial: (&net.Dialer{
+			DialContext: (&net.Dialer{
 				Timeout: 10 * time.Second,
-			}).Dial,
+			}).DialContext,
 			TLSHandshakeTimeout: 10 * time.Second,
 		},
 	}
@@ -526,7 +545,7 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 		return 0, err
 	}
 
-	r.Header.Set("User-Agent", "limacharlie-sdk")
+	r.Header.Set("User-Agent", c.userAgent())
 	r.Header.Set("Authorization", fmt.Sprintf("bearer %s", c.options.JWT))
 	if request.idempotentKey != "" {
 		r.Header.Set("x-idempotent-key", request.idempotentKey)
@@ -548,12 +567,12 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
 		// The API gateway returns error details in the body.
 		errorStr := ""
-		if errorDetails, err := ioutil.ReadAll(resp.Body); err == nil {
+		if errorDetails, err := io.ReadAll(resp.Body); err == nil {
 			errorStr = string(errorDetails)
 		}
 		restErr := NewRESTError(fmt.Sprintf("%s: %s", resp.Status, errorStr))
@@ -568,7 +587,7 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	rateLimitQuota := resp.Header.Get("X-RateLimit-Quota")
 	rateLimitPeriod := resp.Header.Get("X-RateLimit-Period")
 	if rateLimitQuota != "" && rateLimitPeriod != "" {
-		os.Stderr.WriteString(fmt.Sprintf("Warning: Rate limit hit, quota limit: %s, quota period: %s seconds, see https://docs.limacharlie.io/v2/docs/en/api-keys?highlight=bulk\n", rateLimitQuota, rateLimitPeriod))
+		_, _ = fmt.Fprintf(os.Stderr, "Warning: Rate limit hit, quota limit: %s, quota period: %s seconds, see https://docs.limacharlie.io/v2/docs/en/api-keys?highlight=bulk\n", rateLimitQuota, rateLimitPeriod)
 	}
 
 	respData := bytes.Buffer{}
