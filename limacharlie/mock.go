@@ -351,6 +351,7 @@ func (ms *MockServer) registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/user/self/auth", ms.handleBillingAuth)
 
 	// Groups
+	mux.HandleFunc("/v1/invite/user", ms.handleInviteUser)
 	mux.HandleFunc("/v1/groups/concurrent", ms.handleGroupsConcurrent)
 	mux.HandleFunc("/v1/groups/", ms.handleGroupByID)
 	mux.HandleFunc("/v1/groups", ms.handleGroups)
@@ -1384,6 +1385,14 @@ func (ms *MockServer) handleBillingAuth(w http.ResponseWriter, r *http.Request) 
 }
 
 // --- Groups ---
+
+// handleInviteUser answers POST /invite/user as for a brand-new account: an
+// empty object. Tests wanting the "exists" or "sso_required" shapes, or a
+// refusal, set a CustomHandlers entry for "/v1/invite/user".
+func (ms *MockServer) handleInviteUser(w http.ResponseWriter, r *http.Request) {
+	ms.recordCall(r, readBody(r))
+	ms.writeJSON(w, Dict{})
+}
 
 func (ms *MockServer) handleGroups(w http.ResponseWriter, r *http.Request) {
 	body := readBody(r)
