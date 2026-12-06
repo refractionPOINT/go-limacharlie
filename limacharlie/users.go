@@ -161,6 +161,13 @@ func (org *Organization) InviteUser(email string) (*InviteUserResponse, error) {
 // emails a legacy "sign up, then get added again" notice and returns
 // InviteSent (use InviteUser first to create the account instead)
 // role: the role to assign (Owner, Administrator, Operator, Viewer, Basic)
+//
+// Only a 401 (after a JWT refresh) or 429 is retried; a transport error, a
+// 5xx or an answer that cannot be parsed is returned and not replayed. The
+// first attempt may have made the add (or sent the legacy invite email)
+// before the answer was lost, and a replay would answer "already a member",
+// without the role, or send the email twice. After such an error, check the
+// user list before concluding the person was not added.
 func (org *Organization) AddUser(email string, inviteMissing bool, role string) (*AddUserResponse, error) {
 	var response AddUserResponse
 	urlPath := fmt.Sprintf("orgs/%s/users", org.GetOID())
@@ -173,7 +180,10 @@ func (org *Organization) AddUser(email string, inviteMissing bool, role string) 
 		data["invite_missing"] = "true"
 	}
 
-	request := makeDefaultRequest(&response).withFormData(data)
+	// Never replayed after an ambiguous failure: a replay of an add that the
+	// first attempt already made answers "already a member" with no role
+	// echoed, and can send the legacy invite email twice.
+	request := makeDefaultRequest(&response).withFormData(data).withoutAmbiguousRetry()
 
 	if err := org.client.reliableRequest(context.Background(), http.MethodPost, urlPath, request); err != nil {
 		return nil, err
