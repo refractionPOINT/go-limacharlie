@@ -156,6 +156,8 @@ func (g *Group) Delete() error {
 // inviteMissing: if true and the user has no LimaCharlie account, only a
 // legacy "sign up, then get added again" email is sent (see AddMemberWithResult
 // to tell that apart from an add, and Client.InviteUser to create the account)
+// A transport error or 5xx is returned and not replayed (the add may already
+// have been made); check the group before concluding it was not.
 // Note: User must be group owner
 func (g *Group) AddMember(email string, inviteMissing bool) error {
 	_, err := g.addUser("users", email, inviteMissing, false)
@@ -193,6 +195,8 @@ func (g *Group) RemoveMember(email string) error {
 // inviteMissing: if true and the user has no LimaCharlie account, only a
 // legacy "sign up, then get added again" email is sent (see AddOwnerWithResult
 // to tell that apart from an add, and Client.InviteUser to create the account)
+// A transport error or 5xx is returned and not replayed (the add may already
+// have been made); check the group before concluding it was not.
 // Note: User must be group owner
 func (g *Group) AddOwner(email string, inviteMissing bool) error {
 	_, err := g.addUser("owners", email, inviteMissing, false)
@@ -224,7 +228,11 @@ func (g *Group) addUser(kind string, email string, inviteMissing bool, wantResul
 	if wantResult {
 		target = &response
 	}
-	request := makeDefaultRequest(target).withFormData(data)
+	// Never replayed after an ambiguous failure: the first attempt may have
+	// made the add (or sent the legacy invite email) before the answer was
+	// lost, and a replay would answer the same as an existing grant or send
+	// the email twice. Only a 401 (after a JWT refresh) and a 429 are retried.
+	request := makeDefaultRequest(target).withFormData(data).withoutAmbiguousRetry()
 
 	if err := g.client.reliableRequest(context.Background(), http.MethodPost, urlPath, request); err != nil {
 		return nil, err
