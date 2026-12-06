@@ -131,6 +131,26 @@ func TestInviteUserDoesNotReplayAfterAnAmbiguousFailure(t *testing.T) {
 	}
 }
 
+// A 200 whose body cannot be parsed may follow a committed creation too.
+func TestInviteUserDoesNotReplayAnUnparseableAnswer(t *testing.T) {
+	ms := NewMockServer(testOID)
+	defer ms.Close()
+	var calls atomic.Int32
+	ms.CustomHandlers["/v1/invite/user"] = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			_, _ = w.Write([]byte(`{"exis`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"exists":true}`))
+	}
+	c, err := ms.NewClient()
+	require.NoError(t, err)
+
+	_, err = c.InviteUser("a@example.com")
+	require.Error(t, err)
+	assert.EqualValues(t, 1, calls.Load(), "exactly one attempt")
+}
+
 func TestInviteUserStillRefreshesAnExpiredJWT(t *testing.T) {
 	ms := NewMockServer(testOID)
 	defer ms.Close()

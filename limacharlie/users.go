@@ -117,7 +117,9 @@ func (org *Organization) GetUsers() ([]string, error) {
 // which comes back as a RESTError whose StatusCode is 401 (the add calls
 // still work with such a key, but then only email the notice).
 //
-// A transport error or 5xx is returned as is and the call is not replayed:
+// Only a 401 (after a JWT refresh) or 429 is retried; any other failure,
+// including a transport error, a 5xx or an answer that cannot be parsed, is
+// returned as is and the call is not replayed:
 // the account may have been created and the email sent before the answer was
 // lost, and a replay would answer `Exists`. Check the account (or call again
 // knowing the second answer says `Exists`) before reporting it as pre-existing.

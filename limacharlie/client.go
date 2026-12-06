@@ -70,12 +70,12 @@ type restRequest struct {
 	// noGatewayTimeoutRetry makes a 504 final instead of retried, for heavy
 	// requests that must not be replayed against the backend.
 	noGatewayTimeoutRetry bool
-	// noAmbiguousRetry makes any failure that may have happened after the
-	// server acted (a transport error or any 5xx, 504 included) final instead
-	// of retried, for requests whose replay would change what the answer
-	// means (a replayed account creation answers "exists"). Definitive
-	// refusals are unaffected: an expired-token 401 still refreshes the JWT
-	// and retries, and 429 still waits and retries.
+	// noAmbiguousRetry makes every failure except a 401 and a 429 final
+	// instead of retried (transport errors, any 5xx, a 4xx refusal, a 200 that
+	// cannot be read or parsed), for requests whose replay would change what
+	// the answer means (a replayed account creation answers "exists"). An
+	// expired-token 401 still refreshes the JWT and retries, and a 429 still
+	// waits and retries.
 	noAmbiguousRetry bool
 	// rawBody, when non-nil, is sent verbatim as the request body instead of
 	// form-encoding formData/urlValues. Used for services that expect a JSON
@@ -147,8 +147,8 @@ func (r restRequest) withoutGatewayTimeoutRetry() restRequest {
 	return r
 }
 
-// withoutAmbiguousRetry reports a transport error or 5xx to the caller instead
-// of replaying the request, see noAmbiguousRetry.
+// withoutAmbiguousRetry reports every failure but a 401 or 429 to the caller
+// instead of replaying the request, see noAmbiguousRetry.
 func (r restRequest) withoutAmbiguousRetry() restRequest {
 	r.noAmbiguousRetry = true
 	return r
@@ -350,7 +350,12 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 		}
 		request.nRetries--
 
-		if request.noAmbiguousRetry && err != nil && (statusCode == 0 || statusCode >= 500) {
+		// Only what is known to have had no effect may be replayed: an
+		// expired-token 401 (refreshed below) and a 429. Every other failure,
+		// including an unreadable or unparseable 200, may have come after the
+		// server acted.
+		if request.noAmbiguousRetry && err != nil &&
+			statusCode != http.StatusUnauthorized && statusCode != http.StatusTooManyRequests {
 			return err
 		}
 
