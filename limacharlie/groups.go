@@ -48,8 +48,8 @@ type GroupCreateData struct {
 // GroupAddResponse is the answer to adding a member or an owner to a group.
 // InviteSent is set only when the person has no account and inviteMissing was
 // requested: the API then emailed a legacy "sign up, then get added again"
-// notice and added nobody. Without it the person was added (adding someone who
-// already holds the role is a no-op the API does not distinguish).
+// notice and added nobody. Without it the person was added, or already held
+// the role: the response does not distinguish a new grant from an existing one.
 type GroupAddResponse struct {
 	Success bool `json:"success,omitempty"`
 	Data    struct {
@@ -158,7 +158,7 @@ func (g *Group) Delete() error {
 // to tell that apart from an add, and Client.InviteUser to create the account)
 // Note: User must be group owner
 func (g *Group) AddMember(email string, inviteMissing bool) error {
-	_, err := g.AddMemberWithResult(email, inviteMissing)
+	_, err := g.addUser("users", email, inviteMissing, false)
 	return err
 }
 
@@ -166,7 +166,7 @@ func (g *Group) AddMember(email string, inviteMissing bool) error {
 // caller can tell an add from a sent invite.
 // Note: User must be group owner
 func (g *Group) AddMemberWithResult(email string, inviteMissing bool) (*GroupAddResponse, error) {
-	return g.addUser("users", email, inviteMissing)
+	return g.addUser("users", email, inviteMissing, true)
 }
 
 // RemoveMember removes a user from the group's members
@@ -195,7 +195,7 @@ func (g *Group) RemoveMember(email string) error {
 // to tell that apart from an add, and Client.InviteUser to create the account)
 // Note: User must be group owner
 func (g *Group) AddOwner(email string, inviteMissing bool) error {
-	_, err := g.AddOwnerWithResult(email, inviteMissing)
+	_, err := g.addUser("owners", email, inviteMissing, false)
 	return err
 }
 
@@ -203,11 +203,13 @@ func (g *Group) AddOwner(email string, inviteMissing bool) error {
 // caller can tell an add from a sent invite.
 // Note: User must be group owner
 func (g *Group) AddOwnerWithResult(email string, inviteMissing bool) (*GroupAddResponse, error) {
-	return g.addUser("owners", email, inviteMissing)
+	return g.addUser("owners", email, inviteMissing, true)
 }
 
-// addUser posts to groups/{gid}/users or groups/{gid}/owners.
-func (g *Group) addUser(kind string, email string, inviteMissing bool) (*GroupAddResponse, error) {
+// addUser posts to groups/{gid}/users or groups/{gid}/owners. The answer is
+// decoded only when wantResult is set, so AddMember and AddOwner keep ignoring
+// the body as they always did.
+func (g *Group) addUser(kind string, email string, inviteMissing bool, wantResult bool) (*GroupAddResponse, error) {
 	var response GroupAddResponse
 	urlPath := fmt.Sprintf("groups/%s/%s", g.GID, kind)
 
@@ -218,7 +220,11 @@ func (g *Group) addUser(kind string, email string, inviteMissing bool) (*GroupAd
 		data["invite_missing"] = "true"
 	}
 
-	request := makeDefaultRequest(&response).withFormData(data)
+	var target interface{}
+	if wantResult {
+		target = &response
+	}
+	request := makeDefaultRequest(target).withFormData(data)
 
 	if err := g.client.reliableRequest(context.Background(), http.MethodPost, urlPath, request); err != nil {
 		return nil, err

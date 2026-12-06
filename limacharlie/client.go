@@ -70,6 +70,13 @@ type restRequest struct {
 	// noGatewayTimeoutRetry makes a 504 final instead of retried, for heavy
 	// requests that must not be replayed against the backend.
 	noGatewayTimeoutRetry bool
+	// noAmbiguousRetry makes any failure that may have happened after the
+	// server acted (a transport error or any 5xx, 504 included) final instead
+	// of retried, for requests whose replay would change what the answer
+	// means (a replayed account creation answers "exists"). Definitive
+	// refusals are unaffected: an expired-token 401 still refreshes the JWT
+	// and retries, and 429 still waits and retries.
+	noAmbiguousRetry bool
 	// rawBody, when non-nil, is sent verbatim as the request body instead of
 	// form-encoding formData/urlValues. Used for services that expect a JSON
 	// body (e.g. the cases and ai-sessions micro-services).
@@ -137,6 +144,13 @@ func (r restRequest) withExtraHeaders(headers map[string]string) restRequest {
 // withoutGatewayTimeoutRetry reports a 504 to the caller instead of retrying.
 func (r restRequest) withoutGatewayTimeoutRetry() restRequest {
 	r.noGatewayTimeoutRetry = true
+	return r
+}
+
+// withoutAmbiguousRetry reports a transport error or 5xx to the caller instead
+// of replaying the request, see noAmbiguousRetry.
+func (r restRequest) withoutAmbiguousRetry() restRequest {
+	r.noAmbiguousRetry = true
 	return r
 }
 
@@ -336,6 +350,10 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 		}
 		request.nRetries--
 
+		if request.noAmbiguousRetry && err != nil && (statusCode == 0 || statusCode >= 500) {
+			return err
+		}
+
 		if statusCode == http.StatusUnauthorized {
 			// Unauthorized, the JWT may have expired, refresh
 			// it and retry.
@@ -357,7 +375,7 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 				// retrying with bad creds. Both errors are reported: the
 				// message the API returned carries the details callers
 				// match on, and must not be lost.
-				return fmt.Errorf("%v (JWT refresh also failed: %v)", err, refreshErr)
+				return fmt.Errorf("%w (JWT refresh also failed: %v)", err, refreshErr)
 			}
 			jwtRefreshed = true
 		} else if statusCode == http.StatusTooManyRequests {

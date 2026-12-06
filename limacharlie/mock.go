@@ -1390,7 +1390,16 @@ func (ms *MockServer) handleBillingAuth(w http.ResponseWriter, r *http.Request) 
 // empty object. Tests wanting the "exists" or "sso_required" shapes, or a
 // refusal, set a CustomHandlers entry for "/v1/invite/user".
 func (ms *MockServer) handleInviteUser(w http.ResponseWriter, r *http.Request) {
-	ms.recordCall(r, readBody(r))
+	body := readBody(r)
+	ms.recordCall(r, body)
+	if r.Method != http.MethodPost {
+		ms.writeError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	if parseFormFromBody(body).Get("user_email") == "" {
+		ms.writeError(w, http.StatusBadRequest, "missing user_email")
+		return
+	}
 	ms.writeJSON(w, Dict{})
 }
 

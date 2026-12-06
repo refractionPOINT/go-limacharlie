@@ -1,7 +1,9 @@
 package limacharlie
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 )
@@ -107,20 +109,39 @@ func (org *Organization) GetUsers() ([]string, error) {
 // Call it before AddUser, or Group.AddMember/AddOwner, with inviteMissing set,
 // to give a person who has no account access in one step. Those calls alone
 // only email a "sign up, then ask again" notice when the account is missing.
+// Once the account exists the add can still answer that notice, in the rare
+// case the account cannot be resolved yet; check the add's answer.
 //
 // This is a user-level call: it needs the credentials of a person. With an
 // organization API key the API answers 401 ("only users can invite users"),
-// which comes back as a RESTError whose StatusCode is 401.
+// which comes back as a RESTError whose StatusCode is 401 (the add calls
+// still work with such a key, but then only email the notice).
+//
+// A transport error or 5xx is returned as is and the call is not replayed:
+// the account may have been created and the email sent before the answer was
+// lost, and a replay would answer `Exists`. Check the account (or call again
+// knowing the second answer says `Exists`) before reporting it as pre-existing.
+// An answer that is not a JSON object is an error.
 func (c *Client) InviteUser(email string) (*InviteUserResponse, error) {
-	var response InviteUserResponse
+	var raw json.RawMessage
 
 	data := map[string]interface{}{
 		"user_email": email,
 	}
-	request := makeDefaultRequest(&response).withFormData(data)
+	request := makeDefaultRequest(&raw).withFormData(data).withoutAmbiguousRetry()
 
 	if err := c.reliableRequest(context.Background(), http.MethodPost, "invite/user", request); err != nil {
 		return nil, err
+	}
+
+	// An empty body or null must not read as "account created".
+	var response InviteUserResponse
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("invite user: unexpected response %q", string(trimmed))
+	}
+	if err := json.Unmarshal(trimmed, &response); err != nil {
+		return nil, fmt.Errorf("invite user: %w", err)
 	}
 
 	return &response, nil
