@@ -1,7 +1,9 @@
 package limacharlie
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 )
@@ -46,6 +48,26 @@ type AddUserResponse struct {
 	InviteSent bool   `json:"invite_sent,omitempty"`
 }
 
+// InviteUserResponse is the answer of `POST /invite/user`. At most one field
+// is set:
+//
+//   - neither: no account existed, it was created and a set-password link
+//     was emailed.
+//   - Exists: the account already existed, nothing was created or sent.
+//   - SSORequired: the email domain enforces single sign-on, so no account
+//     was created and nothing was sent; the person signs in once with their
+//     company SSO, and can then be added.
+type InviteUserResponse struct {
+	Exists      bool `json:"exists,omitempty"`
+	SSORequired bool `json:"sso_required,omitempty"`
+}
+
+// AccountCreated reports whether the call created a new account (and so
+// emailed a set-password link).
+func (r *InviteUserResponse) AccountCreated() bool {
+	return r != nil && !r.Exists && !r.SSORequired
+}
+
 // SetUserRoleResponse contains the response from setting user role
 type SetUserRoleResponse struct {
 	Success     bool     `json:"success,omitempty"`
@@ -78,9 +100,66 @@ func (org *Organization) GetUsers() ([]string, error) {
 	return response.Users, nil
 }
 
+// InviteUser creates a LimaCharlie account for an email address that has none
+// and emails the person a link to set a password (`POST /invite/user`). It is
+// idempotent: for an existing account nothing is created or sent
+// (`Exists`), and for an email domain that enforces single sign-on nothing is
+// created or sent either (`SSORequired`).
+//
+// Call it before AddUser, or Group.AddMember/AddOwner, with inviteMissing set,
+// to give a person who has no account access in one step. Those calls alone
+// only email a "sign up, then ask again" notice when the account is missing.
+// Once the account exists the add can still answer that notice, in the rare
+// case the account cannot be resolved yet; check the add's answer.
+//
+// This is a user-level call: it needs the credentials of a person. With an
+// organization API key the API answers 401 ("only users can invite users"),
+// which comes back as a RESTError whose StatusCode is 401 (the add calls
+// still work with such a key, but then only email the notice).
+//
+// Only a 401 (after a JWT refresh) or 429 is retried; any other failure,
+// including a transport error, a 5xx or an answer that cannot be parsed, is
+// returned as is and the call is not replayed:
+// the account may have been created and the email sent before the answer was
+// lost, and a replay would answer `Exists`. Check the account (or call again
+// knowing the second answer says `Exists`) before reporting it as pre-existing.
+// An answer that is not a JSON object is an error.
+func (c *Client) InviteUser(email string) (*InviteUserResponse, error) {
+	var raw json.RawMessage
+
+	data := map[string]interface{}{
+		"user_email": email,
+	}
+	request := makeDefaultRequest(&raw).withFormData(data).withoutAmbiguousRetry()
+
+	if err := c.reliableRequest(context.Background(), http.MethodPost, "invite/user", request); err != nil {
+		return nil, err
+	}
+
+	// An empty body or null must not read as "account created".
+	var response InviteUserResponse
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("invite user: unexpected response %q", string(trimmed))
+	}
+	if err := json.Unmarshal(trimmed, &response); err != nil {
+		return nil, fmt.Errorf("invite user: %w", err)
+	}
+
+	return &response, nil
+}
+
+// InviteUser is Client.InviteUser, for callers that only hold an Organization.
+// It is still a user-level call, not scoped to this organization.
+func (org *Organization) InviteUser(email string) (*InviteUserResponse, error) {
+	return org.client.InviteUser(email)
+}
+
 // AddUser adds a user to the organization
 // email: the user's email address
-// inviteMissing: if true, send an invite to users who don't have a LimaCharlie account
+// inviteMissing: if true and the user has no LimaCharlie account, the API only
+// emails a legacy "sign up, then get added again" notice and returns
+// InviteSent (use InviteUser first to create the account instead)
 // role: the role to assign (Owner, Administrator, Operator, Viewer, Basic)
 func (org *Organization) AddUser(email string, inviteMissing bool, role string) (*AddUserResponse, error) {
 	var response AddUserResponse

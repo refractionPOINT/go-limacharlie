@@ -45,6 +45,23 @@ type GroupCreateData struct {
 	GID string `json:"gid,omitempty"`
 }
 
+// GroupAddResponse is the answer to adding a member or an owner to a group.
+// InviteSent is set only when the person has no account and inviteMissing was
+// requested: the API then emailed a legacy "sign up, then get added again"
+// notice and added nobody. Without it the person was added, or already held
+// the role: the response does not distinguish a new grant from an existing one.
+type GroupAddResponse struct {
+	Success bool `json:"success,omitempty"`
+	Data    struct {
+		InviteSent bool `json:"invite_sent,omitempty"`
+	} `json:"data,omitempty"`
+}
+
+// InviteSent reports whether only a legacy invite email was sent.
+func (r *GroupAddResponse) InviteSent() bool {
+	return r != nil && r.Data.InviteSent
+}
+
 // GetGroups retrieves the list of groups accessible to the current user
 // Note: This requires user-level authentication
 func (c *Client) GetGroups() ([]GroupListItem, error) {
@@ -136,25 +153,20 @@ func (g *Group) Delete() error {
 
 // AddMember adds a user as a member of the group
 // email: the user's email address
-// inviteMissing: if true, send an invite to users who don't have a LimaCharlie account
+// inviteMissing: if true and the user has no LimaCharlie account, only a
+// legacy "sign up, then get added again" email is sent (see AddMemberWithResult
+// to tell that apart from an add, and Client.InviteUser to create the account)
 // Note: User must be group owner
 func (g *Group) AddMember(email string, inviteMissing bool) error {
-	urlPath := fmt.Sprintf("groups/%s/users", g.GID)
+	_, err := g.addUser("users", email, inviteMissing, false)
+	return err
+}
 
-	data := map[string]any{
-		"member_email": email,
-	}
-	if inviteMissing {
-		data["invite_missing"] = "true"
-	}
-
-	request := makeDefaultRequest(nil).withFormData(data)
-
-	if err := g.client.reliableRequest(context.Background(), http.MethodPost, urlPath, request); err != nil {
-		return err
-	}
-
-	return nil
+// AddMemberWithResult is AddMember, and also returns the API's answer so the
+// caller can tell an add from a sent invite.
+// Note: User must be group owner
+func (g *Group) AddMemberWithResult(email string, inviteMissing bool) (*GroupAddResponse, error) {
+	return g.addUser("users", email, inviteMissing, true)
 }
 
 // RemoveMember removes a user from the group's members
@@ -178,10 +190,28 @@ func (g *Group) RemoveMember(email string) error {
 
 // AddOwner adds a user as an owner of the group
 // email: the user's email address
-// inviteMissing: if true, send an invite to users who don't have a LimaCharlie account
+// inviteMissing: if true and the user has no LimaCharlie account, only a
+// legacy "sign up, then get added again" email is sent (see AddOwnerWithResult
+// to tell that apart from an add, and Client.InviteUser to create the account)
 // Note: User must be group owner
 func (g *Group) AddOwner(email string, inviteMissing bool) error {
-	urlPath := fmt.Sprintf("groups/%s/owners", g.GID)
+	_, err := g.addUser("owners", email, inviteMissing, false)
+	return err
+}
+
+// AddOwnerWithResult is AddOwner, and also returns the API's answer so the
+// caller can tell an add from a sent invite.
+// Note: User must be group owner
+func (g *Group) AddOwnerWithResult(email string, inviteMissing bool) (*GroupAddResponse, error) {
+	return g.addUser("owners", email, inviteMissing, true)
+}
+
+// addUser posts to groups/{gid}/users or groups/{gid}/owners. The answer is
+// decoded only when wantResult is set, so AddMember and AddOwner keep ignoring
+// the body as they always did.
+func (g *Group) addUser(kind string, email string, inviteMissing bool, wantResult bool) (*GroupAddResponse, error) {
+	var response GroupAddResponse
+	urlPath := fmt.Sprintf("groups/%s/%s", g.GID, kind)
 
 	data := map[string]any{
 		"member_email": email,
@@ -190,13 +220,17 @@ func (g *Group) AddOwner(email string, inviteMissing bool) error {
 		data["invite_missing"] = "true"
 	}
 
-	request := makeDefaultRequest(nil).withFormData(data)
+	var target interface{}
+	if wantResult {
+		target = &response
+	}
+	request := makeDefaultRequest(target).withFormData(data)
 
 	if err := g.client.reliableRequest(context.Background(), http.MethodPost, urlPath, request); err != nil {
-		return err
+		return nil, err
 	}
 
-	return nil
+	return &response, nil
 }
 
 // RemoveOwner removes a user from the group's owners
