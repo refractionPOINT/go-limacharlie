@@ -80,6 +80,31 @@ func TestAddCallsDoNotReplayAfterAnAmbiguousFailure(t *testing.T) {
 	}
 }
 
+// The server takes the add and drops the connection before answering.
+func TestAddCallsDoNotReplayATransportError(t *testing.T) {
+	_, c0, org0 := newAddFixture(t)
+	for name := range addCalls(c0, org0) {
+		t.Run(name, func(t *testing.T) {
+			ms, c, org := newAddFixture(t)
+			entry := addCalls(c, org)[name]
+			var calls atomic.Int32
+			ms.CustomHandlers[entry.path] = func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) == 1 {
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err == nil {
+						_ = conn.Close()
+					}
+					return
+				}
+				_, _ = w.Write([]byte(`{"success":true}`))
+			}
+
+			require.Error(t, entry.call())
+			assert.EqualValues(t, 1, calls.Load(), "exactly one attempt")
+		})
+	}
+}
+
 // A 200 whose body cannot be parsed may follow a committed add too.
 func TestAddCallsThatReadTheAnswerDoNotReplayAnUnparseableOne(t *testing.T) {
 	for _, name := range []string{"org AddUser", "group AddMemberWithResult", "group AddOwnerWithResult"} {
@@ -110,7 +135,9 @@ func TestAddCallsStillRefreshAnExpiredJWT(t *testing.T) {
 			ms, c, org := newAddFixture(t)
 			entry := addCalls(c, org)[name]
 			var calls atomic.Int32
+			var tokens []string
 			ms.CustomHandlers[entry.path] = func(w http.ResponseWriter, r *http.Request) {
+				tokens = append(tokens, r.Header.Get("Authorization"))
 				w.Header().Set("Content-Type", "application/json")
 				if calls.Add(1) == 1 {
 					w.WriteHeader(http.StatusUnauthorized)
@@ -122,6 +149,8 @@ func TestAddCallsStillRefreshAnExpiredJWT(t *testing.T) {
 
 			require.NoError(t, entry.call())
 			assert.EqualValues(t, 2, calls.Load())
+			require.Len(t, tokens, 2)
+			assert.NotEqual(t, tokens[0], tokens[1], "the retry carries the refreshed token")
 		})
 	}
 }
