@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 )
@@ -45,12 +44,17 @@ func (org *Organization) Payload(name PayloadName) ([]byte, error) {
 	if err := org.client.reliableRequest(context.Background(), http.MethodGet, fmt.Sprintf("payload/%s/%s", org.client.options.OID, url.PathEscape(name)), request); err != nil {
 		return nil, err
 	}
-	httpResp, err := http.Get(resp.URL)
+	getReq, err := http.NewRequest(http.MethodGet, resp.URL, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer httpResp.Body.Close()
-	data, err := ioutil.ReadAll(httpResp.Body)
+	getReq.Header.Set("User-Agent", org.client.userAgent())
+	httpResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = httpResp.Body.Close() }()
+	data, err := io.ReadAll(httpResp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -84,6 +88,7 @@ func (org *Organization) CreatePayloadFromReader(name PayloadName, data io.Reade
 		return err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("User-Agent", org.client.userAgent())
 	httpResp, err := c.Do(req)
 	if err != nil {
 		return err

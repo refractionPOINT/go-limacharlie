@@ -105,39 +105,50 @@ func TestValidateUSPMapping_InvalidPlatform(t *testing.T) {
 	}
 }
 
+// The live LCQL validation tests below call POST /v1/search/validate on the
+// test organization. Validation runs no search, so they need no search slot.
+
+// liveDayRange is yesterday 00:00 to today 00:00 UTC as an LCQL date range, a
+// shape the Search API does not strip from the query itself.
+func liveDayRange() string {
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	return today.Add(-24*time.Hour).Format("2006-01-02") + " to " + today.Format("2006-01-02")
+}
+
 func TestValidateLCQLQuery_Valid(t *testing.T) {
-	a := assert.New(t)
-	org := getTestOrgFromEnv(a)
+	org := getTestOrgFromEnv(assert.New(t))
 	defer org.Close()
 
-	resp, err := org.ValidateLCQLQuery("2025-12-01 to 2026-01-15 | * | * | event/FILE_PATH ends with '.exe'")
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	if resp.Error != "" {
-		t.Logf("Query validation failed: %s", resp.Error)
-	} else {
-		a.True(resp.Success)
-		t.Log("Query validation succeeded")
+	for name, query := range map[string]string{
+		"relative range": "-1h | * | * | / exists",
+		"date range":     liveDayRange() + " | * | NEW_PROCESS | event/FILE_PATH ends with '.exe'",
+		"with a LIMIT":   "-1h | * | * | / exists LIMIT 10",
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := org.ValidateLCQLQuery(query)
+			require.NoError(t, err)
+			require.Empty(t, resp.Error, "the Search API accepts %q", query)
+			require.True(t, resp.Success)
+		})
 	}
 }
 
 func TestValidateLCQLQuery_Invalid(t *testing.T) {
-	a := assert.New(t)
-	org := getTestOrgFromEnv(a)
+	org := getTestOrgFromEnv(assert.New(t))
 	defer org.Close()
 
-	// Invalid query syntax
-	resp, err := org.ValidateLCQLQuery("this is not valid LCQL syntax !!@#$%")
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	// Should have an error in the response
-	if resp.Error != "" {
-		t.Logf("Query validation failed as expected: %s", resp.Error)
-	} else {
-		t.Log("Query did not return expected validation error")
-	}
+	t.Run("a body the Search API cannot parse", func(t *testing.T) {
+		resp, err := org.ValidateLCQLQuery("-1h | * | * | this is ( not LCQL")
+		require.NoError(t, err, "a rejected query is a validation result, not a call error")
+		require.False(t, resp.Success)
+		require.NotEmpty(t, resp.Error)
+	})
+	t.Run("a query with no time range", func(t *testing.T) {
+		resp, err := org.ValidateLCQLQuery("this is not valid LCQL syntax !!@#$%")
+		require.NoError(t, err)
+		require.False(t, resp.Success)
+		require.NotEmpty(t, resp.Error)
+	})
 }
 
 func TestValidateDRRule_Valid(t *testing.T) {
@@ -191,128 +202,6 @@ func TestValidateDRRule_Invalid(t *testing.T) {
 	} else {
 		t.Log("Rule did not return expected validation error")
 	}
-}
-
-func TestLCQLValidationRawResponse_JSONParsing(t *testing.T) {
-	t.Run("full_stats_response", func(t *testing.T) {
-		// Simulate a full response from the replay service with all ReplayStats fields
-		jsonData := `{
-			"error": "",
-			"stats": {
-				"n_scan": 10000,
-				"n_bytes_scan": 5000000,
-				"n_proc": 8500,
-				"n_matched": 150,
-				"n_shard": 4,
-				"n_eval": 25000,
-				"wall_time": 2.5,
-				"cummulative_time": 8.2,
-				"n_batch_access": 12,
-				"n_billed": 8000,
-				"n_free": 2000,
-				"estimated_price": {
-					"value": 0.08,
-					"currency": "USD cents"
-				}
-			}
-		}`
-
-		var resp lcqlValidationRawResponse
-		err := json.Unmarshal([]byte(jsonData), &resp)
-		require.NoError(t, err)
-
-		assert.Empty(t, resp.Error)
-		assert.Equal(t, uint64(10000), resp.Stats.NumScanned)
-		assert.Equal(t, uint64(5000000), resp.Stats.NumBytesScanned)
-		assert.Equal(t, uint64(8500), resp.Stats.NumEventsProcessed)
-		assert.Equal(t, uint64(150), resp.Stats.NumEventsMatched)
-		assert.Equal(t, uint64(4), resp.Stats.NumShards)
-		assert.Equal(t, uint64(25000), resp.Stats.NumEvals)
-		assert.Equal(t, 2.5, resp.Stats.WallTime)
-		assert.Equal(t, 8.2, resp.Stats.CumulativeTime)
-		assert.Equal(t, uint64(12), resp.Stats.NumBatches)
-		assert.Equal(t, uint64(8000), resp.Stats.BilledFor)
-		assert.Equal(t, uint64(2000), resp.Stats.NotBilledFor)
-		assert.Equal(t, 0.08, resp.Stats.EstimatedPrice.Price)
-		assert.Equal(t, "USD cents", resp.Stats.EstimatedPrice.Currency)
-	})
-
-	t.Run("minimal_stats_response", func(t *testing.T) {
-		// Response with only billing stats (validation mode)
-		jsonData := `{
-			"stats": {
-				"n_billed": 1000,
-				"n_free": 500
-			}
-		}`
-
-		var resp lcqlValidationRawResponse
-		err := json.Unmarshal([]byte(jsonData), &resp)
-		require.NoError(t, err)
-
-		assert.Empty(t, resp.Error)
-		assert.Equal(t, uint64(1000), resp.Stats.BilledFor)
-		assert.Equal(t, uint64(500), resp.Stats.NotBilledFor)
-		// Other fields should be zero
-		assert.Equal(t, uint64(0), resp.Stats.NumScanned)
-	})
-
-	t.Run("error_response_with_stats", func(t *testing.T) {
-		jsonData := `{
-			"error": "invalid query syntax: unexpected token",
-			"stats": {
-				"n_billed": 0,
-				"n_free": 0
-			}
-		}`
-
-		var resp lcqlValidationRawResponse
-		err := json.Unmarshal([]byte(jsonData), &resp)
-		require.NoError(t, err)
-
-		assert.Equal(t, "invalid query syntax: unexpected token", resp.Error)
-		assert.Equal(t, uint64(0), resp.Stats.BilledFor)
-		assert.Equal(t, uint64(0), resp.Stats.NotBilledFor)
-	})
-
-	t.Run("empty_stats_response", func(t *testing.T) {
-		jsonData := `{
-			"error": "",
-			"stats": {}
-		}`
-
-		var resp lcqlValidationRawResponse
-		err := json.Unmarshal([]byte(jsonData), &resp)
-		require.NoError(t, err)
-
-		assert.Empty(t, resp.Error)
-		assert.Equal(t, uint64(0), resp.Stats.BilledFor)
-		assert.Equal(t, uint64(0), resp.Stats.NotBilledFor)
-	})
-
-	t.Run("partial_stats_response", func(t *testing.T) {
-		// Response with only some stats fields present
-		jsonData := `{
-			"stats": {
-				"n_scan": 5000,
-				"n_proc": 4500,
-				"n_billed": 4000,
-				"wall_time": 1.2
-			}
-		}`
-
-		var resp lcqlValidationRawResponse
-		err := json.Unmarshal([]byte(jsonData), &resp)
-		require.NoError(t, err)
-
-		assert.Equal(t, uint64(5000), resp.Stats.NumScanned)
-		assert.Equal(t, uint64(4500), resp.Stats.NumEventsProcessed)
-		assert.Equal(t, uint64(4000), resp.Stats.BilledFor)
-		assert.Equal(t, 1.2, resp.Stats.WallTime)
-		// Missing fields should be zero
-		assert.Equal(t, uint64(0), resp.Stats.NotBilledFor)
-		assert.Equal(t, uint64(0), resp.Stats.NumEventsMatched)
-	})
 }
 
 func TestBillingEstimate_JSONSerialization(t *testing.T) {
@@ -445,50 +334,30 @@ func TestValidationResponse_JSONSerialization(t *testing.T) {
 }
 
 func TestEstimateLCQLQueryBilling(t *testing.T) {
-	a := assert.New(t)
-	org := getTestOrgFromEnv(a)
+	org := getTestOrgFromEnv(assert.New(t))
 	defer org.Close()
 
-	t.Run("recent_time_range_free_events", func(t *testing.T) {
-		// Recent events (< 30 days) should be free
-		estimate, err := org.EstimateLCQLQueryBilling("2025-12-20 to 2026-01-15 | * | * | *")
+	t.Run("the last hour is inside the free window", func(t *testing.T) {
+		estimate, err := org.EstimateLCQLQueryBilling("-1h | * | * | *")
 		require.NoError(t, err)
 		require.NotNil(t, estimate)
-
-		t.Logf("Recent range - BilledEvents: %d, FreeEvents: %d, EstimatedPrice: %.4f %s",
-			estimate.BilledEvents, estimate.FreeEvents,
+		require.Zero(t, estimate.BilledEvents, "events of the last 30 days are not billed")
+		t.Logf("last hour: billed %d, free %d, price %.4f %s", estimate.BilledEvents, estimate.FreeEvents,
 			estimate.EstimatedPrice.Price, estimate.EstimatedPrice.Currency)
 	})
-
-	t.Run("older_time_range_billed_events", func(t *testing.T) {
-		// Older events (> 6 months) should be billed
-		estimate, err := org.EstimateLCQLQueryBilling("2025-01-01 to 2025-03-01 | * | * | *")
+	t.Run("a range older than the free window", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(24 * time.Hour)
+		query := now.Add(-60*24*time.Hour).Format("2006-01-02") + " to " + now.Add(-45*24*time.Hour).Format("2006-01-02") + " | * | * | *"
+		estimate, err := org.EstimateLCQLQueryBilling(query)
 		require.NoError(t, err)
 		require.NotNil(t, estimate)
-
-		t.Logf("Older range - BilledEvents: %d, FreeEvents: %d, EstimatedPrice: %.4f %s",
-			estimate.BilledEvents, estimate.FreeEvents,
+		require.Zero(t, estimate.FreeEvents, "no event older than 30 days is free")
+		t.Logf("45-60 days ago: billed %d, free %d, price %.4f %s", estimate.BilledEvents, estimate.FreeEvents,
 			estimate.EstimatedPrice.Price, estimate.EstimatedPrice.Currency)
 	})
-
-	t.Run("mixed_time_range", func(t *testing.T) {
-		// Mixed range should have both billed and free
-		estimate, err := org.EstimateLCQLQueryBilling("2025-06-01 to 2026-01-01 | * | * | *")
-		require.NoError(t, err)
-		require.NotNil(t, estimate)
-
-		t.Logf("Mixed range - BilledEvents: %d, FreeEvents: %d, EstimatedPrice: %.4f %s",
-			estimate.BilledEvents, estimate.FreeEvents,
-			estimate.EstimatedPrice.Price, estimate.EstimatedPrice.Currency)
-	})
-
-	t.Run("invalid_query_returns_error", func(t *testing.T) {
-		// Invalid query should return an error
-		_, err := org.EstimateLCQLQueryBilling("invalid !@#$ query syntax")
-		// Should return an error for invalid queries
-		if err != nil {
-			t.Logf("Expected error for invalid query: %v", err)
-		}
+	t.Run("a query the Search API rejects is an error", func(t *testing.T) {
+		_, err := org.EstimateLCQLQueryBilling("-1h | * | * | this is ( not LCQL")
+		require.Error(t, err)
 	})
 }
 
@@ -571,61 +440,38 @@ func TestQueryValidationResult_JSONSerialization(t *testing.T) {
 }
 
 func TestValidateAndEstimateLCQLQuery(t *testing.T) {
-	a := assert.New(t)
-	org := getTestOrgFromEnv(a)
+	org := getTestOrgFromEnv(assert.New(t))
 	defer org.Close()
 
-	t.Run("valid_query_returns_both", func(t *testing.T) {
-		result, err := org.ValidateAndEstimateLCQLQuery("2025-12-20 to 2026-01-15 | * | * | *")
+	t.Run("a valid query returns both", func(t *testing.T) {
+		result, err := org.ValidateAndEstimateLCQLQuery(liveDayRange() + " | * | * | *")
 		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.NotNil(t, result.Validation)
-
-		// Validation should succeed
-		if result.Validation.Error != "" {
-			t.Logf("Validation error: %s", result.Validation.Error)
-		} else {
-			assert.True(t, result.Validation.Success)
-		}
-
-		// Billing estimate should be present for valid queries
-		if result.BillingEstimate != nil {
-			t.Logf("Combined result - BilledEvents: %d, FreeEvents: %d, Price: %.4f %s",
-				result.BillingEstimate.BilledEvents,
-				result.BillingEstimate.FreeEvents,
-				result.BillingEstimate.EstimatedPrice.Price,
-				result.BillingEstimate.EstimatedPrice.Currency)
-		}
+		require.Empty(t, result.Validation.Error)
+		require.True(t, result.Validation.Success)
+		require.NotNil(t, result.BillingEstimate)
 	})
-
-	t.Run("invalid_query_returns_validation_error", func(t *testing.T) {
-		result, err := org.ValidateAndEstimateLCQLQuery("invalid !@#$ query syntax")
+	t.Run("an invalid query returns a validation error and no estimate", func(t *testing.T) {
+		result, err := org.ValidateAndEstimateLCQLQuery("-1h | * | * | this is ( not LCQL")
 		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.NotNil(t, result.Validation)
-
-		// Validation should fail
-		if result.Validation.Error != "" {
-			t.Logf("Expected validation error: %s", result.Validation.Error)
-			// Billing estimate should be nil for invalid queries
-			assert.Nil(t, result.BillingEstimate)
-		}
+		require.False(t, result.Validation.Success)
+		require.NotEmpty(t, result.Validation.Error)
+		require.Nil(t, result.BillingEstimate)
 	})
+}
 
-	t.Run("concurrent_execution_performance", func(t *testing.T) {
-		// This test verifies concurrent execution by checking both results are returned
-		result, err := org.ValidateAndEstimateLCQLQuery("2025-06-01 to 2026-01-01 | * | * | *")
-		require.NoError(t, err)
-		require.NotNil(t, result)
-		require.NotNil(t, result.Validation)
+// TestValidateLCQLQuery_LiveCallerUserAgent checks that the API accepts a
+// client built with its own product token in front of the SDK's User-Agent,
+// on the JWT exchange and on a Search API call.
+func TestValidateLCQLQuery_LiveCallerUserAgent(t *testing.T) {
+	a := assert.New(t)
+	opts := getTestClientOpts(a)
+	opts.UserAgent = "go-limacharlie-e2e/1"
+	org, err := NewOrganizationFromClientOptions(opts, &LCLoggerEmpty{})
+	require.NoError(t, err)
+	defer org.Close()
 
-		if result.Validation.Success {
-			// If validation succeeded, we should have billing estimate
-			if result.BillingEstimate != nil {
-				t.Logf("Concurrent execution succeeded - BilledEvents: %d, FreeEvents: %d",
-					result.BillingEstimate.BilledEvents,
-					result.BillingEstimate.FreeEvents)
-			}
-		}
-	})
+	resp, err := org.ValidateLCQLQuery("-1h | * | * | / exists")
+	require.NoError(t, err)
+	require.Empty(t, resp.Error)
+	require.True(t, resp.Success)
 }

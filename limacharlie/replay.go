@@ -242,7 +242,7 @@ func (org *Organization) ReplayDRRuleWithContext(ctx context.Context, req Replay
 	}
 
 	// Build the URL (replayQueryURL honors an explicit scheme on the host and
-	// defaults to https for a bare host — see query.go).
+	// defaults to https for a bare host; see query.go).
 	url := replayQueryURL(replayURL)
 
 	// Create the HTTP request
@@ -253,7 +253,7 @@ func (org *Organization) ReplayDRRuleWithContext(ctx context.Context, req Replay
 
 	// Set headers
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "limacharlie-sdk")
+	httpReq.Header.Set("User-Agent", org.client.userAgent())
 
 	// Add authentication
 	jwt := org.GetCurrentJWT()
@@ -269,7 +269,7 @@ func (org *Organization) ReplayDRRuleWithContext(ctx context.Context, req Replay
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute replay request: %v", err)
 	}
-	defer httpResp.Body.Close()
+	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
 	respBody, err := io.ReadAll(httpResp.Body)

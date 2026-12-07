@@ -183,7 +183,13 @@ type Spout struct {
 	futures          map[string]*futureRegistration
 	futuresMu        sync.RWMutex
 	reconnectEnabled bool
+	// streamURL is the websocket endpoint; empty means defaultSpoutStreamURL.
+	// Only tests set it.
+	streamURL string
 }
+
+// defaultSpoutStreamURL is the websocket endpoint every Spout connects to.
+const defaultSpoutStreamURL = "wss://stream.limacharlie.io/ws"
 
 // NewSpout creates a new Spout instance to receive data from limacharlie.io.
 func NewSpout(org *Organization, dataType string, opts ...SpoutOption) (*Spout, error) {
@@ -368,7 +374,15 @@ func (s *Spout) connectWebSocket(header LiveStreamRequest) (*websocket.Conn, err
 	}
 
 	// Connect to WebSocket
-	conn, _, err := dialer.Dial("wss://stream.limacharlie.io/ws", nil)
+	userAgent := sdkUserAgent()
+	if s.org != nil {
+		userAgent = s.org.client.userAgent()
+	}
+	streamURL := s.streamURL
+	if streamURL == "" {
+		streamURL = defaultSpoutStreamURL
+	}
+	conn, _, err := dialer.Dial(streamURL, http.Header{"User-Agent": []string{userAgent}})
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +525,7 @@ func (s *Spout) reconnect() error {
 
 	// Close old connection if it exists
 	if s.conn != nil {
-		s.conn.Close()
+		_ = s.conn.Close()
 	}
 
 	// Create new connection
@@ -638,7 +652,7 @@ func (s *Spout) Shutdown() {
 
 	s.cancel()
 	if s.conn != nil {
-		s.conn.Close()
+		_ = s.conn.Close()
 	}
 
 	// Close all registered futures
