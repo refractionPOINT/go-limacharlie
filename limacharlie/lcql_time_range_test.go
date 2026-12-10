@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/stretchr/testify/require"
 )
@@ -22,6 +23,9 @@ func TestParseLCQLTimeRange(t *testing.T) {
 		require.Equal(t, wantStart, tr.start, "start")
 		require.Equal(t, wantEnd, tr.end, "end")
 		require.Equal(t, wantRest, tr.rest, "rest")
+		// rest is the query's own text from restOffset on, less trailing
+		// whitespace, so offsets into it map back by adding restOffset.
+		require.Equal(t, wantRest, strings.TrimRightFunc(query[tr.restOffset:], unicode.IsSpace), "rest at restOffset")
 	}
 
 	t.Run("relative range ends now, rounded up", func(t *testing.T) {
@@ -69,6 +73,9 @@ func TestParseLCQLTimeRange(t *testing.T) {
 	})
 	t.Run("leading byte order mark and whitespace", func(t *testing.T) {
 		ok(t, byteOrderMark+"  -1h | * | * | *", nowSec-3600, nowSec+1, "* | * | *")
+	})
+	t.Run("whitespace and newlines around the separator", func(t *testing.T) {
+		ok(t, "-1h \t|\n\t * | * |\n *  \n", nowSec-3600, nowSec+1, "* | * |\n *")
 	})
 	t.Run("an end exactly on a second is not rounded", func(t *testing.T) {
 		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)

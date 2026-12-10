@@ -189,7 +189,7 @@ func (org *Organization) ValidateAndEstimateLCQLQuery(query string) (*QueryValid
 // ValidateAndEstimateLCQLQueryWithContext validates and estimates billing with a context for cancellation.
 // See ValidateAndEstimateLCQLQuery for full documentation.
 func (org *Organization) ValidateAndEstimateLCQLQueryWithContext(ctx context.Context, query string) (*QueryValidationResult, error) {
-	search, err := lcqlSearchRequest(query, "", time.Now())
+	search, tr, err := lcqlSearchRequest(query, "", time.Now())
 	if err != nil {
 		return &QueryValidationResult{Validation: &ValidationResponse{Error: err.Error()}}, nil
 	}
@@ -198,7 +198,10 @@ func (org *Organization) ValidateAndEstimateLCQLQueryWithContext(ctx context.Con
 		return nil, err
 	}
 	if v.Error != "" {
-		return &QueryValidationResult{Validation: &ValidationResponse{Error: v.Error}}, nil
+		// The Search API was sent the query without its time range, so the
+		// positions in a parse error count from there; report them in the
+		// query the caller passed.
+		return &QueryValidationResult{Validation: &ValidationResponse{Error: relocateLCQLParseError(v.Error, query, tr)}}, nil
 	}
 	estimate, err := billingEstimateFromValidation(v)
 	if err != nil {

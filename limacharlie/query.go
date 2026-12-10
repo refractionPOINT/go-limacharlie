@@ -141,11 +141,12 @@ func lcqlSearchStream(stream string) string {
 }
 
 // lcqlSearchRequest builds the Search API request for an LCQL query whose
-// first segment is its time range.
-func lcqlSearchRequest(query, stream string, now time.Time) (SearchRequest, error) {
+// first segment is its time range. It also returns that range as parsed, which
+// says where the query sent starts in the caller's query.
+func lcqlSearchRequest(query, stream string, now time.Time) (SearchRequest, lcqlTimeRange, error) {
 	tr, err := parseLCQLTimeRange(query, now)
 	if err != nil {
-		return SearchRequest{}, err
+		return SearchRequest{}, lcqlTimeRange{}, err
 	}
 	req := SearchRequest{
 		Query:     tr.rest,
@@ -157,9 +158,9 @@ func lcqlSearchRequest(query, stream string, now time.Time) (SearchRequest, erro
 	// date before 1970, a year far in the future). Refusing it here keeps it
 	// an invalid query, reported without a request, on every path.
 	if err := req.validate(); err != nil {
-		return SearchRequest{}, err
+		return SearchRequest{}, lcqlTimeRange{}, err
 	}
-	return req, nil
+	return req, tr, nil
 }
 
 // queryResponseFromPage converts one Search API page into a QueryResponse,
@@ -255,7 +256,7 @@ func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest)
 		return resp, err
 	}
 
-	search, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
+	search, _, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("invalid query: %w", err)
 	}
@@ -359,7 +360,7 @@ func (org *Organization) QueryAllWithContext(ctx context.Context, req QueryReque
 		it.queryID, it.token = c.QueryID, c.Token
 		return it, nil
 	}
-	search, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
+	search, _, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("invalid query: %w", err)
 	}
