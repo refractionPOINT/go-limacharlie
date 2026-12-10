@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/araddon/dateparse"
 )
@@ -47,6 +48,12 @@ type lcqlTimeRange struct {
 	start int64
 	end   int64
 	rest  string
+	// restOffset is the byte offset in the original query where rest starts:
+	// past a leading byte order mark, the time range, its "|" and the
+	// whitespace after it. rest is the original's bytes from there on, less
+	// trailing whitespace, so a byte offset into rest (the query the Search API
+	// is sent) is restOffset more in the original.
+	restOffset int
 }
 
 // parseLCQLTimeRange resolves the time range in the first segment of an LCQL
@@ -60,6 +67,10 @@ func parseLCQLTimeRange(query string, now time.Time) (lcqlTimeRange, error) {
 	if !ok {
 		return lcqlTimeRange{}, fmt.Errorf("query has no time range: an LCQL query starts with one, e.g. \"-1h | * | * | ...\"")
 	}
+	// Where rest starts in query once trimmed: lcqlFirstSegment skipped a
+	// byte order mark, then the segment and its "|" come before it.
+	restOffset := len(query) - len(strings.TrimPrefix(query, byteOrderMark)) + len(segment) + len("|")
+	restOffset += len(rest) - len(strings.TrimLeftFunc(rest, unicode.IsSpace))
 	segment = strings.TrimSpace(segment)
 	if segment == "" {
 		return lcqlTimeRange{}, fmt.Errorf("query has an empty time range segment")
@@ -94,9 +105,10 @@ func parseLCQLTimeRange(query string, now time.Time) (lcqlTimeRange, error) {
 		return lcqlTimeRange{}, fmt.Errorf("query has nothing after its time range")
 	}
 	return lcqlTimeRange{
-		start: start.Unix(),
-		end:   ceilUnixSeconds(end),
-		rest:  rest,
+		start:      start.Unix(),
+		end:        ceilUnixSeconds(end),
+		rest:       rest,
+		restOffset: restOffset,
 	}, nil
 }
 
