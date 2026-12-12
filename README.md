@@ -52,3 +52,69 @@ key name for an API-key member. Always handle errors returned by `SyncFetch` and
 
 Existing Owner/Administrator assignments may need to be reapplied, or ACL
 permissions granted explicitly, before an existing automation identity can sync ACLs.
+
+### Workflows (experimental)
+
+In a region with Workflows enabled, a definition lives in the `workflow` hive.
+A separate `workflow_policy` record with the same name approves the SHA-256 of
+the exact source bytes. A change as small as adding a final newline changes
+the digest. Use `WorkflowCatalog` to discover the available actions.
+
+The following example uses a local transformation. It requires no external
+credentials. Review the draft and its simulation before approving it.
+
+```go
+func runExample(ctx context.Context, org *limacharlie.Organization, key string) error {
+    source := `{"schema":1,"inputs":{"device":"string"},"steps":[{"id":"copy","use":"transform","with":{"id":"$input.device"}}]}`
+    inputs := map[string]any{"device": "example"}
+    v, err := org.WorkflowValidate(ctx, source)
+    if err != nil { return err }
+    sim, err := org.WorkflowSimulate(ctx, limacharlie.WorkflowSimulateRequest{
+        Source: source, Inputs: inputs,
+    })
+    if err != nil { return err }
+    if sim.State != "completed" { return fmt.Errorf("simulation ended in %s", sim.State) }
+
+    // The empty etag requests a new record. Use the current etag for updates.
+    if err := org.WorkflowPutSource("inventory", []byte(source), "", nil); err != nil {
+        return err
+    }
+    // Approval requires separate authority. In a review process, run this
+    // part as the policy writer with the independently reviewed digest.
+    if err := org.WorkflowPutPolicy("inventory", limacharlie.WorkflowPolicy{
+        SHA256: v.SHA256, AllowManual: true,
+    }, "", nil); err != nil { return err }
+
+    _, err = org.WorkflowStartRun(ctx, limacharlie.WorkflowStartRunRequest{
+        Workflow: "inventory", Inputs: inputs, IdempotencyKey: key,
+    })
+    return err
+}
+```
+
+Create records once per name. Hive checks an existing record's etag on update.
+It has no atomic create-only operation, so coordinate concurrent creators.
+If `IsWorkflowOutcomeUnknown(err)` returns true, retry only the start with
+the **same** key and inputs, or read the run after a decision or cancellation.
+The SDK can retry an expired-token refusal or rate limit. It never automatically
+replays a run mutation after an ambiguous failure.
+
+Use `WorkflowSimulate` with step IDs as mock keys for external calls and
+approvals. `WithoutOutputs()` removes step outputs from a copy of the trace.
+Treat source, inputs, mocks and outputs as sensitive. `WorkflowImportStory`
+returns a draft only when the story is compatible.
+
+`WorkflowPreflight` reads the definition and policy. Its `RecordsReady` flag
+checks structure, enablement, trigger selection and digest agreement. Compile
+the draft separately with `WorkflowValidate`. An execution can still be refused
+by runtime authorization. To check drift across an explicit fleet with up to
+eight concurrent reads, use the following call.
+
+```go
+results := limacharlie.WorkflowFleetPreflight(ctx, orgs, "inventory", expectedSHA256, 8)
+```
+
+Existing sync-all operations stay unchanged. Select definitions and policies
+independently with `WithWorkflowSync(opts, true, false)` for drafts or
+`WithWorkflowSync(opts, true, true)` for both. Run `CheckWorkflowSyncConfig`
+before a push to catch mismatched approvals when both hives are included.

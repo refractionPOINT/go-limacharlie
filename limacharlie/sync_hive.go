@@ -53,13 +53,13 @@ func withoutServerManagedTags(hive string, tags []string) []string {
 
 // orderedSyncHiveNames returns the hives of a configuration in the order
 // syncHive applies them: KnownHives order first (which puts a product's
-// provider records before the records that use them), then any other hive by
-// name. Map order would make which hive fails first, and what was already
+// provider records before the records that use them), then OptInSyncHives
+// (a workflow's source before its policy), then any other hive by name. Map order would make which hive fails first, and what was already
 // applied when it does, differ from one run to the next.
 func orderedSyncHiveNames(hives orgSyncHives) []string {
 	names := make([]string, 0, len(hives))
 	seen := make(map[string]struct{}, len(hives))
-	for _, hive := range KnownHives {
+	for _, hive := range append(append([]string{}, KnownHives...), OptInSyncHives...) {
 		if _, ok := hives[hive]; ok {
 			names = append(names, hive)
 			seen[hive] = struct{}{}
@@ -252,8 +252,8 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					continue
 				}
 				ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-				if isInvestigationSyncHive(hiveName) {
-					err = org.writeInvestigationHive(ha, ncd, "")
+				if isCASSyncHive(hiveName) {
+					err = org.writeCASHive(ha, ncd, "")
 				} else {
 					err = org.addHiveConfigData(ha, ncd)
 				}
@@ -294,11 +294,11 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 						continue
 					}
 					ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-					if isInvestigationSyncHive(hiveName) {
+					if isCASSyncHive(hiveName) {
 						if curData.etag == "" {
 							return orgOps, fmt.Errorf("%s/%s: missing native etag; reload before applying", hiveName, hiveKey)
 						}
-						err = org.writeInvestigationHive(ha, ncd, curData.etag)
+						err = org.writeCASHive(ha, ncd, curData.etag)
 					} else {
 						err = org.updateHiveConfigData(ha, ncd)
 					}
@@ -563,7 +563,7 @@ func (org *Organization) fetchHiveConfigData(args HiveArgs) (SyncHiveConfigData,
 					Comment: v.UsrMtd.Comment,
 				},
 			}
-			if isInvestigationSyncHive(args.HiveName) {
+			if isCASSyncHive(args.HiveName) {
 				rec := currentHiveDataConfig[k]
 				rec.etag = v.SysMtd.Etag
 				currentHiveDataConfig[k] = rec
@@ -725,10 +725,18 @@ func isInvestigationSyncHive(hive string) bool {
 	return hive == "investigation_policy" || hive == "investigation_pack" || hive == "investigation_plan"
 }
 
-// writeInvestigationHive uses the version from the listing used to compute
+// isCASSyncHive reports whether sync writes a hive's records as a
+// compare-and-swap on the version read with the listing used for the diff,
+// so a push never overwrites a concurrent change: the investigation hives,
+// and the workflow hives, whose source a policy approves byte for byte.
+func isCASSyncHive(hive string) bool {
+	return isInvestigationSyncHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive
+}
+
+// writeCASHive uses the version from the listing used to compute
 // the diff. Native Hive only checks nonempty etags on existing records: an
 // empty etag on create follows UpdateTx's convention, not create-only semantics.
-func (org *Organization) writeInvestigationHive(ha HiveArgs, hd SyncHiveData, etag string) error {
+func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
 	if err := encodeDecodeHiveData(&hd.Data); err != nil {
 		return err
 	}
