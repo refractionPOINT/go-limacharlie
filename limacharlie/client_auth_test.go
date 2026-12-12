@@ -105,7 +105,7 @@ func (s *ClientAuthTestSuite) TestRetrySucceedsAfterTokenRefresh() {
 			return
 		}
 		// The retry must carry the refreshed token.
-		if r.Header.Get("Authorization") != "bearer "+authTestRefreshedJWT {
+		if r.Header.Get("Authorization") != "Bearer "+authTestRefreshedJWT {
 			unauthorized(w, "stale token on retry")
 			return
 		}

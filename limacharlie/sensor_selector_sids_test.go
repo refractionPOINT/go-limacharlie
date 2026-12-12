@@ -100,7 +100,7 @@ func TestResolveSelectorSIDsRequest(t *testing.T) {
 		require.Equal(t, http.MethodGet, r.Method)
 		require.Equal(t, "/v1/sensors/"+sidsTestOID+"/sids", r.URL.Path)
 		require.Equal(t, url.Values{"selector": {"plat == windows"}}, r.URL.Query())
-		require.Equal(t, "bearer test-jwt", r.Header.Get("Authorization"))
+		require.Equal(t, "Bearer test-jwt", r.Header.Get("Authorization"))
 	})
 
 	t.Run("zero options value is the default request", func(t *testing.T) {

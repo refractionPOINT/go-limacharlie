@@ -50,6 +50,8 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Fixed
 
+- **The SDK sends the standard `Bearer` authorization scheme.** Requests now carry `Authorization: Bearer <JWT>` instead of `bearer <JWT>`, so AI Sessions calls made with a JWT and no API key (`Organization.AI()` org-scoped calls, and the user-scoped session calls in every mode) are accepted instead of failing with 401. No new permission.
+
 - Workflow and workflow policy creates now check for competing writes in Hive, including during sync. Unexpected success statuses without a valid run receipt and HTTP 408 are treated as uncertain outcomes.
 
 - **LCQL validation errors point into the query you passed.** `ValidateLCQLQuery`, `ValidateAndEstimateLCQLQuery` and `EstimateLCQLQueryBilling` send the Search API only what follows the query's time range, so the line, column and byte offset of a parse error (`failed to transcode query: 1:38 (37): ...`) counted from there: for `-24h | ...` every position was 7 characters short. Each position, in every error line, is now worked out again in the query as passed, counting a leading byte order mark, whitespace, newlines and multi-byte characters as the parser does; an error at the end of the input points at the end of the query, trailing whitespace included. Other validation errors are unchanged. The positions are exact once the Search API reports them against the query it was sent; a Search API that still counts from its own rewritten query reports them further along, and that shift is not undone here. No new permission.

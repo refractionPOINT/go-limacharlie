@@ -569,7 +569,7 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	}
 
 	r.Header.Set("User-Agent", c.userAgent())
-	r.Header.Set("Authorization", fmt.Sprintf("bearer %s", c.options.JWT))
+	r.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.options.JWT))
 	if request.idempotentKey != "" {
 		r.Header.Set("x-idempotent-key", request.idempotentKey)
 	}
