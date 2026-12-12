@@ -360,41 +360,58 @@ func TestWorkflowCreateRequiresExplicitMissingRecord(t *testing.T) {
 func TestWorkflowConcurrentCreate(t *testing.T) {
 	for _, h := range []string{WorkflowHive, WorkflowPolicyHive} {
 		for _, mode := range []string{"direct", "sync"} {
-			t.Run(h+"/"+mode, func(t *testing.T) {
-				ms, org := setupMock(t)
-				data := Dict{"source": tinyWorkflow}
-				other := Dict{"source": tinyWorkflow + "\n"}
-				digest := WorkflowSourceSHA256([]byte(tinyWorkflow))
-				if h == WorkflowPolicyHive {
-					data = Dict{"sha256": digest}
-					other = Dict{"sha256": digest, "allow_manual": true}
-				}
-				key := h + "/" + testOID
-				ms.CustomHandlers["/v1/hive/"+key+"/inv"] = func(w http.ResponseWriter, r *http.Request) {
-					if r.Method == http.MethodPost {
-						ms.mu.Lock()
-						if ms.HiveStore[key] == nil {
-							ms.HiveStore[key] = map[string]HiveData{}
-						}
-						if _, ok := ms.HiveStore[key]["inv"]; !ok {
-							ms.HiveStore[key]["inv"] = HiveData{Data: other, SysMtd: SysMtd{Etag: "competing"}, UsrMtd: UsrMtd{Enabled: true}}
-						}
-						ms.mu.Unlock()
+			for _, scenario := range []string{"different", "identical", "metadata-only"} {
+				t.Run(h+"/"+mode+"/"+scenario, func(t *testing.T) {
+					ms, org := setupMock(t)
+					data := Dict{"source": tinyWorkflow}
+					other := Dict{"source": tinyWorkflow + "\n"}
+					digest := WorkflowSourceSHA256([]byte(tinyWorkflow))
+					if h == WorkflowPolicyHive {
+						data = Dict{"sha256": digest}
+						other = Dict{"sha256": digest, "allow_manual": true}
 					}
-					ms.handleHive(w, r)
-				}
-				if mode == "sync" {
-					cfg := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{h: {"inv": {Data: data, UsrMtd: UsrMtd{Enabled: true}}}}}
-					_, err := org.SyncPush(cfg, WithWorkflowSync(SyncOptions{}, h == WorkflowHive, h == WorkflowPolicyHive))
-					require.ErrorContains(t, err, "ETAG_MISMATCH")
-				} else if h == WorkflowHive {
-					require.ErrorIs(t, org.WorkflowPutSource("inv", []byte(tinyWorkflow), "", nil), ErrWorkflowRecordExists)
-				} else {
-					require.ErrorIs(t, org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest}, "", nil), ErrWorkflowRecordExists)
-				}
-				require.Equal(t, "competing", ms.HiveStore[key]["inv"].SysMtd.Etag)
-				require.EqualValues(t, other, ms.HiveStore[key]["inv"].Data)
-			})
+					if scenario != "different" {
+						other = data
+					}
+					metadata := UsrMtd{Enabled: true}
+					if scenario == "metadata-only" {
+						metadata.Comment = "other writer"
+					}
+					key := h + "/" + testOID
+					ms.CustomHandlers["/v1/hive/"+key+"/inv"] = func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == http.MethodPost {
+							ms.mu.Lock()
+							if ms.HiveStore[key] == nil {
+								ms.HiveStore[key] = map[string]HiveData{}
+							}
+							if _, ok := ms.HiveStore[key]["inv"]; !ok {
+								ms.HiveStore[key]["inv"] = HiveData{Data: other, SysMtd: SysMtd{Etag: "competing"}, UsrMtd: metadata}
+							}
+							ms.mu.Unlock()
+						}
+						ms.handleHive(w, r)
+					}
+					var err error
+					if mode == "sync" {
+						cfg := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{h: {"inv": {Data: data, UsrMtd: UsrMtd{Enabled: true}}}}}
+						_, err = org.SyncPush(cfg, WithWorkflowSync(SyncOptions{}, h == WorkflowHive, h == WorkflowPolicyHive))
+					} else if h == WorkflowHive {
+						err = org.WorkflowPutSource("inv", []byte(tinyWorkflow), "", nil)
+					} else {
+						err = org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest}, "", nil)
+					}
+					if scenario == "identical" {
+						require.NoError(t, err)
+					} else if mode == "sync" {
+						require.ErrorContains(t, err, "ETAG_MISMATCH")
+					} else {
+						require.ErrorIs(t, err, ErrWorkflowRecordExists)
+					}
+					require.Equal(t, "competing", ms.HiveStore[key]["inv"].SysMtd.Etag)
+					require.EqualValues(t, other, ms.HiveStore[key]["inv"].Data)
+					require.Equal(t, metadata, ms.HiveStore[key]["inv"].UsrMtd)
+				})
+			}
 		}
 	}
 }
