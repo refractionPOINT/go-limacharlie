@@ -157,6 +157,21 @@ type WorkflowCatalogAction struct {
 	Fields      []string `json:"fields"`
 }
 
+// WorkflowCatalogConnector is one connector action a `connector` step may
+// name (`action`), through a connection its policy declares.
+type WorkflowCatalogConnector struct {
+	// Action is the connector action, such as "slack.send_message".
+	Action      string   `json:"action"`
+	Description string   `json:"description"`
+	Fields      []string `json:"fields"`
+	// Write is true when the action changes something: it is never retried
+	// after an ambiguous failure.
+	Write bool `json:"write"`
+	// Host is the host the action calls: the connection's host, which the
+	// policy's http_hosts must also list.
+	Host string `json:"host"`
+}
+
 // WorkflowCatalogLimits are the language's bounds.
 type WorkflowCatalogLimits struct {
 	Steps       int `json:"steps"`
@@ -172,6 +187,39 @@ type WorkflowCatalog struct {
 	Limits  WorkflowCatalogLimits   `json:"limits"`
 	// Example is a complete workflow source, as JSON text.
 	Example string `json:"example"`
+	// Connectors lists the connector actions the service offers. Empty from a
+	// service that predates connectors.
+	Connectors []WorkflowCatalogConnector `json:"connectors,omitempty"`
+	// Capabilities names the language features the service runs (the
+	// WorkflowCapability* constants). Empty from a service that predates
+	// them: check with HasCapability before using a feature.
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+// The language features a catalog can announce in Capabilities.
+const (
+	WorkflowCapabilityExpressions = "expressions"
+	WorkflowCapabilityRevisions   = "revisions"
+	WorkflowCapabilityTriggers    = "triggers"
+	WorkflowCapabilityForeach     = "foreach"
+	WorkflowCapabilitySubflow     = "subflow"
+	WorkflowCapabilityOnError     = "on_error"
+	WorkflowCapabilityHTTPOptions = "http_options"
+	WorkflowCapabilityConnectors  = "connectors"
+)
+
+// HasCapability reports whether the region's service announced a language
+// feature (a WorkflowCapability* constant).
+func (c *WorkflowCatalog) HasCapability(name string) bool {
+	if c == nil {
+		return false
+	}
+	for _, have := range c.Capabilities {
+		if have == name {
+			return true
+		}
+	}
+	return false
 }
 
 // WorkflowSimulateRequest is what WorkflowSimulate runs.
@@ -183,7 +231,9 @@ type WorkflowSimulateRequest struct {
 	// Mocks maps a step id to the output its action returns in the
 	// simulation (an object), or, for an approval step, to
 	// {"decision": "approve"} or {"decision": "deny"}. A step that would
-	// reach out and has no mock blocks the simulation. nil sends {}.
+	// reach out and has no mock blocks the simulation. A foreach step's
+	// child actions are mocked per item as "<step>.<index>" (such as
+	// "notify.0"), and a subflow step by its own step id. nil sends {}.
 	Mocks map[string]any
 }
 
@@ -257,11 +307,18 @@ type WorkflowRunReceipt struct {
 	SHA256 string `json:"sha256"`
 }
 
-// WorkflowListRunsOptions filters WorkflowListRuns.
+// WorkflowListRunsOptions filters WorkflowListRuns. Filters combine: a run
+// must match every one given.
 type WorkflowListRunsOptions struct {
 	// State keeps only runs in that state ("approval" lists pending
 	// approvals). Empty lists every state.
 	State string
+	// Workflow keeps only runs of that workflow (its name). Empty lists
+	// every workflow.
+	Workflow string
+	// Step keeps only runs whose current step has that id. Empty lists
+	// every step.
+	Step string
 	// Cursor continues an earlier listing (WorkflowRunList.Cursor).
 	Cursor string
 }
@@ -291,6 +348,20 @@ type WorkflowRunEvent struct {
 	At     time.Time `json:"at"`
 }
 
+// WorkflowTraceStep is one step of a run's trace: metadata only. It never
+// holds the step's values (inputs, outputs or the fields' contents).
+type WorkflowTraceStep struct {
+	Step  string `json:"step"`
+	Use   string `json:"use"`
+	State string `json:"state"`
+	// Reason explains a skipped, blocked or failed step.
+	Reason string `json:"reason,omitempty"`
+	// DurationMS is how long the step took, when it ran.
+	DurationMS *int64 `json:"duration_ms,omitempty"`
+	// Fields names the output fields the step produced, without values.
+	Fields []string `json:"fields,omitempty"`
+}
+
 // WorkflowRun is a run's status and history. It never holds the run's values
 // (inputs or step outputs).
 type WorkflowRun struct {
@@ -312,6 +383,20 @@ type WorkflowRun struct {
 	// SID is the sensor an approved isolation would act on.
 	SID    any                `json:"sid,omitempty"`
 	Events []WorkflowRunEvent `json:"events"`
+	// Trace is the steps the run went through, in order, as metadata (no
+	// values). Empty from a service that predates traces.
+	Trace []WorkflowTraceStep `json:"trace,omitempty"`
+}
+
+// WorkflowReplayRequest replays a stored run offline (WorkflowReplayRun).
+type WorkflowReplayRequest struct {
+	// Mocks replace step outputs as for WorkflowSimulateRequest.Mocks. A step
+	// that would reach out and has no mock blocks the replay; nothing is
+	// ever called. nil sends none.
+	Mocks map[string]any
+	// Source supplies the exact approved bytes for a run without a source
+	// snapshot. The service refuses a different digest.
+	Source *string
 }
 
 // WorkflowDecisionRequest approves or denies a run's pending approval.
@@ -527,8 +612,9 @@ func (org *Organization) WorkflowStartRun(ctx context.Context, in WorkflowStartR
 	return &out, nil
 }
 
-// WorkflowListRuns lists the org's recent runs, newest first, 50 per page.
-// Requires workflow.run.get.
+// WorkflowListRuns lists the org's recent runs, newest first, 50 per page,
+// optionally filtered by state, workflow and current step. Requires
+// workflow.run.get.
 func (org *Organization) WorkflowListRuns(ctx context.Context, opts WorkflowListRunsOptions) (*WorkflowRunList, error) {
 	body := map[string]any{}
 	if opts.State != "" {
@@ -536,6 +622,18 @@ func (org *Organization) WorkflowListRuns(ctx context.Context, opts WorkflowList
 			return nil, err
 		}
 		body["state"] = opts.State
+	}
+	if opts.Workflow != "" {
+		if !ValidWorkflowName(opts.Workflow) {
+			return nil, workflowRequestError("workflow must be a workflow name matching %s", workflowNameRe.String())
+		}
+		body["workflow"] = opts.Workflow
+	}
+	if opts.Step != "" {
+		if err := workflowShortString("step", opts.Step); err != nil {
+			return nil, err
+		}
+		body["step"] = opts.Step
 	}
 	if opts.Cursor != "" {
 		if err := workflowShortString("cursor", opts.Cursor); err != nil {
@@ -560,6 +658,42 @@ func (org *Organization) WorkflowGetRun(ctx context.Context, runID string) (*Wor
 	var out WorkflowRun
 	if err := org.workflowCall(ctx, http.MethodGet, path, nil, false, &out); err != nil {
 		return nil, err
+	}
+	return &out, nil
+}
+
+// WorkflowReplayRun replays a stored run offline: its stored inputs go
+// through its approved plan, with the given mocks, and
+// the answer is a simulation with a redacted trace. Nothing reaches out: no
+// action, no secret, no wait, and no run is stored or changed, so a replay is
+// safe to repeat. Requires workflow.run.get and workflow.set.
+//
+// The service omits step outputs to protect historical inputs.
+func (org *Organization) WorkflowReplayRun(ctx context.Context, runID string, in WorkflowReplayRequest) (*WorkflowSimulation, error) {
+	path, err := workflowRunPath(org.GetOID(), runID)
+	if err != nil {
+		return nil, err
+	}
+	body := map[string]any{}
+	if in.Mocks != nil {
+		body["mocks"] = in.Mocks
+	}
+	if in.Source != nil {
+		if err := workflowLongString("source", *in.Source); err != nil {
+			return nil, err
+		}
+		body["source"] = *in.Source
+	}
+	var out WorkflowSimulation
+	if err := org.workflowCall(ctx, http.MethodPost, path+"/replay", body, false, &out); err != nil {
+		return nil, err
+	}
+	if in.Source != nil {
+		if err := workflowCheckDigest(*in.Source, out.SHA256); err != nil {
+			return nil, err
+		}
+	} else if !workflowSHA256Re.MatchString(out.SHA256) {
+		return nil, errors.New("the workflows service answered without the digest of the replayed plan")
 	}
 	return &out, nil
 }

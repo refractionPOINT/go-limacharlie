@@ -228,8 +228,23 @@ func TestWorkflowPreflight(t *testing.T) {
 	require.NoError(t, org.WorkflowPutSource("inv", []byte(trickyWorkflowSources[0]), cur.ETag, nil))
 	p, err = org.WorkflowPreflight("inv", "")
 	require.NoError(t, err)
+	require.Equal(t, []string{"draft_pending"}, issueCodes(p.Issues), "an edited source is a draft; the approved one is kept and runs")
+	require.True(t, p.ApprovedRevision)
+	require.True(t, p.RecordsReady)
+
+	// Without a history (a record written exactly, revisions omitted), an
+	// edited source stops new runs until it is approved, as before.
+	cur, err = org.WorkflowGetSource("inv")
+	require.NoError(t, err)
+	require.Equal(t, []string{string(src)}, cur.Revisions)
+	require.NoError(t, org.WorkflowPutSourceRecord("inv", WorkflowSourceWrite{Source: []byte(trickyWorkflowSources[0])}, cur.ETag, nil))
+	_, hasRevisions := ms.HiveStore[WorkflowHive+"/"+testOID]["inv"].Data["revisions"]
+	require.False(t, hasRevisions, "nil revisions leave the field out")
+	p, err = org.WorkflowPreflight("inv", "")
+	require.NoError(t, err)
 	require.Equal(t, []string{"digest_mismatch"}, issueCodes(p.Issues), "an edited source waits for a new approval")
 	require.False(t, p.RecordsReady)
+	require.False(t, p.ApprovedRevision)
 
 	rec := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["inv"]
 	rec.UsrMtd.Enabled = false

@@ -80,6 +80,20 @@ type WorkflowPolicy struct {
 	HTTPHosts []string `json:"http_hosts,omitempty"`
 	// Extensions are the only `<extension>/<action>` pairs it may call.
 	Extensions []string `json:"extensions,omitempty"`
+	// Connections are the named credentials http and connector steps may
+	// use, by name, each for one host listed in HTTPHosts (at most
+	// WorkflowMaxConnections). Granting one requires read access to its
+	// secret.
+	Connections map[string]WorkflowConnection `json:"connections,omitempty"`
+	// WebhookSecret is hive://secret/<name>: the secret whose value signs
+	// webhook starts. Webhook starts need it and an approved source with
+	// "triggers": {"webhook": true}. Setting it requires read access to the
+	// secret.
+	WebhookSecret *string `json:"webhook_secret,omitempty"`
+	// AllowSchedule lets the approved source's schedule trigger start runs.
+	AllowSchedule bool `json:"allow_schedule,omitempty"`
+	// AllowSubflow lets other workflows start this one as a subflow.
+	AllowSubflow bool `json:"allow_subflow,omitempty"`
 }
 
 // WorkflowSourceRecord is a workflow hive record.
@@ -89,7 +103,11 @@ type WorkflowSourceRecord struct {
 	Source string
 	// SHA256 is WorkflowSourceSHA256(Source).
 	SHA256 string
-	UsrMtd UsrMtd
+	// Revisions are the earlier sources the record keeps, byte for byte,
+	// newest first. nil when the record keeps no history. The policy may
+	// approve one of them: the runtime then runs it while Source is a draft.
+	Revisions []string
+	UsrMtd    UsrMtd
 	// ETag is the record's version: pass it to WorkflowPutSource to update.
 	ETag string
 }
@@ -137,6 +155,14 @@ func ValidateWorkflowSource(source []byte) error {
 	}
 	if dup := workflowDuplicateTopKey(source); dup != "" {
 		return errors.New("source has a duplicate top-level key")
+	}
+	for _, field := range workflowPolicySourceKeys {
+		if _, ok := top[field]; ok {
+			return fmt.Errorf("source.%s is not a source field: grants and history belong to the workflow_policy record and the workflow record", field)
+		}
+	}
+	if raw, ok := top["triggers"]; ok && workflowJSONKind(raw) != '{' {
+		return fmt.Errorf("source.triggers must be an object")
 	}
 	if s := string(bytes.TrimSpace(top["schema"])); s != "1" {
 		return fmt.Errorf("source.schema is required and must be 1")
@@ -197,12 +223,23 @@ func workflowDuplicateTopKey(source []byte) string {
 	return ""
 }
 
-// validate checks the policy's digest locally; the hive checks the rest.
+// validate checks the policy locally: its digest, its secret references and
+// its connections. The hive checks the rest, including secret access.
 func (p WorkflowPolicy) validate() error {
 	if !workflowSHA256Re.MatchString(p.SHA256) {
 		return fmt.Errorf("sha256 must be 64 lowercase hex characters: WorkflowSourceSHA256 of the source it approves")
 	}
-	return nil
+	if p.Identity != nil {
+		if err := workflowSecretRef("identity", *p.Identity); err != nil {
+			return err
+		}
+	}
+	if p.WebhookSecret != nil {
+		if err := workflowSecretRef("webhook_secret", *p.WebhookSecret); err != nil {
+			return err
+		}
+	}
+	return p.validateConnections()
 }
 
 func (p WorkflowPolicy) asData() (Dict, error) {
@@ -246,7 +283,11 @@ func (org *Organization) WorkflowGetSource(name string) (*WorkflowSourceRecord, 
 	if !ok {
 		return nil, fmt.Errorf("workflow/%s: the stored record has no source text", name)
 	}
-	return &WorkflowSourceRecord{Name: name, Source: source, SHA256: WorkflowSourceSHA256([]byte(source)), UsrMtd: hd.UsrMtd, ETag: hd.SysMtd.Etag}, nil
+	revisions, err := workflowRecordRevisions(hd.Data)
+	if err != nil {
+		return nil, fmt.Errorf("workflow/%s: %v", name, err)
+	}
+	return &WorkflowSourceRecord{Name: name, Source: source, SHA256: WorkflowSourceSHA256([]byte(source)), Revisions: revisions, UsrMtd: hd.UsrMtd, ETag: hd.SysMtd.Etag}, nil
 }
 
 // WorkflowGetPolicy reads a workflow's policy. A missing record is an API
@@ -272,6 +313,12 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowPolicyRecord, 
 // versions on existing records only, so a concurrent delete can still turn
 // an update into a new record.
 func (org *Organization) workflowPut(hive, name string, data Dict, etag string, usrMtd *UsrMtd) error {
+	return org.workflowPutWith(hive, name, func(*HiveData) (Dict, error) { return data, nil }, etag, usrMtd)
+}
+
+// workflowPutWith is workflowPut with the data built from the current
+// record (nil when creating), once its version has been checked.
+func (org *Organization) workflowPutWith(hive, name string, build func(current *HiveData) (Dict, error), etag string, usrMtd *UsrMtd) error {
 	if !ValidWorkflowName(name) {
 		return workflowRequestError("the workflow name must match %s", workflowNameRe.String())
 	}
@@ -286,6 +333,14 @@ func (org *Organization) workflowPut(hive, name string, data Dict, etag string, 
 		return ErrWorkflowRecordExists
 	case err == nil && current.SysMtd.Etag != etag:
 		return ErrWorkflowRecordChanged
+	}
+	var existing *HiveData
+	if err == nil {
+		existing = current
+	}
+	data, berr := build(existing)
+	if berr != nil {
+		return berr
 	}
 	mtd := UsrMtd{Enabled: true}
 	if usrMtd != nil {
@@ -303,21 +358,134 @@ func (org *Organization) workflowPut(hive, name string, data Dict, etag string, 
 	return werr
 }
 
-// WorkflowPutSource stores a workflow's source, byte for byte. It is checked
-// locally first (ValidateWorkflowSource). With etag "" it creates the record
-// and fails with ErrWorkflowRecordExists if there is one; otherwise it updates
-// an existing record only while it is still at etag. usrMtd nil keeps the stored
-// metadata (a new record is enabled).
+// WorkflowPutSource stores a workflow's source, byte for byte, and keeps the
+// source it replaces as the newest revision. It is checked locally first
+// (ValidateWorkflowSource). With etag "" it creates the record (with no
+// history) and fails with ErrWorkflowRecordExists if there is one; otherwise
+// it updates an existing record only while it is still at etag. usrMtd nil
+// keeps the stored metadata (a new record is enabled).
 //
-// It never touches the policy. A changed source does not run until a policy
-// writer stores WorkflowSourceSHA256(source) in the workflow's policy.
-// Requires workflow.set and workflow.set.mtd (and workflow.get to read the
-// current version).
+// The history keeps the previous source and the record's earlier revisions,
+// once each, newest first, within WorkflowMaxRevisions and
+// WorkflowMaxRecordSourceBytes. When something must go, the oldest revision
+// goes, but never the one the policy approves: the policy is then read
+// (workflow_policy.get), and when it cannot be read nothing is written.
+//
+// It never touches the policy. The new source is a draft: new runs keep
+// running the approved source (kept in the history) until a policy writer
+// approves WorkflowSourceSHA256(source). Requires workflow.set and
+// workflow.set.mtd (and workflow.get to read the current version). Use
+// WorkflowPutSourceRecord to write the history explicitly.
 func (org *Organization) WorkflowPutSource(name string, source []byte, etag string, usrMtd *UsrMtd) error {
 	if err := ValidateWorkflowSource(source); err != nil {
 		return workflowRequestError("%v", err)
 	}
-	return org.workflowPut(WorkflowHive, name, Dict{"source": string(source)}, etag, usrMtd)
+	return org.workflowPutWith(WorkflowHive, name, func(current *HiveData) (Dict, error) {
+		if current == nil {
+			return workflowSourceData(source, nil), nil
+		}
+		return org.workflowKeepHistory(name, current, source, nil)
+	}, etag, usrMtd)
+}
+
+// workflowKeepHistory builds the data of a record whose source becomes next,
+// keeping the current source in its history. drop, when set, is a digest to
+// leave out of the history (the revision a rollback restores).
+func (org *Organization) workflowKeepHistory(name string, current *HiveData, next []byte, drop map[string]bool) (Dict, error) {
+	prev, ok := current.Data["source"].(string)
+	if !ok {
+		return nil, fmt.Errorf("workflow/%s: the stored record has no source text", name)
+	}
+	prevRevisions, err := workflowRecordRevisions(current.Data)
+	if err != nil {
+		return nil, fmt.Errorf("workflow/%s: %v", name, err)
+	}
+	kept := make([]string, 0, len(prevRevisions))
+	for _, r := range prevRevisions {
+		if !drop[WorkflowSourceSHA256([]byte(r))] {
+			kept = append(kept, r)
+		}
+	}
+	revisions, err := workflowNextRevisions(next, prev, kept, func() (string, error) {
+		pol, err := org.WorkflowGetPolicy(name)
+		if err != nil {
+			if recordNotFound(err) {
+				return "", nil
+			}
+			return "", fmt.Errorf("the workflow's history is full; reading its policy to keep the approved source failed: %w", err)
+		}
+		return pol.Policy.SHA256, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return workflowSourceData(next, revisions), nil
+}
+
+// WorkflowSourceWrite is a workflow record written exactly as given.
+type WorkflowSourceWrite struct {
+	// Source is the workflow definition, byte for byte.
+	Source []byte
+	// Revisions are the earlier sources to keep, byte for byte. nil writes a
+	// record with no history, which stops new runs whenever the policy does
+	// not approve Source itself; an empty list writes an empty history.
+	Revisions []string
+}
+
+// WorkflowPutSourceRecord writes a workflow record exactly as given: its
+// source and its whole history, for tools that manage both (infrastructure
+// as code, restores). Both are checked locally first
+// (ValidateWorkflowSource, ValidateWorkflowRevisions). etag and usrMtd as
+// for WorkflowPutSource. Dropping the revision the policy approves stops new
+// runs: it is the caller's explicit choice. Requires the same permissions as
+// WorkflowPutSource.
+func (org *Organization) WorkflowPutSourceRecord(name string, rec WorkflowSourceWrite, etag string, usrMtd *UsrMtd) error {
+	if err := ValidateWorkflowSource(rec.Source); err != nil {
+		return workflowRequestError("%v", err)
+	}
+	if err := ValidateWorkflowRevisions(rec.Source, rec.Revisions); err != nil {
+		return workflowRequestError("%v", err)
+	}
+	return org.workflowPut(WorkflowHive, name, workflowSourceData(rec.Source, rec.Revisions), etag, usrMtd)
+}
+
+// WorkflowRollbackSource restores the revision whose digest is sha256 as the
+// workflow's source, and keeps the source it replaces in the history (as
+// WorkflowPutSource does). The record must still be at etag. It never
+// touches the policy: the restored source runs only once its digest is
+// approved, unless it already is. Review the digest, then approve it with
+// WorkflowPutPolicy. Requires the same permissions as WorkflowPutSource.
+func (org *Organization) WorkflowRollbackSource(name, sha256, etag string) error {
+	if !workflowSHA256Re.MatchString(sha256) {
+		return workflowRequestError("the digest must be 64 lowercase hex characters")
+	}
+	if etag == "" {
+		return workflowRequestError("etag is required: a rollback updates the record it read")
+	}
+	return org.workflowPutWith(WorkflowHive, name, func(current *HiveData) (Dict, error) {
+		if current == nil {
+			return nil, ErrWorkflowRecordChanged
+		}
+		revisions, err := workflowRecordRevisions(current.Data)
+		if err != nil {
+			return nil, fmt.Errorf("workflow/%s: %v", name, err)
+		}
+		restored := ""
+		found := false
+		for _, r := range revisions {
+			if WorkflowSourceSHA256([]byte(r)) == sha256 {
+				restored, found = r, true
+				break
+			}
+		}
+		if !found {
+			return nil, ErrWorkflowRevisionNotFound
+		}
+		if err := ValidateWorkflowSource([]byte(restored)); err != nil {
+			return nil, workflowRequestError("the revision cannot be restored: %v", err)
+		}
+		return org.workflowKeepHistory(name, current, []byte(restored), map[string]bool{sha256: true})
+	}, etag, nil)
 }
 
 // WorkflowPutPolicy stores a workflow's policy: an explicit, separate
@@ -358,9 +526,22 @@ type WorkflowPreflight struct {
 	// AllowManual and DRRules are what the policy lets start the workflow.
 	AllowManual bool     `json:"allow_manual"`
 	DRRules     []string `json:"dr_rules,omitempty"`
-	// RecordsReady is true when both records are present and enabled, the source
-	// passes the hive's checks and the policy approves its exact digest (and,
-	// when an expected digest was given, it is that one).
+	// Schedule is true when the approved source declares a schedule and the
+	// policy allows scheduled starts.
+	Schedule bool `json:"schedule"`
+	// Webhook is true when the approved source accepts webhook starts and
+	// the policy names a webhook secret.
+	Webhook bool `json:"webhook"`
+	// AllowSubflow is true when other workflows may start this one.
+	AllowSubflow bool `json:"allow_subflow"`
+	// ApprovedRevision is true when the policy approves one of the record's
+	// earlier revisions rather than its source: that revision runs, and the
+	// source is a draft awaiting approval (`draft_pending`).
+	ApprovedRevision bool `json:"approved_revision"`
+	// RecordsReady is true when both records are present and enabled, the
+	// source passes the hive's checks, the policy approves the exact digest of
+	// the source or of one of its revisions, something can start it (and,
+	// when an expected digest was given, the stored source is that one).
 	RecordsReady bool            `json:"records_ready"`
 	Issues       []WorkflowIssue `json:"issues"`
 }
@@ -428,6 +609,8 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 		return p, nil
 	}
 	sourceValid := false
+	var sourceText string
+	var revisions []string
 	switch {
 	case src != nil:
 		p.Source.Present = true
@@ -435,10 +618,19 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 		if source, isText := src.Data["source"].(string); !isText {
 			p.issue(srcPath, "source_invalid", "the stored record has no source text")
 		} else {
+			sourceText = source
 			p.Source.SHA256 = WorkflowSourceSHA256([]byte(source))
-			if err := ValidateWorkflowSource([]byte(source)); err != nil {
+			revs, err := workflowRecordRevisions(src.Data)
+			if err == nil {
+				err = ValidateWorkflowSource([]byte(source))
+			}
+			if err == nil {
+				err = ValidateWorkflowRevisions([]byte(source), revs)
+			}
+			if err != nil {
 				p.issue(srcPath, "source_invalid", err.Error())
 			} else {
+				revisions = revs
 				sourceValid = true
 			}
 		}
@@ -448,27 +640,40 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 	case !hasIssue(p.Issues, srcPath):
 		p.issue(srcPath, "source_missing", "there is no source record")
 	}
+	approved := false
+	startable := false
 	switch {
 	case pol != nil:
 		p.Policy.Present = true
 		p.Policy.Enabled = pol.UsrMtd.Enabled
-		p.Policy.SHA256, _ = pol.Data["sha256"].(string)
-		p.AllowManual, _ = pol.Data["allow_manual"].(bool)
-		if rules, ok := pol.Data["dr_rules"].([]interface{}); ok {
-			for _, r := range rules {
-				if s, ok := r.(string); ok {
-					p.DRRules = append(p.DRRules, s)
-				}
-			}
-		}
+		policy := workflowPolicyFromData(pol.Data)
+		p.Policy.SHA256 = policy.SHA256
+		p.AllowManual = policy.AllowManual
+		p.DRRules = policy.DRRules
+		p.AllowSubflow = policy.AllowSubflow
 		if !p.Policy.Enabled {
 			p.issue(polPath, "policy_disabled", "the policy record is disabled")
 		}
-		if !p.AllowManual && len(p.DRRules) == 0 {
-			p.issue(polPath, "no_trigger", "the policy allows no manual start and names no D&R rule")
+		runs, resolved := "", false
+		if sourceValid {
+			runs, resolved = workflowResolve(sourceText, revisions, p.Policy.SHA256)
 		}
-		if p.Source.SHA256 != "" && p.Policy.SHA256 != p.Source.SHA256 {
-			p.issue(polPath, "digest_mismatch", "the policy approves another source: the stored source has not been approved")
+		switch {
+		case resolved:
+			approved = true
+			if p.Policy.SHA256 != p.Source.SHA256 {
+				p.ApprovedRevision = true
+				p.issue(srcPath, "draft_pending", "the policy approves an earlier revision, which runs; the stored source is a draft awaiting approval")
+			}
+		case p.Source.SHA256 != "" && (sourceValid || p.Policy.SHA256 != p.Source.SHA256):
+			p.issue(polPath, "digest_mismatch", "the policy approves another source: neither the stored source nor any revision it keeps has been approved")
+		}
+		webhook, schedule := workflowSourceTriggers(runs)
+		p.Webhook = webhook && policy.WebhookSecret != nil
+		p.Schedule = schedule && policy.AllowSchedule
+		startable = workflowTriggerIssues(runs, policy, func(code, msg string) { p.issue(polPath, code, msg) })
+		if !startable {
+			p.issue(polPath, "no_trigger", "nothing can start the workflow: no manual start, D&R rule, allowed schedule, webhook or subflow")
 		}
 	case !hasIssue(p.Issues, polPath):
 		p.issue(polPath, "policy_missing", "there is no policy record: the workflow is a draft")
@@ -478,8 +683,32 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 		p.issue(srcPath, "unexpected_source", "the stored source is not the expected one")
 	}
 	p.RecordsReady = sourceValid && p.Source.Enabled && p.Policy.Present && p.Policy.Enabled &&
-		p.Policy.SHA256 == p.Source.SHA256 && (p.AllowManual || len(p.DRRules) > 0) && expectedOK
+		approved && startable && expectedOK
 	return p, nil
+}
+
+// workflowPolicyFromData reads a stored policy, field by field, so that one
+// malformed field does not hide the others.
+func workflowPolicyFromData(d Dict) WorkflowPolicy {
+	var p WorkflowPolicy
+	p.SHA256, _ = d["sha256"].(string)
+	p.AllowManual, _ = d["allow_manual"].(bool)
+	p.AllowSchedule, _ = d["allow_schedule"].(bool)
+	p.AllowSubflow, _ = d["allow_subflow"].(bool)
+	if s, ok := d["webhook_secret"].(string); ok && s != "" {
+		p.WebhookSecret = &s
+	}
+	switch rules := d["dr_rules"].(type) {
+	case []interface{}:
+		for _, r := range rules {
+			if s, ok := r.(string); ok {
+				p.DRRules = append(p.DRRules, s)
+			}
+		}
+	case []string:
+		p.DRRules = append(p.DRRules, rules...)
+	}
+	return p
 }
 
 func hasIssue(issues []WorkflowIssue, path string) bool {
@@ -563,15 +792,20 @@ func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
 	add := func(path, code, msg string) {
 		issues = append(issues, WorkflowIssue{Path: path, Code: code, Message: msg})
 	}
+	type syncSource struct {
+		source    string
+		revisions []string
+	}
 	digests := map[string]string{}
+	sources := map[string]syncSource{}
 	for name, rec := range conf.Hives[WorkflowHive] {
 		path := "hives." + WorkflowHive + "." + name
 		if !ValidWorkflowName(name) {
 			add(path, "invalid_name", "the record name must match "+workflowNameRe.String())
 		}
 		for field := range rec.Data {
-			if field != "source" {
-				add(path+".data."+field, "unknown_field", "a workflow record holds only source")
+			if field != "source" && field != "revisions" {
+				add(path+".data."+field, "unknown_field", "a workflow record holds only source and revisions")
 			}
 		}
 		source, ok := rec.Data["source"].(string)
@@ -582,7 +816,16 @@ func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
 		if err := ValidateWorkflowSource([]byte(source)); err != nil {
 			add(path+".data.source", "source_invalid", err.Error())
 		}
+		revisions, err := workflowRecordRevisions(rec.Data)
+		if err == nil {
+			err = ValidateWorkflowRevisions([]byte(source), revisions)
+		}
+		if err != nil {
+			add(path+".data.revisions", "revisions_invalid", err.Error())
+			revisions = nil
+		}
 		digests[name] = WorkflowSourceSHA256([]byte(source))
+		sources[name] = syncSource{source: source, revisions: revisions}
 	}
 	for name, rec := range conf.Hives[WorkflowPolicyHive] {
 		path := "hives." + WorkflowPolicyHive + "." + name
@@ -594,15 +837,32 @@ func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
 			add(path+".data.sha256", "policy_invalid", "sha256 must be 64 lowercase hex characters")
 			continue
 		}
+		var policy WorkflowPolicy
+		if raw, err := json.Marshal(rec.Data); err != nil || json.Unmarshal(raw, &policy) != nil {
+			add(path+".data", "policy_invalid", "the policy's fields do not have the expected types")
+			policy = workflowPolicyFromData(rec.Data)
+		} else if err := policy.validate(); err != nil {
+			add(path+".data", "policy_invalid", err.Error())
+		}
 		want, ok := digests[name]
 		switch {
 		case !ok:
 			if _, inConfig := conf.Hives[WorkflowHive]; inConfig {
 				add(path, "source_not_in_config", "the configuration has no source for this policy")
 			}
+			continue
 		case want != sha:
-			add(path+".data.sha256", "digest_mismatch", "the policy does not approve the source in this configuration (its digest is "+want+")")
+			s := sources[name]
+			if _, inHistory := workflowResolve(s.source, s.revisions, sha); inHistory {
+				add(path+".data.sha256", "approved_revision", "the policy approves an earlier revision, which runs; the source in this configuration (its digest is "+want+") is a draft")
+			} else {
+				add(path+".data.sha256", "digest_mismatch", "the policy approves neither the source in this configuration (its digest is "+want+") nor any of its revisions")
+				continue
+			}
 		}
+		s := sources[name]
+		runs, _ := workflowResolve(s.source, s.revisions, sha)
+		workflowTriggerIssues(runs, policy, func(code, msg string) { add(path, code, msg) })
 	}
 	if _, inConfig := conf.Hives[WorkflowPolicyHive]; inConfig {
 		for name := range digests {
