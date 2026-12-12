@@ -106,7 +106,7 @@ func TestInvestigationSyncNativeCreateAndMetadataOnly(t *testing.T) {
 	for _, hive := range investigationSyncHives {
 		ha := HiveArgs{HiveName: hive, PartitionKey: testOID, Key: "default"}
 		// Missing-record create follows native semantics, with an empty ETag.
-		require.NoError(t, org.writeInvestigationHive(ha, SyncHiveData{Data: Dict{"keep": "original"}}, ""))
+		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "original"}}, ""))
 		cfg := OrgConfig{Version: 3, Hives: orgSyncHives{hive: {"default": {UsrMtd: UsrMtd{Enabled: true, Comment: "metadata only"}}}}}
 		_, err := org.SyncPush(cfg, SyncOptions{SyncHives: map[string]bool{hive: true}})
 		require.NoError(t, err)
@@ -114,8 +114,8 @@ func TestInvestigationSyncNativeCreateAndMetadataOnly(t *testing.T) {
 		require.Equal(t, "original", record.Data["keep"])
 		require.Equal(t, "metadata only", record.UsrMtd.Comment)
 		// A stale version fails; the current one succeeds.
-		require.ErrorContains(t, org.writeInvestigationHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, "stale"), "ETAG_MISMATCH")
-		require.NoError(t, org.writeInvestigationHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}}, record.SysMtd.Etag))
+		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, "stale"), "ETAG_MISMATCH")
+		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}}, record.SysMtd.Etag))
 	}
 }
 

@@ -1179,9 +1179,10 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal([]byte(smStr), &sysMtd)
 		}
 
-		// Match native Hive CAS semantics only for investigation sync fixtures.
-		// Missing records accept any etag; existing records check nonempty ones.
-		if isInvestigationSyncHive(hiveName) {
+		// Match native Hive CAS semantics only for the hives sync writes with a
+		// version (investigation and workflow fixtures). Missing records
+		// accept any etag; existing records check nonempty ones.
+		if isCASSyncHive(hiveName) {
 			presented := form.Get("etag")
 			if presented == "" {
 				presented = sysMtd.Etag
