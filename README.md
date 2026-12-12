@@ -92,8 +92,10 @@ func runExample(ctx context.Context, org *limacharlie.Organization, key string) 
 }
 ```
 
-Create records once per name. Hive checks an existing record's etag on update.
-It has no atomic create-only operation, so coordinate concurrent creators.
+With Hive version checks enabled, creates cannot overwrite a competing
+record. Matching data and metadata count as success if a concurrent write
+already applied the desired change. Updates check the stored etag, but a
+concurrent deletion can cause Hive to recreate the record.
 If `IsWorkflowOutcomeUnknown(err)` returns true, retry only the start with
 the **same** key and inputs, or read the run after a decision or cancellation.
 The SDK can retry an expired-token refusal or rate limit. It never automatically

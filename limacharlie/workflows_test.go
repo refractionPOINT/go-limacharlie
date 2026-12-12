@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 )
@@ -40,7 +41,9 @@ func setupWorkflowsAPI(t *testing.T, reply func(c workflowCall) (int, string)) (
 		raw, _ := io.ReadAll(r.Body)
 		c := workflowCall{Method: r.Method, Path: r.URL.EscapedPath(), ContentType: r.Header.Get("Content-Type"), RawBody: string(raw)}
 		if len(raw) > 0 {
-			require.NoError(t, json.Unmarshal(raw, &c.Body))
+			if err := json.Unmarshal(raw, &c.Body); err != nil {
+				t.Errorf("decode workflow request: %v", err)
+			}
 		}
 		f.mu.Lock()
 		f.calls = append(f.calls, c)
@@ -287,4 +290,63 @@ func TestWorkflowStorySizeBeforeHTMLEscaping(t *testing.T) {
 	_, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) { return 200, `{"compatible":false,"issues":[]}` })
 	_, err := org.WorkflowImportStory(context.Background(), []byte(strings.Repeat("<<x>>", 100000)))
 	require.NoError(t, err)
+}
+
+func TestWorkflowUnconfirmedStatuses(t *testing.T) {
+	for _, status := range []int{http.StatusCreated, http.StatusAccepted, http.StatusNoContent, http.StatusRequestTimeout} {
+		f, org := setupWorkflowsAPI(t, func(workflowCall) (int, string) { return status, "" })
+		_, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
+		require.Error(t, err)
+		require.True(t, IsWorkflowOutcomeUnknown(err), "status %d", status)
+		require.Len(t, f.recorded(), 1)
+	}
+}
+
+func TestWorkflowLostResponse(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.CustomHandlers["/v1/workflows/"] = func(w http.ResponseWriter, r *http.Request) {
+		ms.recordCall(r, readBody(r))
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		conn.Close()
+	}
+	ms.ResetCalls()
+	_, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
+	require.Error(t, err)
+	require.True(t, IsWorkflowOutcomeUnknown(err))
+	require.Len(t, ms.Calls(), 1)
+}
+
+type workflowThrottle struct{ bodies []string }
+
+func (tr *workflowThrottle) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	tr.bodies = append(tr.bodies, string(b))
+	status, body := http.StatusTooManyRequests, `{"error":"quota"}`
+	if len(tr.bodies) > 1 {
+		status = http.StatusOK
+		body = `{"run_id":"r-1","state":"ready","sha256":"` + WorkflowSourceSHA256([]byte(tinyWorkflow)) + `"}`
+	}
+	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestWorkflowRetryAfterExplicitThrottle(t *testing.T) {
+	_, org := setupMock(t)
+	tr := &workflowThrottle{}
+	org.client.httpClient = &http.Client{Transport: tr}
+	// The request stays in memory so the retry timer runs on virtual time.
+	synctest.Test(t, func(t *testing.T) {
+		got, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
+		require.NoError(t, err)
+		require.Equal(t, "r-1", got.RunID)
+		require.Len(t, tr.bodies, 2)
+		require.Equal(t, tr.bodies[0], tr.bodies[1])
+	})
 }

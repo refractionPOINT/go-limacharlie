@@ -733,10 +733,14 @@ func isCASSyncHive(hive string) bool {
 	return isInvestigationSyncHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive
 }
 
-// writeCASHive uses the version from the listing used to compute
-// the diff. Native Hive only checks nonempty etags on existing records: an
-// empty etag on create follows UpdateTx's convention, not create-only semantics.
+// writeCASHive checks the version used to compute the diff. Hive accepts
+// any etag on a missing record and checks non-empty etags on existing
+// records in the transaction. For workflow creates use a value outside
+// Hive's generated etag format so a competing create cannot be overwritten.
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
+	if etag == "" && (ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive) {
+		etag = "create-only: the record must not exist"
+	}
 	if err := encodeDecodeHiveData(&hd.Data); err != nil {
 		return err
 	}

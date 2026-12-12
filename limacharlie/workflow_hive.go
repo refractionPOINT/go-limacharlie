@@ -267,12 +267,10 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowPolicyRecord, 
 	return &WorkflowPolicyRecord{Name: name, Policy: p, UsrMtd: hd.UsrMtd, ETag: hd.SysMtd.Etag}, nil
 }
 
-// workflowPut creates a record (etag "") that must not exist yet, or updates
-// one that must still be at etag. usrMtd nil keeps the stored metadata on an
-// update and enables a new record. The write is a compare-and-swap on the
-// version: a concurrent writer is never overwritten. A create is guarded by
-// the read only (Hive has no create-only write), so two creators racing on a
-// new name can both pass it; the last one wins.
+// workflowPut creates a record (etag "") or checks a previous revision.
+// A nil usrMtd keeps existing metadata or enables a new record. Hive checks
+// versions on existing records only, so a concurrent delete can still turn
+// an update into a new record.
 func (org *Organization) workflowPut(hive, name string, data Dict, etag string, usrMtd *UsrMtd) error {
 	if !ValidWorkflowName(name) {
 		return workflowRequestError("the workflow name must match %s", workflowNameRe.String())
@@ -297,7 +295,10 @@ func (org *Organization) workflowPut(hive, name string, data Dict, etag string, 
 	}
 	werr := org.writeCASHive(ha, SyncHiveData{Data: data, UsrMtd: mtd}, etag)
 	if werr != nil && strings.Contains(werr.Error(), "ETAG_MISMATCH") {
-		return fmt.Errorf("%w: %v", ErrWorkflowRecordChanged, werr)
+		if etag == "" {
+			return ErrWorkflowRecordExists
+		}
+		return ErrWorkflowRecordChanged
 	}
 	return werr
 }
@@ -305,7 +306,7 @@ func (org *Organization) workflowPut(hive, name string, data Dict, etag string, 
 // WorkflowPutSource stores a workflow's source, byte for byte. It is checked
 // locally first (ValidateWorkflowSource). With etag "" it creates the record
 // and fails with ErrWorkflowRecordExists if there is one; otherwise it updates
-// the record only while it is still at etag. usrMtd nil keeps the stored
+// an existing record only while it is still at etag. usrMtd nil keeps the stored
 // metadata (a new record is enabled).
 //
 // It never touches the policy. A changed source does not run until a policy

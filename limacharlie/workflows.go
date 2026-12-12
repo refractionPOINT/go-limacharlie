@@ -122,7 +122,9 @@ func IsWorkflowOutcomeUnknown(err error) bool {
 	var restErr RESTError
 	if errors.As(err, &restErr) {
 		s := restErr.StatusCode()
-		return s == 0 || s >= 500
+		// Only explicit client refusals are conclusive. A 202 can mean the
+		// service accepted the run, and a proxy can time out with a 408.
+		return s < 400 || s == http.StatusRequestTimeout || s >= 500
 	}
 	return true
 }
