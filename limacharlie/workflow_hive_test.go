@@ -354,3 +354,47 @@ func TestWorkflowCreateRequiresExplicitMissingRecord(t *testing.T) {
 	}
 	require.Error(t, org.WorkflowPutSource("example", []byte(tinyWorkflow), "", nil))
 }
+
+// Insert another writer's version after the read/list but before the POST.
+// The direct methods and sync must both send the condition to Hive.
+func TestWorkflowConcurrentCreate(t *testing.T) {
+	for _, h := range []string{WorkflowHive, WorkflowPolicyHive} {
+		for _, mode := range []string{"direct", "sync"} {
+			t.Run(h+"/"+mode, func(t *testing.T) {
+				ms, org := setupMock(t)
+				data := Dict{"source": tinyWorkflow}
+				other := Dict{"source": tinyWorkflow + "\n"}
+				digest := WorkflowSourceSHA256([]byte(tinyWorkflow))
+				if h == WorkflowPolicyHive {
+					data = Dict{"sha256": digest}
+					other = Dict{"sha256": digest, "allow_manual": true}
+				}
+				key := h + "/" + testOID
+				ms.CustomHandlers["/v1/hive/"+key+"/inv"] = func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPost {
+						ms.mu.Lock()
+						if ms.HiveStore[key] == nil {
+							ms.HiveStore[key] = map[string]HiveData{}
+						}
+						if _, ok := ms.HiveStore[key]["inv"]; !ok {
+							ms.HiveStore[key]["inv"] = HiveData{Data: other, SysMtd: SysMtd{Etag: "competing"}, UsrMtd: UsrMtd{Enabled: true}}
+						}
+						ms.mu.Unlock()
+					}
+					ms.handleHive(w, r)
+				}
+				if mode == "sync" {
+					cfg := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{h: {"inv": {Data: data, UsrMtd: UsrMtd{Enabled: true}}}}}
+					_, err := org.SyncPush(cfg, WithWorkflowSync(SyncOptions{}, h == WorkflowHive, h == WorkflowPolicyHive))
+					require.ErrorContains(t, err, "ETAG_MISMATCH")
+				} else if h == WorkflowHive {
+					require.ErrorIs(t, org.WorkflowPutSource("inv", []byte(tinyWorkflow), "", nil), ErrWorkflowRecordExists)
+				} else {
+					require.ErrorIs(t, org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest}, "", nil), ErrWorkflowRecordExists)
+				}
+				require.Equal(t, "competing", ms.HiveStore[key]["inv"].SysMtd.Etag)
+				require.EqualValues(t, other, ms.HiveStore[key]["inv"].Data)
+			})
+		}
+	}
+}
