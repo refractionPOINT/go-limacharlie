@@ -109,12 +109,14 @@ func WorkflowErrorCode(err error) string {
 }
 
 // IsWorkflowOutcomeUnknown reports whether a failed Workflows write (start,
-// decision, cancel) may still have taken effect: the request was sent and no
+// decision, cancel, recover, signal, review, or a costly call: impact,
+// connection check) may still have taken effect: the request was sent and no
 // definitive refusal came back (a transport error, a timeout, a 5xx or an
 // unreadable answer). The SDK never replays these writes. After a start, call
 // WorkflowStartRun again with the SAME idempotency key: it returns the
-// original receipt if the first one was accepted. After a decision or a
-// cancel, read the run with WorkflowGetRun before deciding what to do.
+// original receipt if the first one was accepted. After a decision, a
+// cancel, a recovery or a signal, read the run with WorkflowGetRun before
+// deciding what to do; after a review write, list the reviews.
 func IsWorkflowOutcomeUnknown(err error) bool {
 	if err == nil || errors.Is(err, ErrWorkflowRequest) {
 		return false
@@ -170,6 +172,14 @@ type WorkflowCatalogConnector struct {
 	// Host is the host the action calls: the connection's host, which the
 	// policy's http_hosts must also list.
 	Host string `json:"host"`
+	// Provider, Required, Kinds, Example and Setup describe how to set the
+	// connector up. All are optional: empty from a service that predates
+	// them. Example holds non-sensitive example field values only.
+	Provider string         `json:"provider,omitempty"`
+	Required []string       `json:"required,omitempty"`
+	Kinds    []string       `json:"kinds,omitempty"`
+	Example  map[string]any `json:"example,omitempty"`
+	Setup    string         `json:"setup,omitempty"`
 }
 
 // WorkflowCatalogLimits are the language's bounds.
@@ -380,6 +390,13 @@ type WorkflowRun struct {
 	ApprovalID string `json:"approval_id,omitempty"`
 	// NextAction is the action the approval guards.
 	NextAction string `json:"next_action,omitempty"`
+	// ApprovalsRequired and ApprovalsReceived are set while the run waits
+	// on an approval step that needs more than one distinct approver.
+	ApprovalsRequired *int `json:"approvals_required,omitempty"`
+	ApprovalsReceived *int `json:"approvals_received,omitempty"`
+	// SignalID is set while the run waits on a signal step: send it with
+	// WorkflowSignalRun. The run's state stays "waiting".
+	SignalID string `json:"signal_id,omitempty"`
 	// SID is the sensor an approved isolation would act on.
 	SID    any                `json:"sid,omitempty"`
 	Events []WorkflowRunEvent `json:"events"`

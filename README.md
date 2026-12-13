@@ -120,3 +120,116 @@ Existing sync-all operations stay unchanged. Select definitions and policies
 independently with `WithWorkflowSync(opts, true, false)` for drafts or
 `WithWorkflowSync(opts, true, true)` for both. Run `CheckWorkflowSyncConfig`
 before a push to catch mismatched approvals when both hives are included.
+
+#### Studio operations
+
+Check `WorkflowCatalog(ctx).HasCapability(...)` before using one; a service
+that predates it answers `not_found`. None of them returns inputs, mocks, step
+arguments, outputs or credentials.
+
+| Call | Does | Permissions | Re-sent on ambiguous failure |
+| --- | --- | --- | --- |
+| `WorkflowRecoverRun` | Resumes a run at a failed read or transform step; `ExpectedSeq` is `WorkflowRun.Seq` | `workflow.run.get`, `workflow.exec`, `workflow.approve` | no |
+| `WorkflowSignalRun` | Delivers data to a run waiting on a signal step (`WorkflowRun.SignalID`) | `workflow.run.get`, `workflow.exec` | no |
+| `WorkflowImpact` | Simulates a draft against 1 to 32 sample inputs; counts only | `workflow.set` | no (costly) |
+| `WorkflowOperations` | Run counts by workflow and state over 1h/24h/7d/30d (`Partial` past 5,000 runs) | `workflow.run.get` | yes |
+| `WorkflowListReviews` | A revision's review discussion | `workflow.get` | yes |
+| `WorkflowAddReview` | Requests, comments, resolves or withdraws | `workflow.get`, `workflow.set` | no |
+| `WorkflowDecideReview` | Approves or asks for changes; never writes a policy | `workflow.get`, `workflow_policy.set` | no |
+| `WorkflowCheckConnection` | The provider's fixed read-only check through a granted connection | `workflow_policy.get`, `workflow_policy.set`, `secret.get` | no (costly) |
+
+`WorkflowImpact` keys the samples by their index: map a result back with
+`Results[i].SampleIndex()`. Build samples locally, for example from detections
+you listed with your own permissions; the service fetches nothing. After an
+error where `IsWorkflowOutcomeUnknown(err)` is true, read the run (recover,
+signal) or list the reviews (review writes) before trying again.
+
+#### Staged promotion across orgs
+
+`WorkflowFleet` promotes one workflow over an explicit list of orgs, stage by
+stage. Every org holds the same source record; each org's policy pins the
+digest that runs there. A rollout file declares it:
+
+```yaml
+workflow: triage
+source: workflows/triage.json   # read by your callback, digest computed locally
+previous_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+concurrency: 4                  # orgs at once; each org's writes are sequential
+stages:
+  - name: canary
+    orgs: [11111111-1111-4111-8111-111111111111]
+    health: {window: 1h, min_runs: 1, max_bad_runs: 0}
+  - name: wave-1
+    orgs: [22222222-2222-4222-8222-222222222222, 33333333-3333-4333-8333-333333333333]
+```
+
+```go
+rollout, err := limacharlie.ParseWorkflowRollout(spec, readFile)
+fleet, err := limacharlie.NewWorkflowFleet(*rollout, orgsByOID) // one *Organization per declared org
+plan := fleet.Plan(ctx)                                         // read-only: state and drift per org
+res, err := fleet.Promote(ctx, "canary", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetDryRun})
+res, err = fleet.Promote(ctx, "canary", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
+// ... at least one health window later:
+res, err = fleet.Promote(ctx, "wave-1", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
+// If something is wrong, explicitly:
+oids, _ := fleet.StageOrgs("canary")
+_, err = fleet.Rollback(ctx, oids, limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
+```
+
+What it guarantees:
+
+- **Explicit orgs only.** Only the orgs the rollout lists are read or written.
+  Resolve an org group to ids yourself and put the ids in the file, so the list
+  you review is the list that is written.
+- **No implicit grants.** Promotion changes the policy's `sha256` from the
+  previous digest to the new one and nothing else; every other field is copied
+  as stored. It never creates a source or a policy record: a missing one
+  blocks the org.
+- **Drift by digest.** `Plan` reports, per org, the digests the source and the
+  policy hold and the codes `unexpected_source`, `unexpected_policy`,
+  `previous_missing_from_revisions`, `digest_mismatch`, `revisions_full`,
+  `source_missing`, `policy_missing`, `source_disabled`, `policy_disabled` and
+  `unauthorized`. An org in a region without Workflows is `unsupported`:
+  reported and skipped, never a failure.
+- **Preflight before any write.** `Promote` refuses with
+  `ErrWorkflowStageBlocked`, writing nothing in any org, unless every earlier
+  stage is fully promoted, the previous stage's health gate passes, and every
+  org of the stage is on the previous or new digest, keeps the previous digest
+  in its history and has the needed permissions (from `WhoAmI`).
+- **Compare-and-swap writes.** In each org: the new source (keeping the
+  previous one as a revision), then the policy, each at the etag `Plan` read. A
+  policy that changed meanwhile is not overwritten: the org is reported
+  `source_staged` and still runs the previous digest; promote again to finish.
+  A write without a definitive answer is reported `Unknown` and never replayed.
+- **Explicit dry run.** `Promote` and `Rollback` refuse the zero `Mode`.
+- **Health between stages.** `CheckHealth` uses `WorkflowOperations` for the
+  workflow in each org of the stage. It passes once every org's policy was
+  promoted at least one window ago and the window's runs meet `min_runs` and
+  `max_bad_runs` (bad states default to `failed`, `unknown`, `expired`), and
+  the counts are not partial unless `allow_partial` is set.
+- **Explicit rollback.** `Rollback` writes the policy's `sha256` back to the
+  previous digest in the orgs named, never the source; runs already in flight
+  keep their definition. It refuses an org whose history lost the previous
+  digest.
+
+Promotion needs, in each org, `workflow.get(.mtd)`, `workflow.set(.mtd)`,
+`workflow_policy.get(.mtd)` and `workflow_policy.set(.mtd)`, plus `secret.get`
+when the policy binds a secret (identity, connections, webhook secret), and
+`workflow.run.get` for a stage with a health gate. Rollback does not need
+`workflow.set(.mtd)`.
+
+Limitations:
+
+- The health gate counts runs per workflow, not per digest: the soak wait (one
+  window after the policy last changed) is what keeps runs of the previous
+  version out of the count. Any later policy edit restarts it.
+- The permission preflight reads `WhoAmI`. Hive still enforces the real check,
+  including read access to the specific secrets a policy binds, which `WhoAmI`
+  cannot show; a refusal then fails that org's write (`source_staged` or
+  `failed`), never a half-written policy.
+- The fleet keeps no state between runs. Each step re-reads the orgs, so a
+  promotion interrupted at any point is resumed by running it again.
+- An org group is not resolved for you, and each org needs its own
+  `*Organization` (credentials). Partner or delegated sign-in is out of scope.
+- Running more than one promotion of the same workflow at once is safe (every
+  write checks its etag) but one of them will report conflicts.
