@@ -81,7 +81,7 @@ func TestWorkflowReplayRun(t *testing.T) {
 	ctx := context.Background()
 	prefix := "/v1/workflows/" + testOID + "/"
 
-	sim, err := org.WorkflowReplayRun(ctx, "r-1", WorkflowReplayRequest{Mocks: map[string]any{"lookup.0": map[string]any{"ok": true}}})
+	sim, err := org.WorkflowReplayRun(ctx, "r-1", WorkflowReplayRequest{})
 	require.NoError(t, err)
 	require.Equal(t, "completed", sim.State)
 	require.Nil(t, sim.WithoutOutputs().Steps[0].Output)
@@ -96,7 +96,7 @@ func TestWorkflowReplayRun(t *testing.T) {
 		require.Equal(t, http.MethodPost, c.Method)
 		require.Equal(t, prefix+"runs/r-1/replay", c.Path)
 	}
-	require.JSONEq(t, `{"mocks":{"lookup.0":{"ok":true}}}`, calls[0].RawBody, "no source replays the run's own plan")
+	require.JSONEq(t, `{}`, calls[0].RawBody, "no source replays the run's own plan")
 	var sent string
 	require.NoError(t, json.Unmarshal(calls[1].Body["source"], &sent))
 	require.Equal(t, draft, sent, "the draft reaches the service byte for byte")

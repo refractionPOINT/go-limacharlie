@@ -390,10 +390,6 @@ type WorkflowRun struct {
 
 // WorkflowReplayRequest replays a stored run offline (WorkflowReplayRun).
 type WorkflowReplayRequest struct {
-	// Mocks replace step outputs as for WorkflowSimulateRequest.Mocks. A step
-	// that would reach out and has no mock blocks the replay; nothing is
-	// ever called. nil sends none.
-	Mocks map[string]any
 	// Source supplies the exact approved bytes for a run without a source
 	// snapshot. The service refuses a different digest.
 	Source *string
@@ -662,22 +658,15 @@ func (org *Organization) WorkflowGetRun(ctx context.Context, runID string) (*Wor
 	return &out, nil
 }
 
-// WorkflowReplayRun replays a stored run offline: its stored inputs go
-// through its approved plan, with the given mocks, and
-// the answer is a simulation with a redacted trace. Nothing reaches out: no
-// action, no secret, no wait, and no run is stored or changed, so a replay is
-// safe to repeat. Requires workflow.run.get and workflow.set.
-//
-// The service omits step outputs to protect historical inputs.
+// WorkflowReplayRun shows committed decisions on the original plan without
+// evaluating private inputs or calling external services. It requires
+// workflow.run.get and workflow.set. Use WorkflowSimulate for custom mocks.
 func (org *Organization) WorkflowReplayRun(ctx context.Context, runID string, in WorkflowReplayRequest) (*WorkflowSimulation, error) {
 	path, err := workflowRunPath(org.GetOID(), runID)
 	if err != nil {
 		return nil, err
 	}
 	body := map[string]any{}
-	if in.Mocks != nil {
-		body["mocks"] = in.Mocks
-	}
 	if in.Source != nil {
 		if err := workflowLongString("source", *in.Source); err != nil {
 			return nil, err
