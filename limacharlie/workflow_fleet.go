@@ -263,6 +263,9 @@ func ParseWorkflowRollout(spec []byte, readSource func(path string) ([]byte, err
 }
 
 // WorkflowFleet promotes one rollout over an explicit set of orgs.
+// Context cancellation interrupts preflight and health reads and prevents
+// starting further record updates. A Hive update already in progress uses
+// the Hive client's own timeouts and etag-protected retries.
 type WorkflowFleet struct {
 	rollout WorkflowRollout
 	orgs    map[string]*Organization
@@ -617,9 +620,12 @@ func (f *WorkflowFleet) planOrg(ctx context.Context, stage, oid string, purpose 
 		}
 	}
 
-	who, err := org.WhoAmI()
+	who, err := org.client.whoAmI(ctx)
 	if err != nil {
 		p.State, p.Error = WorkflowOrgError, "reading the credentials' permissions failed"
+		if ctx.Err() != nil {
+			p.Error = ctx.Err().Error()
+		}
 		return p
 	}
 	var perms []string
@@ -844,13 +850,13 @@ func (f *WorkflowFleet) Promote(ctx context.Context, stage string, opts Workflow
 			c.Error = err.Error()
 			return
 		}
-		f.promoteOrg(&res.Plan.Orgs[j], c)
+		f.promoteOrg(ctx, &res.Plan.Orgs[j], c)
 	})
 	return res, nil
 }
 
 // promoteOrg writes one org: source, then policy.
-func (f *WorkflowFleet) promoteOrg(p *WorkflowOrgPlan, c *WorkflowOrgChange) {
+func (f *WorkflowFleet) promoteOrg(ctx context.Context, p *WorkflowOrgPlan, c *WorkflowOrgChange) {
 	org := f.orgs[p.OID]
 	name := f.rollout.Workflow
 	newSHA, prevSHA := f.rollout.SHA256(), f.rollout.PreviousSHA256
@@ -889,6 +895,13 @@ func (f *WorkflowFleet) promoteOrg(p *WorkflowOrgPlan, c *WorkflowOrgChange) {
 		c.SourceWritten = true
 	}
 	if p.WritePolicy {
+		if err := ctx.Err(); err != nil {
+			if c.SourceWritten {
+				c.Outcome = WorkflowOutcomeSourceOnly
+			}
+			c.Error = err.Error()
+			return
+		}
 		err := org.workflowPutWith(WorkflowPolicyHive, name, func(current *HiveData) (Dict, error) {
 			if current == nil {
 				return nil, ErrWorkflowRecordChanged
@@ -1045,6 +1058,24 @@ type WorkflowOrgHealth struct {
 	// Reasons say why the org failed: not_promoted, soak_incomplete,
 	// too_few_runs, too_many_bad_runs, partial, error.
 	Reasons []string `json:"reasons,omitempty"`
+	// Error describes a failed health read without exposing response data.
+	Error string `json:"error,omitempty"`
+}
+
+func (h *WorkflowOrgHealth) readFailed(ctx context.Context, what, permission string, err error) {
+	h.Reasons = append(h.Reasons, "error")
+	var rest RESTError
+	_, denied := unauthorizedAPIError(err)
+	switch {
+	case ctx.Err() != nil:
+		h.Error = ctx.Err().Error()
+	case errors.Is(err, errWorkflowWindowMismatch):
+		h.Error = errWorkflowWindowMismatch.Error()
+	case denied || (errors.As(err, &rest) && (rest.status == http.StatusUnauthorized || rest.status == http.StatusForbidden)):
+		h.Error = "access denied reading " + what + " (requires " + permission + ")"
+	default:
+		h.Error = "reading " + what + " failed"
+	}
 }
 
 // WorkflowStageHealth is the answer to CheckHealth.
@@ -1089,12 +1120,13 @@ func (f *WorkflowFleet) CheckHealth(ctx context.Context, stage string, opts Work
 		defer func() { out.Orgs[j] = h }()
 		if err := ctx.Err(); err != nil {
 			h.Reasons = []string{"error"}
+			h.Error = err.Error()
 			return
 		}
 		org := f.orgs[h.OID]
 		pol, unsupported, err := org.workflowFleetRead(ctx, WorkflowPolicyHive, f.rollout.Workflow)
 		if err != nil {
-			h.Reasons = []string{"error"}
+			h.readFailed(ctx, "workflow policy", "workflow_policy.get", err)
 			return
 		}
 		if unsupported {
@@ -1114,7 +1146,7 @@ func (f *WorkflowFleet) CheckHealth(ctx context.Context, stage string, opts Work
 		}
 		ops, err := org.WorkflowOperations(ctx, WorkflowOperationsRequest{Workflow: f.rollout.Workflow, Window: window})
 		if err != nil {
-			h.Reasons = append(h.Reasons, "error")
+			h.readFailed(ctx, "workflow operations", "workflow.run.get", err)
 			return
 		}
 		h.Partial = ops.Partial

@@ -80,6 +80,8 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Fixed
 
+- Workflow fleet health checks reject counts for the wrong window and report failed reads per organization. Cancellation stops promotion before the next record update, including between source and policy. No new permissions.
+
 - **The SDK sends the standard `Bearer` authorization scheme.** Requests now carry `Authorization: Bearer <JWT>` instead of `bearer <JWT>`, so AI Sessions calls made with a JWT and no API key (`Organization.AI()` org-scoped calls, and the user-scoped session calls in every mode) are accepted instead of failing with 401. No new permission.
 
 - Workflow and workflow policy creates now check for competing writes in Hive, including during sync. Unexpected success statuses without a valid run receipt and HTTP 408 are treated as uncertain outcomes.

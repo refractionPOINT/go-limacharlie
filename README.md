@@ -200,13 +200,21 @@ What it guarantees:
   previous one as a revision), then the policy, each at the etag `Plan` read. A
   policy that changed meanwhile is not overwritten: the org is reported
   `source_staged` and still runs the previous digest; promote again to finish.
-  A write without a definitive answer is reported `Unknown` and never replayed.
+  The Hive client can retry a write under the same etag and checks the stored
+  record after an etag conflict. If the outcome is still `Unknown`, run `Plan`
+  again before acting.
+- **Cancellation.** The context covers preflight and health reads. Promotion
+  and rollback check it before each record update. An update already underway
+  uses the Hive client's timeouts and retries. If cancellation leaves the new
+  source staged, the previous policy remains in effect.
 - **Explicit dry run.** `Promote` and `Rollback` refuse the zero `Mode`.
 - **Health between stages.** `CheckHealth` uses `WorkflowOperations` for the
   workflow in each org of the stage. It passes once every org's policy was
   promoted at least one window ago and the window's runs meet `min_runs` and
   `max_bad_runs` (bad states default to `failed`, `unknown`, `expired`), and
-  the counts are not partial unless `allow_partial` is set.
+  the counts are not partial unless `allow_partial` is set. A different window
+  in the response blocks the next stage. See the org's `Error` for a failed
+  read, permission refusal or window mismatch.
 - **Explicit rollback.** `Rollback` writes the policy's `sha256` back to the
   previous digest in the orgs named, never the source; runs already in flight
   keep their definition. It refuses an org whose history lost the previous
