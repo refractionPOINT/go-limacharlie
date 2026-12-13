@@ -662,8 +662,12 @@ type WhoAmIJsonResponse struct {
 type GenericJSON = map[string]interface{}
 
 func (c *Client) WhoAmI() (WhoAmIJsonResponse, error) {
+	return c.whoAmI(context.Background())
+}
+
+func (c *Client) whoAmI(ctx context.Context) (WhoAmIJsonResponse, error) {
 	who := WhoAmIJsonResponse{}
-	if err := c.reliableRequest(context.Background(), http.MethodGet, "who", makeDefaultRequest(&who)); err != nil {
+	if err := c.reliableRequest(ctx, http.MethodGet, "who", makeDefaultRequest(&who)); err != nil {
 		return WhoAmIJsonResponse{}, err
 	}
 	return who, nil

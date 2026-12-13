@@ -324,6 +324,8 @@ type WorkflowOperationsSummary struct {
 	P95MS *float64 `json:"p95_ms,omitempty"`
 }
 
+var errWorkflowWindowMismatch = errors.New("the workflows service returned a different operations window")
+
 // WorkflowOperations counts recent runs by workflow and state.
 type WorkflowOperations struct {
 	Window string    `json:"window"`
@@ -370,6 +372,9 @@ func (org *Organization) WorkflowOperations(ctx context.Context, in WorkflowOper
 	var out WorkflowOperations
 	if err := org.workflowCall(ctx, http.MethodPost, org.workflowPath("operations"), body, false, &out); err != nil {
 		return nil, err
+	}
+	if in.Window != "" && out.Window != in.Window {
+		return nil, errWorkflowWindowMismatch
 	}
 	if !validWorkflowWindow(out.Window) {
 		return nil, errors.New("the workflows service answered with an unknown window")

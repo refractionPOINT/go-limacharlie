@@ -370,6 +370,11 @@ func TestWorkflowFleetDriftBlocksStage(t *testing.T) {
 	require.True(t, res.Complete())
 	p, _ := good.record(WorkflowPolicyHive)
 	require.NotEqual(t, prevSHA, p.Data["sha256"])
+	back, err := f.Rollback(ctx, []string{fleetOID(1), fleetOID(7)}, fleetExec)
+	require.NoError(t, err)
+	require.Equal(t, WorkflowOutcomeWritten, back.Changes[0].Outcome)
+	require.Equal(t, WorkflowOutcomeSkipped, back.Changes[1].Outcome)
+	require.Zero(t, unsupported.writes())
 }
 
 // A policy that changed between plan and write is not overwritten: the org
@@ -423,16 +428,18 @@ func TestWorkflowFleetEtagConflict(t *testing.T) {
 }
 
 // A policy write that fails without a definitive answer is reported as
-// unknown, never replayed by the fleet.
+// unknown after the Hive client exhausts its etag-protected retries.
 func TestWorkflowFleetAmbiguousWrite(t *testing.T) {
 	a := newFleetTestOrg(t, 1)
 	a.seed(t)
 	f, err := NewWorkflowFleet(fleetRollout(WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}}), fleetMap(a))
 	require.NoError(t, err)
+	var attempts atomic.Int32
 	mux := http.NewServeMux()
 	a.ms.registerRoutes(mux)
 	a.ms.CustomHandlers["/v1/hive/workflow_policy/"] = func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
+			attempts.Add(1)
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
@@ -442,6 +449,7 @@ func TestWorkflowFleetAmbiguousWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, WorkflowOutcomeSourceOnly, res.Changes[0].Outcome)
 	require.True(t, res.Changes[0].Unknown)
+	require.Greater(t, attempts.Load(), int32(1))
 }
 
 // Rollback writes only the policy, only in the orgs named, and only from the
@@ -643,4 +651,166 @@ func TestWorkflowFleetCancelled(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkflowStageBlocked)
 	require.Equal(t, WorkflowOrgError, res.Plan.Orgs[0].State)
 	require.Equal(t, w, a.writes())
+}
+
+func TestWorkflowFleetCancelPermissionRead(t *testing.T) {
+	a := newFleetTestOrg(t, 1)
+	a.seed(t)
+	f, err := NewWorkflowFleet(fleetRollout(WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}}), fleetMap(a))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a.ms.CustomHandlers["/v1/who"] = func(w http.ResponseWriter, r *http.Request) {
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+			t.Error("permission read did not stop on cancellation")
+		}
+	}
+	a.ms.ResetCalls()
+	r, err := f.Promote(ctx, "canary", fleetExec)
+	require.ErrorIs(t, err, ErrWorkflowStageBlocked)
+	require.Equal(t, context.Canceled.Error(), r.Plan.Orgs[0].Error)
+	require.Zero(t, a.writes())
+}
+
+func TestWorkflowFleetCancelAfterSource(t *testing.T) {
+	a := newFleetTestOrg(t, 1)
+	a.seed(t)
+	f, err := NewWorkflowFleet(fleetRollout(WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}}), fleetMap(a))
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mux := http.NewServeMux()
+	a.ms.registerRoutes(mux)
+	a.ms.CustomHandlers["/v1/hive/workflow/"] = func(w http.ResponseWriter, r *http.Request) {
+		// Cancel while the Hive update is in progress and before it replies.
+		if r.Method == http.MethodPost {
+			cancel()
+		}
+		mux.ServeHTTP(w, r)
+	}
+	a.ms.ResetCalls()
+	res, err := f.Promote(ctx, "canary", fleetExec)
+	require.NoError(t, err)
+	require.Equal(t, WorkflowOrgChange{OID: fleetOID(1), Outcome: WorkflowOutcomeSourceOnly, SourceWritten: true, Error: context.Canceled.Error()}, res.Changes[0])
+	require.Equal(t, 1, a.writes())
+	p, _ := a.record(WorkflowPolicyHive)
+	require.Equal(t, WorkflowSourceSHA256([]byte(fleetV1)), p.Data["sha256"])
+}
+
+func TestWorkflowFleetHealthReadFailures(t *testing.T) {
+	ctx := context.Background()
+	a, b := newFleetTestOrg(t, 1), newFleetTestOrg(t, 2)
+	a.seed(t)
+	b.seed(t)
+	f, err := NewWorkflowFleet(fleetRollout(
+		WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}, Health: &WorkflowHealthGate{Window: WorkflowWindow1h, MinRuns: 1}},
+		WorkflowRolloutStage{Name: "wave", Orgs: []string{fleetOID(2)}},
+	), fleetMap(a, b))
+	require.NoError(t, err)
+	r, err := f.Promote(ctx, "canary", fleetExec)
+	require.NoError(t, err)
+	require.True(t, r.Complete())
+	b.ms.ResetCalls()
+	later := WorkflowFleetOptions{Mode: WorkflowFleetExecute, Now: func() time.Time { return time.Now().Add(2 * time.Hour) }}
+	a.ops.Store(`{"window":"24h","total":10,"workflows":[{"workflow":"triage","total":10,"states":{"completed":10}}]}`)
+	r, err = f.Promote(ctx, "wave", later)
+	require.ErrorIs(t, err, ErrWorkflowStageBlocked)
+	require.NotNil(t, r.Health)
+	h := r.Health.Orgs[0]
+	require.Equal(t, []string{"error"}, h.Reasons)
+	require.Contains(t, h.Error, "window")
+	require.Zero(t, h.Total)
+	require.Zero(t, b.writes())
+
+	for _, tc := range []struct {
+		path   string
+		status int
+		want   string
+	}{
+		{"/v1/workflows/", 403, "workflow.run.get"},
+		{"/v1/workflows/", 400, "reading workflow operations failed"},
+		{"/v1/hive/workflow_policy/", 403, "workflow_policy.get"},
+		{"/v1/hive/workflow_policy/", 400, "reading workflow policy failed"},
+	} {
+		t.Run(fmt.Sprintf("%s%d", tc.path, tc.status), func(t *testing.T) {
+			a.ms.CustomHandlers[tc.path] = func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":"sensitive proxy text"}`))
+			}
+			report, err := f.CheckHealth(ctx, "canary", later)
+			require.NoError(t, err)
+			require.False(t, report.Passed)
+			org := report.Orgs[0]
+			require.Equal(t, []string{"error"}, org.Reasons)
+			require.Contains(t, org.Error, tc.want)
+			require.NotContains(t, org.Error, "sensitive")
+		})
+	}
+}
+
+func TestWorkflowFleetRecordDrift(t *testing.T) {
+	for _, code := range []string{"source_disabled", "policy_disabled", "unexpected_source", "revisions_full"} {
+		t.Run(code, func(t *testing.T) {
+			a := newFleetTestOrg(t, 1)
+			a.seed(t)
+			rollout := fleetRollout(WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}})
+			src, _ := a.record(WorkflowHive)
+			pol, _ := a.record(WorkflowPolicyHive)
+			switch code {
+			case "source_disabled":
+				src.UsrMtd.Enabled = false
+			case "policy_disabled":
+				pol.UsrMtd.Enabled = false
+			case "unexpected_source":
+				src.Data["source"] = fleetV1 + " "
+			case "revisions_full":
+				// A valid source and the previous pinned source always fit.
+				// Exercise the defensive check on a corrupt, oversized record.
+				large := fleetV1 + strings.Repeat(" ", WorkflowMaxRecordSourceBytes)
+				src.Data["source"] = large
+				rollout.PreviousSHA256 = WorkflowSourceSHA256([]byte(large))
+				pol.Data["sha256"] = rollout.PreviousSHA256
+			}
+			a.ms.mu.Lock()
+			a.ms.HiveStore[WorkflowHive+"/"+fleetOID(1)]["triage"] = src
+			a.ms.HiveStore[WorkflowPolicyHive+"/"+fleetOID(1)]["triage"] = pol
+			a.ms.mu.Unlock()
+			a.ms.ResetCalls()
+			f, err := NewWorkflowFleet(rollout, fleetMap(a))
+			require.NoError(t, err)
+			r, err := f.Promote(context.Background(), "canary", fleetExec)
+			require.ErrorIs(t, err, ErrWorkflowStageBlocked)
+			require.Contains(t, issueCodes(r.Plan.Orgs[0].Issues), code)
+			require.Zero(t, a.writes())
+		})
+	}
+}
+
+func TestWorkflowFleetFullHistory(t *testing.T) {
+	a := newFleetTestOrg(t, 1)
+	a.seed(t)
+	src, err := a.org.WorkflowGetSource("triage")
+	require.NoError(t, err)
+	history := make([]string, WorkflowMaxRevisions)
+	for i := range history {
+		history[i] = workflowVersion(i, 0)
+	}
+	require.NoError(t, a.org.WorkflowPutSourceRecord("triage", WorkflowSourceWrite{Source: []byte(fleetV1), Revisions: history}, src.ETag, nil))
+	f, err := NewWorkflowFleet(fleetRollout(WorkflowRolloutStage{Name: "canary", Orgs: []string{fleetOID(1)}}), fleetMap(a))
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.Empty(t, f.Plan(ctx).Drift())
+	r, err := f.Promote(ctx, "canary", fleetExec)
+	require.NoError(t, err)
+	require.True(t, r.Complete())
+	src, err = a.org.WorkflowGetSource("triage")
+	require.NoError(t, err)
+	require.Equal(t, fleetV2, src.Source)
+	require.Equal(t, append([]string{fleetV1}, history[:len(history)-1]...), src.Revisions)
+	back, err := f.Rollback(ctx, []string{fleetOID(1)}, fleetExec)
+	require.NoError(t, err)
+	require.Equal(t, WorkflowOutcomeWritten, back.Changes[0].Outcome)
 }
