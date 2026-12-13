@@ -36,9 +36,13 @@ const (
 // SyncOptions.SyncHives, but that are deliberately not in KnownHives or
 // SyncAll(): they exist only in regions where their product is enabled, and
 // a "sync everything" run must not start reading them on its own. They are
-// applied after every KnownHives hive, in this order.
+// applied after every KnownHives hive, in this order: shared connections and
+// tables, sources, the library, then the policies that use them.
 var OptInSyncHives = []string{
+	WorkflowConnectionHive,
+	WorkflowTableHive,
 	WorkflowHive,
+	WorkflowLibraryHive,
 	WorkflowPolicyHive,
 }
 
@@ -94,6 +98,59 @@ type WorkflowPolicy struct {
 	AllowSchedule bool `json:"allow_schedule,omitempty"`
 	// AllowSubflow lets other workflows start this one as a subflow.
 	AllowSubflow bool `json:"allow_subflow,omitempty"`
+
+	// InspectSeconds and InspectFields enable run inspection
+	// (WorkflowInspectRun): for InspectSeconds (60 to 604800) after a run
+	// is created, holders of the inspection permissions may read the exact
+	// scalar output fields InspectFields names (1 to 64 paths, see
+	// ValidWorkflowFieldPath), and nothing else. Both or neither; 0 and
+	// absent turn inspection off. The window is independent of how long the
+	// engine keeps the run's state. Never name credentials, sensitive
+	// fields or raw bodies.
+	InspectSeconds int      `json:"inspect_seconds,omitempty"`
+	InspectFields  []string `json:"inspect_fields,omitempty"`
+	// SharedConnections maps an alias the source uses (`connection:
+	// <alias>`) to a workflow_connection record. Resolved live at each
+	// execution: a changed, disabled or removed record fails the step
+	// closed. Its host (and token URL host) must be listed in HTTPHosts.
+	// With Connections at most WorkflowMaxConnections in all, and no alias
+	// may also be a Connections name. Granting one requires read access to
+	// the record and to every secret it names.
+	SharedConnections map[string]string `json:"shared_connections,omitempty"`
+	// RequireReview admits new starts of a digest only once an independent
+	// reviewer approved it (WorkflowDecideReview).
+	RequireReview bool `json:"require_review,omitempty"`
+	// RequireTests admits new starts of a digest only once the engine ran
+	// the workflow's test cases (the workflow_library tests record named
+	// after the workflow) against that exact digest and they passed.
+	RequireTests bool `json:"require_tests,omitempty"`
+	// Owner is a display name for who owns the workflow (1 to 128 bytes).
+	// It grants nothing.
+	Owner string `json:"owner,omitempty"`
+	// MaxActive caps the runs in progress at once (1 to 1000; 0 is no cap).
+	MaxActive int `json:"max_active,omitempty"`
+	// MaxStartsPerHour caps new starts per hour (1 to 10000; 0 is no cap).
+	MaxStartsPerHour int `json:"max_starts_per_hour,omitempty"`
+	// Paused refuses every new start; runs in progress go on.
+	Paused bool `json:"paused,omitempty"`
+	// Monitor raises failure and threshold alerts. Optional.
+	Monitor *WorkflowMonitor `json:"monitor,omitempty"`
+	// Tables grants access to shared typed tables (workflow_table records):
+	// table slug -> WorkflowTableRead or WorkflowTableWrite (write includes
+	// read). At most WorkflowMaxTableGrants.
+	Tables map[string]string `json:"tables,omitempty"`
+	// AIAgents (1 to 16 ai_agent names), AIMaxBudgetUSD (more than 0, at
+	// most 100) and AIMaxSteps (1 to 16) grant AI steps: all three or none.
+	AIAgents       []string `json:"ai_agents,omitempty"`
+	AIMaxBudgetUSD float64  `json:"ai_max_budget_usd,omitempty"`
+	AIMaxSteps     int      `json:"ai_max_steps,omitempty"`
+	// PrivateActions are 1 to 16 private action names the workflow may call.
+	PrivateActions []string `json:"private_actions,omitempty"`
+
+	// extra holds the fields of a stored policy this SDK does not know, so
+	// that reading a policy and writing it back never drops a grant or a
+	// limit a newer service added. Only WorkflowGetPolicy sets it.
+	extra map[string]json.RawMessage
 }
 
 // WorkflowSourceRecord is a workflow hive record.
@@ -132,8 +189,10 @@ var ErrWorkflowRecordChanged = errors.New("the workflow record changed since it 
 // ValidateWorkflowSource checks, locally, what the workflow hive checks when a
 // source is stored: valid UTF-8 JSON of at most WorkflowMaxSourceBytes, one
 // object with lowercase ASCII keys and none repeated, `schema` the integer 1,
-// `inputs` an object and `steps` a non-empty array of objects. The engine
-// checks the rest (WorkflowValidate). Errors never quote the source.
+// `inputs` an object and `steps` a non-empty array of objects, no policy
+// field, and an optional `launch` whose entries bind declared inputs of the
+// matching type (WorkflowLaunchFields). The engine checks the rest
+// (WorkflowValidate). Errors never quote the source.
 func ValidateWorkflowSource(source []byte) error {
 	if len(bytes.TrimSpace(source)) == 0 {
 		return fmt.Errorf("source is required: the workflow definition as JSON text")
@@ -172,6 +231,11 @@ func ValidateWorkflowSource(source []byte) error {
 	}
 	if workflowJSONKind(top["steps"]) != '[' {
 		return fmt.Errorf("source.steps must be an array of steps")
+	}
+	if raw, ok := top["launch"]; ok {
+		if err := validateWorkflowLaunch(raw, top["inputs"]); err != nil {
+			return err
+		}
 	}
 	var steps []json.RawMessage
 	if err := json.Unmarshal(top["steps"], &steps); err != nil {
@@ -239,7 +303,10 @@ func (p WorkflowPolicy) validate() error {
 			return err
 		}
 	}
-	return p.validateConnections()
+	if err := p.validateConnections(); err != nil {
+		return err
+	}
+	return p.validateGovernance()
 }
 
 func (p WorkflowPolicy) asData() (Dict, error) {
@@ -250,6 +317,16 @@ func (p WorkflowPolicy) asData() (Dict, error) {
 	d := Dict{}
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return nil, err
+	}
+	for k, v := range p.extra {
+		if workflowPolicyKnownKeys[k] {
+			continue
+		}
+		var val interface{}
+		if err := json.Unmarshal(v, &val); err != nil {
+			return nil, err
+		}
+		d[k] = val
 	}
 	return d, nil
 }
@@ -304,6 +381,18 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowPolicyRecord, 
 	var p WorkflowPolicy
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, fmt.Errorf("workflow_policy/%s: the stored record cannot be read: %v", name, err)
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return nil, fmt.Errorf("workflow_policy/%s: the stored record cannot be read: %v", name, err)
+	}
+	for k, v := range all {
+		if !workflowPolicyKnownKeys[k] {
+			if p.extra == nil {
+				p.extra = map[string]json.RawMessage{}
+			}
+			p.extra[k] = v
+		}
 	}
 	return &WorkflowPolicyRecord{Name: name, Policy: p, UsrMtd: hd.UsrMtd, ETag: hd.SysMtd.Etag}, nil
 }
@@ -534,14 +623,27 @@ type WorkflowPreflight struct {
 	Webhook bool `json:"webhook"`
 	// AllowSubflow is true when other workflows may start this one.
 	AllowSubflow bool `json:"allow_subflow"`
+	// Launch is true when the approved source declares launch entries and
+	// the policy allows manual starts, so the console can offer it on a
+	// selected item.
+	Launch bool `json:"launch"`
+	// Paused is true when the policy refuses new starts (`paused`).
+	Paused bool `json:"paused"`
+	// RequireReview and RequireTests are the policy's gates on new starts.
+	// A preflight cannot see review decisions or test results: the service
+	// checks them when a run starts.
+	RequireReview bool `json:"require_review"`
+	RequireTests  bool `json:"require_tests"`
 	// ApprovedRevision is true when the policy approves one of the record's
 	// earlier revisions rather than its source: that revision runs, and the
 	// source is a draft awaiting approval (`draft_pending`).
 	ApprovedRevision bool `json:"approved_revision"`
 	// RecordsReady is true when both records are present and enabled, the
 	// source passes the hive's checks, the policy approves the exact digest of
-	// the source or of one of its revisions, something can start it (and,
-	// when an expected digest was given, the stored source is that one).
+	// the source or of one of its revisions, something can start it, the
+	// policy is not paused, the shared connections, tables and tests it
+	// relies on are present and enabled (and, when an expected digest was
+	// given, the stored source is that one).
 	RecordsReady bool            `json:"records_ready"`
 	Issues       []WorkflowIssue `json:"issues"`
 }
@@ -555,8 +657,13 @@ func (p *WorkflowPreflight) issue(path, code, msg string) {
 // empty, is the digest the caller means to have deployed: a different stored
 // source is reported as drift (`unexpected_source`). A region that does not
 // serve Workflows is reported (Supported false), not an error, and so are
-// records the credentials may not read (`unauthorized`). Requires
-// workflow.get(.mtd) and workflow_policy.get(.mtd).
+// records the credentials may not read (`unauthorized`). A policy that uses
+// shared connections, tables or required tests also has those records
+// read and checked (`connection_missing`, `connection_disabled`,
+// `connection_host_not_allowed`, `table_missing`, `table_disabled`,
+// `tests_missing`, `tests_disabled`, `tests_invalid`, and
+// `unsupported_feature` where the region does not serve those hives yet).
+// Requires workflow.get(.mtd) and workflow_policy.get(.mtd).
 func (org *Organization) WorkflowPreflight(name, expectedSHA256 string) (*WorkflowPreflight, error) {
 	return org.workflowPreflight(context.Background(), name, expectedSHA256)
 }
@@ -675,6 +782,16 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 		if !startable {
 			p.issue(polPath, "no_trigger", "nothing can start the workflow: no manual start, D&R rule, allowed schedule, webhook or subflow")
 		}
+		p.Launch = policy.AllowManual && len(WorkflowSourceLaunches(runs)) > 0
+		p.Paused, p.RequireReview, p.RequireTests = policy.Paused, policy.RequireReview, policy.RequireTests
+		if p.Paused {
+			p.issue(polPath, "paused", "the policy is paused: new starts are refused")
+		}
+		depsOK, err := org.workflowPreflightDeps(ctx, p, name, policy)
+		if err != nil {
+			return nil, err
+		}
+		startable = startable && !p.Paused && depsOK
 	case !hasIssue(p.Issues, polPath):
 		p.issue(polPath, "policy_missing", "there is no policy record: the workflow is a draft")
 	}
@@ -687,6 +804,143 @@ func (org *Organization) workflowPreflight(ctx context.Context, name, expectedSH
 	return p, nil
 }
 
+// workflowPreflightDeps reads the shared records a policy relies on and
+// reports what is missing. It returns whether all of them are usable.
+func (org *Organization) workflowPreflightDeps(ctx context.Context, p *WorkflowPreflight, name string, policy WorkflowPolicy) (bool, error) {
+	ok := true
+	read := func(hive, key string) (*HiveData, bool, error) {
+		path := hive + "/" + key
+		var hd HiveData
+		err := org.client.reliableRequest(ctx, http.MethodGet, fmt.Sprintf("hive/%s/%s/%s/data", hive, org.GetOID(), key), makeDefaultRequest(&hd))
+		switch {
+		case err == nil:
+			return &hd, true, nil
+		case unknownHiveAPIError(err):
+			p.issue(path, "unsupported_feature", "the region does not serve the "+hive+" hive yet")
+			return nil, true, nil
+		case recordNotFound(err):
+			return nil, false, nil
+		}
+		if perm, isAuth := unauthorizedAPIError(err); isAuth {
+			msg := "the credentials may not read this record"
+			if perm != "" {
+				msg += "; it needs " + perm
+			}
+			p.issue(path, "unauthorized", msg)
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	hosts := map[string]bool{}
+	for _, h := range policy.HTTPHosts {
+		hosts[h] = true
+	}
+	aliases := make([]string, 0, len(policy.SharedConnections))
+	for alias := range policy.SharedConnections {
+		aliases = append(aliases, alias)
+	}
+	sort.Strings(aliases)
+	for _, alias := range aliases {
+		slug := policy.SharedConnections[alias]
+		path := WorkflowConnectionHive + "/" + slug
+		if !ValidWorkflowName(slug) {
+			p.issue(WorkflowPolicyHive+"/"+name, "policy_invalid", "shared_connections."+alias+" does not name a workflow_connection record")
+			ok = false
+			continue
+		}
+		hd, found, err := read(WorkflowConnectionHive, slug)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case hd == nil && !found:
+			p.issue(path, "connection_missing", "the policy's shared connection "+alias+" names a record that does not exist: its steps fail")
+			ok = false
+		case hd == nil:
+			ok = false
+		case !hd.UsrMtd.Enabled:
+			p.issue(path, "connection_disabled", "the policy's shared connection "+alias+" is disabled: its steps fail")
+			ok = false
+		default:
+			var c WorkflowSharedConnection
+			raw, err := workflowDataJSON(hd.Data)
+			if err == nil {
+				err = workflowStrictDecode(raw, &c)
+			}
+			if err == nil {
+				err = ValidateWorkflowSharedConnection(c)
+			}
+			if err != nil {
+				p.issue(path, "connection_invalid", "the stored record is invalid: "+err.Error())
+				ok = false
+			} else if err := c.WorkflowConnection.validate("shared_connections."+alias, hosts); err != nil {
+				p.issue(path, "connection_host_not_allowed", err.Error())
+				ok = false
+			}
+		}
+	}
+	tables := make([]string, 0, len(policy.Tables))
+	for t := range policy.Tables {
+		tables = append(tables, t)
+	}
+	sort.Strings(tables)
+	for _, t := range tables {
+		if !ValidWorkflowName(t) {
+			p.issue(WorkflowPolicyHive+"/"+name, "policy_invalid", "tables names a record that is not a slug")
+			ok = false
+			continue
+		}
+		hd, found, err := read(WorkflowTableHive, t)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case hd == nil && !found:
+			p.issue(WorkflowTableHive+"/"+t, "table_missing", "the policy grants a table that does not exist")
+			ok = false
+		case hd == nil:
+			ok = false
+		case !hd.UsrMtd.Enabled:
+			p.issue(WorkflowTableHive+"/"+t, "table_disabled", "the policy grants a table that is disabled")
+			ok = false
+		}
+	}
+	if policy.RequireTests {
+		path := WorkflowLibraryHive + "/" + name
+		hd, found, err := read(WorkflowLibraryHive, name)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case hd == nil && !found:
+			p.issue(path, "tests_missing", "the policy requires tests but the workflow has no tests record: new starts are refused")
+			ok = false
+		case hd == nil:
+			ok = false
+		case !hd.UsrMtd.Enabled:
+			p.issue(path, "tests_disabled", "the policy requires tests but the tests record is disabled: new starts are refused")
+			ok = false
+		default:
+			var it WorkflowLibraryItem
+			raw, err := workflowDataJSON(hd.Data)
+			if err == nil {
+				err = workflowStrictDecode(raw, &it)
+			}
+			if err == nil {
+				err = ValidateWorkflowLibraryItem(name, it)
+			}
+			if err == nil && it.Kind != WorkflowLibraryTests {
+				err = errors.New("the record is not a tests record")
+			}
+			if err != nil {
+				p.issue(path, "tests_invalid", "the tests record cannot be used: "+err.Error())
+				ok = false
+			}
+		}
+	}
+	return ok, nil
+}
+
 // workflowPolicyFromData reads a stored policy, field by field, so that one
 // malformed field does not hide the others.
 func workflowPolicyFromData(d Dict) WorkflowPolicy {
@@ -695,20 +949,59 @@ func workflowPolicyFromData(d Dict) WorkflowPolicy {
 	p.AllowManual, _ = d["allow_manual"].(bool)
 	p.AllowSchedule, _ = d["allow_schedule"].(bool)
 	p.AllowSubflow, _ = d["allow_subflow"].(bool)
+	p.RequireReview, _ = d["require_review"].(bool)
+	p.RequireTests, _ = d["require_tests"].(bool)
+	p.Paused, _ = d["paused"].(bool)
+	p.Owner, _ = d["owner"].(string)
 	if s, ok := d["webhook_secret"].(string); ok && s != "" {
 		p.WebhookSecret = &s
 	}
-	switch rules := d["dr_rules"].(type) {
+	p.DRRules = workflowStrings(d["dr_rules"])
+	p.HTTPHosts = workflowStrings(d["http_hosts"])
+	p.SharedConnections = workflowStringMap(d["shared_connections"])
+	p.Tables = workflowStringMap(d["tables"])
+	return p
+}
+
+// workflowStrings reads the strings of a stored list, skipping others.
+func workflowStrings(v interface{}) []string {
+	var out []string
+	switch list := v.(type) {
 	case []interface{}:
-		for _, r := range rules {
+		for _, r := range list {
 			if s, ok := r.(string); ok {
-				p.DRRules = append(p.DRRules, s)
+				out = append(out, s)
 			}
 		}
 	case []string:
-		p.DRRules = append(p.DRRules, rules...)
+		out = append(out, list...)
 	}
-	return p
+	return out
+}
+
+// workflowStringMap reads the string values of a stored object, skipping
+// others.
+func workflowStringMap(v interface{}) map[string]string {
+	var out map[string]string
+	switch m := v.(type) {
+	case map[string]interface{}:
+		for k, val := range m {
+			if s, ok := val.(string); ok {
+				if out == nil {
+					out = map[string]string{}
+				}
+				out[k] = s
+			}
+		}
+	case map[string]string:
+		for k, val := range m {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = val
+		}
+	}
+	return out
 }
 
 func hasIssue(issues []WorkflowIssue, path string) bool {
@@ -864,6 +1157,7 @@ func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
 		runs, _ := workflowResolve(s.source, s.revisions, sha)
 		workflowTriggerIssues(runs, policy, func(code, msg string) { add(path, code, msg) })
 	}
+	checkWorkflowSharedSyncConfig(conf, add)
 	if _, inConfig := conf.Hives[WorkflowPolicyHive]; inConfig {
 		for name := range digests {
 			if _, ok := conf.Hives[WorkflowPolicyHive][name]; !ok {

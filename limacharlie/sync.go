@@ -863,9 +863,11 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 			// cannot tell which, so a refused one stops the push here as it
 			// always did.
 			firstPass := options
-			if state != nil {
+			if state != nil || deferSyncRemovals(hive, options) {
 				// Removals wait for the pass over every hive, which
-				// holds these hives again and knows what stays in use.
+				// holds these hives again and knows what stays in use
+				// (or, for a secret a workflow policy or connection may
+				// use, removes it only once every write succeeded).
 				firstPass.IsForce = false
 			}
 			newOps, err := org.syncHive(justOne, firstPass, nil)

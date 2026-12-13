@@ -121,6 +121,53 @@ independently with `WithWorkflowSync(opts, true, false)` for drafts or
 `WithWorkflowSync(opts, true, true)` for both. Run `CheckWorkflowSyncConfig`
 before a push to catch mismatched approvals when both hives are included.
 
+#### Governance, shared records and inspection
+
+Every field and call below is optional and experimental; check the catalog
+capability first (`contextual_launch`, `governance`, `monitoring`,
+`shared_connections`, `team_library`, `records`, `inspection`,
+`preview_read`).
+
+- A source may declare a root `launch`: up to six entries, one per kind
+  (`detection`, `sensor`, `sensors`, `case`, `event`, `artifact`), each
+  binding declared inputs to fields of the selected item of the same type
+  (`WorkflowLaunchFields`). Launching never starts a run by itself: the
+  operator fills the other inputs and starts it through the manual start, so
+  the policy needs `allow_manual`.
+- `WorkflowPolicy` gains inspection (`InspectSeconds` and `InspectFields`),
+  `SharedConnections`, `RequireReview`, `RequireTests`, `Owner`, `MaxActive`,
+  `MaxStartsPerHour`, `Paused`, `Monitor`, `Tables`, the AI grants
+  (`AIAgents`, `AIMaxBudgetUSD`, `AIMaxSteps`: all or none) and
+  `PrivateActions`. `WorkflowPutPolicy` checks them locally; a source that
+  holds any of them is refused. Reading a policy and writing it back keeps
+  every stored field, including ones this SDK version does not know.
+- Three shared hives reuse the existing permissions: `workflow_connection`
+  (`WorkflowPutSharedConnection`; `workflow_policy.*`, plus read access to its
+  secrets), `workflow_table` (`WorkflowPutTable`; `workflow_policy.*`) and
+  `workflow_library` (`WorkflowPutLibraryItem`; `workflow.*`) for test cases,
+  templates and canvases. Sync them with
+  `WithWorkflowSharedSync(opts, library, connections, tables)`; they never join
+  `SyncAll()`. A push applies connections and tables, then sources and the
+  library, then policies.
+- `WorkflowPreflight` reports `Paused`, `Launch`, `RequireReview` and
+  `RequireTests`, and checks the shared connections, tables and tests record a
+  policy relies on. `CheckWorkflowSyncConfig` checks the same references
+  offline. A fleet promotion copies every grant and limit as stored and changes
+  only the digest.
+
+| Call | Does | Permissions | Re-sent on ambiguous failure |
+| --- | --- | --- | --- |
+| `WorkflowInspectRun` | The scalar output fields the run's policy names in `inspect_fields`, until the inspection window closes; the only way to read run values | `workflow.run.get`, `workflow.get`, `workflow_policy.get`, `workflow_policy.set` | yes |
+| `WorkflowPreviewRead` | Runs one approved read step once and returns its declared fields; no run is stored | `workflow.get`, `workflow.set`, `workflow_policy.get`, `workflow_policy.set`, `workflow.exec`, `secret.get` | no (costly) |
+| `WorkflowSearchRecords` | A page of at most 50 rows of a shared table | `workflow.run.get`, `workflow_policy.get`, `workflow_policy.set` | yes |
+| `WorkflowChangeRecord` | Creates, replaces (with `ETag`) or deletes (with `ETag`) one row | the same plus `workflow.exec` | no |
+| `WorkflowReconcileRun` | Records whether an unknown write was applied; the run keeps its state | `workflow.run.get`, `workflow.exec`, `workflow.approve` | no |
+| `WorkflowListMonitors` | Up to 100 recent monitoring alerts, codes only | `workflow.run.get` | yes |
+
+Inspection and record values are sensitive. `WorkflowFields` and
+`WorkflowRecordValue` never print a value when formatted (`%v`, `%+v`, `%#v`),
+and the SDK's errors never quote one. A field may be missing from an answer.
+
 #### Studio operations
 
 Check `WorkflowCatalog(ctx).HasCapability(...)` before using one; a service

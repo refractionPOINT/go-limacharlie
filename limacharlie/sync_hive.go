@@ -333,10 +333,13 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps)
 			return err
 		}
-		if isInvestigationSyncHive(hiveName) {
-			// A template may use a pack, so what the other hives wrote is
-			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives).
+		if deferSyncRemovals(hiveName, opts) {
+			// A template may use a pack, and a workflow policy its source,
+			// shared connections, tables, tests and agents, so what the
+			// other hives wrote is settled before anything is removed, and
+			// removals run in the reverse of the apply order (see KnownHives
+			// and OptInSyncHives). A failed write stops the push before any
+			// of these removals.
 			deferredRemovals = append(deferredRemovals, removeStale)
 			continue
 		}
@@ -721,6 +724,23 @@ func (hd HiveData) AsSyncData() SyncHiveData {
 	}
 }
 
+// deferSyncRemovals reports whether a push that stops at the first failure
+// removes a hive's stale records only after every hive is written: the
+// investigation hives, the workflow hives, and, when the push writes
+// workflow policies, the hives a policy uses outside them (its identity and
+// connection secrets, its AI agents). Removing one of those before the
+// policy that stops using it is written would leave the stored policy
+// granting a record that is gone if that write then fails.
+func deferSyncRemovals(hive string, opts SyncOptions) bool {
+	if isInvestigationSyncHive(hive) || isWorkflowHive(hive) {
+		return true
+	}
+	if !opts.SyncHives[WorkflowPolicyHive] && !opts.SyncHives[WorkflowConnectionHive] {
+		return false
+	}
+	return hive == "secret" || hive == "ai_agent"
+}
+
 func isInvestigationSyncHive(hive string) bool {
 	return hive == "investigation_policy" || hive == "investigation_pack" || hive == "investigation_plan"
 }
@@ -728,9 +748,10 @@ func isInvestigationSyncHive(hive string) bool {
 // isCASSyncHive reports whether sync writes a hive's records as a
 // compare-and-swap on the version read with the listing used for the diff,
 // so a push never overwrites a concurrent change: the investigation hives,
-// and the workflow hives, whose source a policy approves byte for byte.
+// and the workflow hives (sources a policy approves byte for byte, policies,
+// and the shared records policies use).
 func isCASSyncHive(hive string) bool {
-	return isInvestigationSyncHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive
+	return isInvestigationSyncHive(hive) || isWorkflowHive(hive)
 }
 
 // writeCASHive checks the version used to compute the diff. Hive accepts
@@ -738,7 +759,7 @@ func isCASSyncHive(hive string) bool {
 // records in the transaction. For workflow creates use a value outside
 // Hive's generated etag format so a competing create cannot be overwritten.
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
-	if etag == "" && (ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive) {
+	if etag == "" && isWorkflowHive(ha.HiveName) {
 		etag = "create-only: the record must not exist"
 	}
 	if err := encodeDecodeHiveData(&hd.Data); err != nil {

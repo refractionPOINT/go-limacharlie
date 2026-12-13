@@ -72,6 +72,9 @@ var (
 var workflowPolicySourceKeys = []string{
 	"sha256", "allow_manual", "dr_rules", "identity", "http_hosts", "extensions",
 	"connections", "webhook_secret", "allow_schedule", "allow_subflow", "revisions",
+	"inspect_seconds", "inspect_fields", "shared_connections", "require_review", "require_tests",
+	"owner", "max_active", "max_starts_per_hour", "paused", "monitor", "tables", "ai_agents",
+	"ai_max_budget_usd", "ai_max_steps", "private_actions",
 }
 
 // WorkflowConnection is a named credential a policy lets the workflow use
@@ -137,44 +140,62 @@ func (p WorkflowPolicy) validateConnections() error {
 		hosts[h] = true
 	}
 	for slug, c := range p.Connections {
-		path := "connections." + slug
 		if !workflowNameRe.MatchString(slug) {
 			return fmt.Errorf("a connection name must match %s", workflowNameRe.String())
 		}
-		if !workflowPublicHost(c.Host) {
-			return fmt.Errorf("%s.host must be a public host name (lowercase, no IP, no port)", path)
-		}
-		if !hosts[c.Host] {
-			return fmt.Errorf("%s.host must also be listed in http_hosts", path)
-		}
-		if err := workflowSecretRef(path+".secret", c.Secret); err != nil {
+		if err := c.validate("connections."+slug, hosts); err != nil {
 			return err
-		}
-		switch c.Kind {
-		case WorkflowConnectionBearer, WorkflowConnectionBasic, WorkflowConnectionAPIKey, WorkflowConnectionOAuth2:
-		default:
-			return fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", path)
-		}
-		if c.Kind == WorkflowConnectionAPIKey {
-			if !workflowHeaderRe.MatchString(c.Header) {
-				return fmt.Errorf("%s.header is required for api_key and must be a header name", path)
-			}
-		} else if c.Header != "" {
-			return fmt.Errorf("%s.header is only for api_key connections", path)
-		}
-		if c.Kind == WorkflowConnectionOAuth2 {
-			u, err := url.Parse(c.TokenURL)
-			if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" || !workflowPublicHost(u.Host) {
-				return fmt.Errorf("%s.token_url is required for oauth2 and must be an absolute https URL on a public host", path)
-			}
-			if !hosts[u.Host] {
-				return fmt.Errorf("%s.token_url's host must also be listed in http_hosts", path)
-			}
-		} else if c.TokenURL != "" {
-			return fmt.Errorf("%s.token_url is only for oauth2 connections", path)
 		}
 	}
 	return nil
+}
+
+// validate checks one connection. hosts, when not nil, are the policy's
+// http_hosts, which must list the connection's host and token URL host.
+func (c WorkflowConnection) validate(path string, hosts map[string]bool) error {
+	if !workflowPublicHost(c.Host) {
+		return fmt.Errorf("%s.host must be a public host name (lowercase, no IP, no port)", path)
+	}
+	if hosts != nil && !hosts[c.Host] {
+		return fmt.Errorf("%s.host must also be listed in http_hosts", path)
+	}
+	if err := workflowSecretRef(path+".secret", c.Secret); err != nil {
+		return err
+	}
+	switch c.Kind {
+	case WorkflowConnectionBearer, WorkflowConnectionBasic, WorkflowConnectionAPIKey, WorkflowConnectionOAuth2:
+	default:
+		return fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", path)
+	}
+	if c.Kind == WorkflowConnectionAPIKey {
+		if !workflowHeaderRe.MatchString(c.Header) {
+			return fmt.Errorf("%s.header is required for api_key and must be a header name", path)
+		}
+	} else if c.Header != "" {
+		return fmt.Errorf("%s.header is only for api_key connections", path)
+	}
+	if c.Kind == WorkflowConnectionOAuth2 {
+		host, ok := workflowTokenURLHost(c.TokenURL)
+		if !ok {
+			return fmt.Errorf("%s.token_url is required for oauth2 and must be an absolute https URL on a public host", path)
+		}
+		if hosts != nil && !hosts[host] {
+			return fmt.Errorf("%s.token_url's host must also be listed in http_hosts", path)
+		}
+	} else if c.TokenURL != "" {
+		return fmt.Errorf("%s.token_url is only for oauth2 connections", path)
+	}
+	return nil
+}
+
+// workflowTokenURLHost returns the host of an oauth2 token URL, and whether
+// the URL is an absolute https URL on a public host.
+func workflowTokenURLHost(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" || !workflowPublicHost(u.Host) {
+		return "", false
+	}
+	return u.Host, true
 }
 
 // ValidateWorkflowRevisions checks, locally, a record's source and its
@@ -340,6 +361,9 @@ func workflowTriggerIssues(approvedSource string, p WorkflowPolicy, add func(cod
 	}
 	if schedule && !p.AllowSchedule {
 		add("schedule_not_allowed", "the source declares a schedule but the policy does not set allow_schedule: scheduled starts are refused")
+	}
+	if len(WorkflowSourceLaunches(approvedSource)) > 0 && !p.AllowManual {
+		add("launch_not_allowed", "the source declares launch entries but the policy does not set allow_manual: launching from a selected item is refused")
 	}
 	return p.AllowManual || len(p.DRRules) > 0 || p.AllowSubflow ||
 		(webhook && p.WebhookSecret != nil) || (schedule && p.AllowSchedule)

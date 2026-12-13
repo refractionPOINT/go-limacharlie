@@ -234,10 +234,80 @@ func (s *syncPushState) heldUsers(hive, key string) []string {
 // hive://<hive>/<key>.
 var hiveRefRe = regexp.MustCompile(`hive://([A-Za-z0-9_.-]+)/([^\s"'\x60/\[\]{}(),]+)`)
 
+// workflowPolicyReferences returns the records a workflow_policy record uses
+// by plain name rather than hive://: the workflow source it approves (same
+// key), its shared connections and tables, the tests record when it requires
+// tests (same key), and its AI agents. Fields of the wrong shape are ignored:
+// the hive refuses such a policy anyway.
+func workflowPolicyReferences(key string, data map[string]interface{}) []string {
+	var out []string
+	if ValidWorkflowName(key) {
+		out = append(out, WorkflowHive+"/"+key)
+	}
+	field := func(name string) (interface{}, bool) {
+		v, ok := data[name]
+		return v, ok && v != nil
+	}
+	// eachEntry calls fn for each key/value of a mapping, whatever form the
+	// configuration decoded it to (JSON, YAML or Dict).
+	eachEntry := func(v interface{}, fn func(k string, v interface{})) {
+		switch m := v.(type) {
+		case map[string]interface{}:
+			for k, e := range m {
+				fn(k, e)
+			}
+		case Dict:
+			for k, e := range m {
+				fn(k, e)
+			}
+		case map[string]string:
+			for k, e := range m {
+				fn(k, e)
+			}
+		case map[interface{}]interface{}:
+			for k, e := range m {
+				if s, ok := k.(string); ok {
+					fn(s, e)
+				}
+			}
+		}
+	}
+	slugRef := func(hive string, v interface{}) {
+		if s, ok := v.(string); ok && ValidWorkflowName(s) {
+			out = append(out, hive+"/"+s)
+		}
+	}
+	if v, ok := field("shared_connections"); ok {
+		eachEntry(v, func(_ string, slug interface{}) { slugRef(WorkflowConnectionHive, slug) })
+	}
+	if v, ok := field("tables"); ok {
+		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowTableHive, slug) })
+	}
+	if v, ok := field("require_tests"); ok {
+		if b, isBool := v.(bool); isBool && b && ValidWorkflowName(key) {
+			out = append(out, WorkflowLibraryHive+"/"+key)
+		}
+	}
+	if v, ok := field("ai_agents"); ok {
+		switch l := v.(type) {
+		case []interface{}:
+			for _, e := range l {
+				slugRef("ai_agent", e)
+			}
+		case []string:
+			for _, e := range l {
+				slugRef("ai_agent", e)
+			}
+		}
+	}
+	return out
+}
+
 // recordReferences returns, as "<hive>/<key>" sorted and without duplicates,
 // the records that record hive/key uses: the checks an investigation_plan
-// record calls and the packs it uses, and every hive://<hive>/<key> its data
-// names. A record never depends on itself.
+// record calls and the packs it uses, what a workflow_policy record names by
+// plain slug (workflowPolicyReferences), and every hive://<hive>/<key> its
+// data names. A record never depends on itself.
 func recordReferences(hive, key string, data map[string]interface{}) []string {
 	seen := map[string]bool{}
 	add := func(ref string) {
@@ -252,6 +322,11 @@ func recordReferences(hive, key string, data map[string]interface{}) []string {
 		}
 		for _, p := range packs {
 			add(investigationPackHive + "/" + p)
+		}
+	}
+	if hive == WorkflowPolicyHive {
+		for _, ref := range workflowPolicyReferences(key, data) {
+			add(ref)
 		}
 	}
 	var walk func(v interface{})
