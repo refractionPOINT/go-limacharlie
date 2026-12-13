@@ -333,10 +333,13 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps)
 			return err
 		}
-		if isInvestigationSyncHive(hiveName) {
-			// A template may use a pack, so what the other hives wrote is
-			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives).
+		if deferSyncRemovals(hiveName, opts) {
+			// A template may use a pack, and a workflow policy its source,
+			// shared connections, tables, tests and agents, so what the
+			// other hives wrote is settled before anything is removed, and
+			// removals run in the reverse of the apply order (see KnownHives
+			// and OptInSyncHives). A failed write stops the push before any
+			// of these removals.
 			deferredRemovals = append(deferredRemovals, removeStale)
 			continue
 		}
@@ -719,6 +722,23 @@ func (hd HiveData) AsSyncData() SyncHiveData {
 		Data:   hd.Data,
 		UsrMtd: hd.UsrMtd,
 	}
+}
+
+// deferSyncRemovals reports whether a push that stops at the first failure
+// removes a hive's stale records only after every hive is written: the
+// investigation hives, the workflow hives, and, when the push writes
+// workflow policies, the hives a policy uses outside them (its identity and
+// connection secrets, its AI agents). Removing one of those before the
+// policy that stops using it is written would leave the stored policy
+// granting a record that is gone if that write then fails.
+func deferSyncRemovals(hive string, opts SyncOptions) bool {
+	if isInvestigationSyncHive(hive) || isWorkflowHive(hive) {
+		return true
+	}
+	if !opts.SyncHives[WorkflowPolicyHive] && !opts.SyncHives[WorkflowConnectionHive] {
+		return false
+	}
+	return hive == "secret" || hive == "ai_agent"
 }
 
 func isInvestigationSyncHive(hive string) bool {

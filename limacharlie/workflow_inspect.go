@@ -20,10 +20,12 @@ import (
 // service answers not_found).
 //
 // Field values (WorkflowFields, WorkflowRecordValue) are what a run or a
-// connector produced and may be sensitive. Their String and GoString
-// methods never print a value, so formatting them with %v or %#v (in a log
-// line, say) shows only how many there are. The SDK's errors never quote
-// them either.
+// connector produced and may be sensitive, and so are the values a caller
+// sends (WorkflowChangeRecordRequest.Value, WorkflowPreviewRequest.Inputs,
+// typed WorkflowRecordValue and WorkflowInputValues). Their String and
+// GoString methods never print a value, so formatting them, or a request
+// holding them, with %v, %+v or %#v (in a log line, say) shows only how many
+// there are. The SDK's errors never quote them either.
 //
 // Retries: WorkflowInspectRun, WorkflowSearchRecords and WorkflowListMonitors
 // are reads, re-sent like any read. WorkflowPreviewRead, WorkflowChangeRecord
@@ -118,6 +120,18 @@ func (v WorkflowRecordValue) String() string {
 
 // GoString is String, so %#v redacts too.
 func (v WorkflowRecordValue) GoString() string { return v.String() }
+
+// WorkflowInputValues are the inputs a request sends (input name -> value).
+// Formatting them never prints a value.
+type WorkflowInputValues map[string]any
+
+// String names how many inputs there are, never their values.
+func (v WorkflowInputValues) String() string {
+	return fmt.Sprintf("WorkflowInputValues(%d redacted)", len(v))
+}
+
+// GoString is String, so %#v redacts too.
+func (v WorkflowInputValues) GoString() string { return v.String() }
 
 // workflowDecodeFields reads a field map: keys field paths, values scalars.
 // Errors never quote a value.
@@ -224,7 +238,8 @@ type WorkflowPreviewRequest struct {
 	// arguments that reference only inputs or literals.
 	Step string
 	// Inputs are the inputs the step's arguments reference; nil sends {}.
-	Inputs map[string]any
+	// Formatting the request never prints them.
+	Inputs WorkflowInputValues
 	// Environment is WorkflowEnvironmentLive or WorkflowEnvironmentTest.
 	// Test uses the shared connection's separate test_secret, and is
 	// refused when it has none.
@@ -262,7 +277,7 @@ func (org *Organization) WorkflowPreviewRead(ctx context.Context, in WorkflowPre
 	}
 	inputs := map[string]any{}
 	if in.Inputs != nil {
-		inputs = in.Inputs
+		inputs = map[string]any(in.Inputs)
 	}
 	raw, err := json.Marshal(inputs)
 	if err != nil {
@@ -375,8 +390,9 @@ type WorkflowChangeRecordRequest struct {
 	Action string
 	// Value is the row (column -> value) for a put. Check it against the
 	// table with ValidateWorkflowTableRow first; the service refuses a row
-	// that does not match the schema.
-	Value map[string]any
+	// that does not match the schema. Formatting the request never prints
+	// it.
+	Value WorkflowRecordValue
 	// ETag is the row's current version: required to delete or replace a
 	// row. A put without it only creates, and is a conflict when the row
 	// exists.
@@ -401,7 +417,7 @@ func (org *Organization) WorkflowChangeRecord(ctx context.Context, in WorkflowCh
 		if in.Value == nil {
 			return false, workflowRequestError("value is required for put (an object)")
 		}
-		raw, err := json.Marshal(in.Value)
+		raw, err := json.Marshal(map[string]any(in.Value))
 		if err != nil {
 			return false, workflowRequestError("value cannot be encoded as JSON")
 		}

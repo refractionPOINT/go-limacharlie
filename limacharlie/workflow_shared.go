@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -256,6 +258,30 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 	return nil
 }
 
+// workflowRowNumber reports whether v is a number a row may hold: any Go
+// integer or float kind (named types included) that is finite, or a
+// json.Number that is a JSON number literal within float64 range.
+func workflowRowNumber(v any) bool {
+	if n, ok := v.(json.Number); ok {
+		s := string(n)
+		if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) || !json.Valid([]byte(s)) {
+			return false
+		}
+		_, err := n.Float64()
+		return err == nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return true
+	case reflect.Float32, reflect.Float64:
+		f := rv.Float()
+		return !math.IsInf(f, 0) && !math.IsNaN(f)
+	}
+	return false
+}
+
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
 // every field a column, of the column's type (a timestamp an RFC 3339
 // string; detection, case and run ids non-empty strings). Errors name the
@@ -272,11 +298,7 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 		bad := false
 		switch typ {
 		case WorkflowColumnNumber:
-			switch v.(type) {
-			case float64, float32, int, int64, int32, json.Number:
-			default:
-				bad = true
-			}
+			bad = !workflowRowNumber(v)
 		case WorkflowColumnBoolean:
 			_, isBool := v.(bool)
 			bad = !isBool
