@@ -109,14 +109,16 @@ func WorkflowErrorCode(err error) string {
 }
 
 // IsWorkflowOutcomeUnknown reports whether a failed Workflows write (start,
-// decision, cancel, recover, signal, review, or a costly call: impact,
-// connection check) may still have taken effect: the request was sent and no
+// decision, cancel, recover, signal, reconcile, review, shared table row
+// change, or a costly call: impact, connection check, read preview) may
+// still have taken effect: the request was sent and no
 // definitive refusal came back (a transport error, a timeout, a 5xx or an
 // unreadable answer). The SDK never replays these writes. After a start, call
 // WorkflowStartRun again with the SAME idempotency key: it returns the
 // original receipt if the first one was accepted. After a decision, a
-// cancel, a recovery or a signal, read the run with WorkflowGetRun before
-// deciding what to do; after a review write, list the reviews.
+// cancel, a recovery, a signal or a reconciliation, read the run with
+// WorkflowGetRun before deciding what to do; after a review write, list the
+// reviews; after a row change, search the table.
 func IsWorkflowOutcomeUnknown(err error) bool {
 	if err == nil || errors.Is(err, ErrWorkflowRequest) {
 		return false
@@ -372,8 +374,10 @@ type WorkflowTraceStep struct {
 	Fields []string `json:"fields,omitempty"`
 }
 
-// WorkflowRun is a run's status and history. It never holds the run's values
-// (inputs or step outputs).
+// WorkflowRun is a run's status and history. It never holds the run's inputs
+// or step outputs; only a pending prompt's fields, which the workflow chose
+// to show the person it asks (WorkflowInspectRun is the only way to read
+// run outputs).
 type WorkflowRun struct {
 	RunID    string `json:"run_id"`
 	Workflow string `json:"workflow"`
@@ -396,13 +400,18 @@ type WorkflowRun struct {
 	ApprovalsReceived *int `json:"approvals_received,omitempty"`
 	// SignalID is set while the run waits on a signal step: send it with
 	// WorkflowSignalRun. The run's state stays "waiting".
-	SignalID string `json:"signal_id,omitempty"`
+	SignalID      string `json:"signal_id,omitempty"`
+	PrivateAction string `json:"private_action,omitempty"`
 	// SID is the sensor an approved isolation would act on.
 	SID    any                `json:"sid,omitempty"`
 	Events []WorkflowRunEvent `json:"events"`
 	// Trace is the steps the run went through, in order, as metadata (no
 	// values). Empty from a service that predates traces.
 	Trace []WorkflowTraceStep `json:"trace,omitempty"`
+	// Prompt is what the run, waiting on a person, asks them. Optional.
+	Prompt *WorkflowRunPrompt `json:"prompt,omitempty"`
+	// Usage is what the run's AI steps used. Optional.
+	Usage *WorkflowRunUsage `json:"usage,omitempty"`
 }
 
 // WorkflowReplayRequest replays a stored run offline (WorkflowReplayRun).

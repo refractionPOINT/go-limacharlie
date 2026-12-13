@@ -728,9 +728,10 @@ func isInvestigationSyncHive(hive string) bool {
 // isCASSyncHive reports whether sync writes a hive's records as a
 // compare-and-swap on the version read with the listing used for the diff,
 // so a push never overwrites a concurrent change: the investigation hives,
-// and the workflow hives, whose source a policy approves byte for byte.
+// and the workflow hives (sources a policy approves byte for byte, policies,
+// and the shared records policies use).
 func isCASSyncHive(hive string) bool {
-	return isInvestigationSyncHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive
+	return isInvestigationSyncHive(hive) || isWorkflowHive(hive)
 }
 
 // writeCASHive checks the version used to compute the diff. Hive accepts
@@ -738,7 +739,7 @@ func isCASSyncHive(hive string) bool {
 // records in the transaction. For workflow creates use a value outside
 // Hive's generated etag format so a competing create cannot be overwritten.
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
-	if etag == "" && (ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive) {
+	if etag == "" && isWorkflowHive(ha.HiveName) {
 		etag = "create-only: the record must not exist"
 	}
 	if err := encodeDecodeHiveData(&hd.Data); err != nil {

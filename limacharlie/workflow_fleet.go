@@ -475,6 +475,11 @@ func workflowPolicyBindsSecret(d Dict) bool {
 	if c, ok := d["connections"].(map[string]interface{}); ok && len(c) > 0 {
 		return true
 	}
+	// A shared connection is granted by reading its record and every
+	// secret it names.
+	if c, ok := d["shared_connections"].(map[string]interface{}); ok && len(c) > 0 {
+		return true
+	}
 	return false
 }
 
