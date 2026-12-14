@@ -644,6 +644,7 @@ All state fields on `MockServer` are exported for direct access:
 | `IngestionKeyStore` | `map[string]string` | Ingestion keys by name |
 | `PayloadStore` | `map[PayloadName]Payload` | Payload metadata by name |
 | `ExtensionStore` | `map[ExtensionName]bool` | Subscribed extensions |
+| `ExtensionRequired` | `map[ExtensionName][]ExtensionName` | What each extension requires: a subscribe also subscribes to them, and an unsubscribe is refused (`extension_required`) while a subscribed extension requires the one named |
 | `HiveStore` | `map[string]map[string]HiveData` | Hive records by `"hiveName/partition"` then key |
 | `ExfilEventRules` | `map[ExfilRuleName]ExfilRuleEvent` | Exfil event rules |
 | `ExfilWatchRules` | `map[ExfilRuleName]ExfilRuleWatch` | Exfil watch rules |
