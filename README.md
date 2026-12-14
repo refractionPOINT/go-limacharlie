@@ -101,6 +101,11 @@ the **same** key and inputs, or read the run after a decision or cancellation.
 The SDK can retry an expired-token refusal or rate limit. It never automatically
 replays a run mutation after an ambiguous failure.
 
+`WorkflowGetUsage` reports the runs counted in a UTC month and the current
+monthly limits (follow `Next` for every workflow). `WorkflowSetRunBudget` sets
+one limit, given the `Version` you read. A start over a limit fails with the
+code `WorkflowErrRunBudgetExceeded`; no run is created.
+
 Use `WorkflowSimulate` with step IDs as mock keys for external calls and
 approvals. `WithoutOutputs()` removes step outputs from a copy of the trace.
 Treat source, inputs, mocks and outputs as sensitive. `WorkflowImportStory`
