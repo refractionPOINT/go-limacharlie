@@ -1572,28 +1572,32 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 
 	// The API refuses to unsubscribe an extension while the org is subscribed
 	// to one that requires it (ext-reliable-tasking under
-	// ext-vulnerability-reporting, say). When both go, the one that requires
-	// the other must go first, and the order here is not that one. An
-	// extension refused for that reason is tried again once the others are
-	// gone, for as long as a pass removes something: this follows chains of
-	// any depth without reading the definitions. One that is still required
-	// when nothing else can be removed is held by an extension the
-	// configuration keeps, and the API's refusal, which names it, is returned.
+	// ext-vulnerability-reporting, say).
+	//
+	// When both go, the one that requires the other must go first, and the
+	// order here is not that one. An extension refused for that reason is
+	// tried again once the others are gone, for as long as a pass removes
+	// something: this follows chains of any depth without reading the
+	// definitions.
+	//
+	// One that is still required when nothing else can be removed is held by
+	// an extension the configuration keeps. The API subscribed the org to it
+	// with that extension, whether or not the configuration lists it, and it
+	// cannot go while that extension stays. It is kept and reported unchanged
+	// instead of failing the push: failing here would stop every section that
+	// follows (D&R rules, outputs, hives) on each forced push of a
+	// configuration that lists an extension without what it requires.
+	//
+	// A dry run asks the API nothing, so it lists such an extension as removed.
 	for len(toRemove) != 0 {
 		held := []ExtensionName{}
-		var heldErr error
 		for _, ext := range toRemove {
 			if !options.IsDryRun {
 				if err := org.UnsubscribeFromExtension(ext); err != nil {
-					required := extensionRequiredAPIError(err)
-					err = fmt.Errorf("unsubscribing to %s: %v", ext, err)
-					if !required {
-						return ops, err
+					if !extensionRequiredAPIError(err) {
+						return ops, fmt.Errorf("unsubscribing to %s: %v", ext, err)
 					}
 					held = append(held, ext)
-					if heldErr == nil {
-						heldErr = err
-					}
 					continue
 				}
 			}
@@ -1604,7 +1608,13 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 			})
 		}
 		if len(held) == len(toRemove) {
-			return ops, heldErr
+			for _, ext := range held {
+				ops = append(ops, OrgSyncOperation{
+					ElementType: OrgSyncOperationElementType.Extension,
+					ElementName: ext,
+				})
+			}
+			break
 		}
 		toRemove = held
 	}

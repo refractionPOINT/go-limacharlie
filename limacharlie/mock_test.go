@@ -1779,27 +1779,57 @@ func TestMockSyncExtensions_ForceRemovesDependentsFirst(t *testing.T) {
 	assert.Equal(t, []ExtensionName{"ext-kept"}, exts)
 }
 
-// An extension required by one the configuration keeps cannot be removed: the
-// sync removes what it can and returns the API's refusal, which names the
-// extension that holds it.
-func TestMockSyncExtensions_ForceRequiredByKeptExtension(t *testing.T) {
+// An extension required by one the configuration keeps cannot be removed. The
+// sync removes what it can, keeps that one and reports it unchanged, and does
+// not fail: the sections after the extensions must still be applied.
+func TestMockSyncExtensions_ForceKeepsExtensionRequiredByKeptOne(t *testing.T) {
 	ms, org := setupMock(t)
 	ms.ExtensionRequired = map[ExtensionName][]ExtensionName{"ext-top": {"ext-base"}}
 	require.NoError(t, org.SubscribeToExtension("ext-top"))
 	require.NoError(t, org.SubscribeToExtension("ext-other"))
 
+	// The configuration lists ext-top without ext-base, which the API
+	// subscribed the org to with it.
 	ops, err := org.syncExtensions(orgSyncExtensions{"ext-top"}, SyncOptions{IsForce: true})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unsubscribing to ext-base")
-	assert.Contains(t, err.Error(), "required by subscribed extension(s) ext-top")
+	require.NoError(t, err)
 	assert.Equal(t, []string{"ext-other"}, removedExtensions(ops))
+	assert.ElementsMatch(t, []string{"ext-base", "ext-top"}, unchangedExtensions(ops))
 	exts, err := org.Extensions()
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []ExtensionName{"ext-base", "ext-top"}, exts)
+
+	// The same push again changes nothing and still succeeds.
+	ops, err = org.syncExtensions(orgSyncExtensions{"ext-top"}, SyncOptions{IsForce: true})
+	require.NoError(t, err)
+	assert.Empty(t, removedExtensions(ops))
+	assert.ElementsMatch(t, []string{"ext-base", "ext-top"}, unchangedExtensions(ops))
+
+	// Once the configuration drops ext-top, both go.
+	ops, err = org.syncExtensions(orgSyncExtensions{}, SyncOptions{IsForce: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ext-top", "ext-base"}, removedExtensions(ops))
+	exts, err = org.Extensions()
+	require.NoError(t, err)
+	assert.Empty(t, exts)
 }
 
-// Only the refusal for a required extension is tried again: any other failure
-// of an unsubscribe ends the sync at once, as before.
+// Any failure of an unsubscribe other than the refusal for a required
+// extension ends the sync at once, as before.
+func TestMockSyncExtensions_ForceStopsOnOtherFailure(t *testing.T) {
+	ms, org := setupMock(t)
+	require.NoError(t, org.SubscribeToExtension("ext-a"))
+	ms.CustomHandlers[fmt.Sprintf("/v1/orgs/%s/subscription/extension/ext-a", ms.OID)] = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"subscription for extenion ext-a does not exists unable to unsubscribe "}`))
+	}
+
+	_, err := org.syncExtensions(orgSyncExtensions{}, SyncOptions{IsForce: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsubscribing to ext-a")
+}
+
+// The refusal is recognized by the error code of the response body alone.
 func TestExtensionRequiredAPIError(t *testing.T) {
 	body := `{"error":"extension a is required by subscribed extension(s) b: unsubscribe from them first","error_code":"extension_required","required_by":["b"]}`
 	assert.True(t, extensionRequiredAPIError(RESTError{status: http.StatusBadRequest, body: body}))
@@ -1809,6 +1839,16 @@ func TestExtensionRequiredAPIError(t *testing.T) {
 	assert.False(t, extensionRequiredAPIError(RESTError{status: http.StatusBadRequest, body: "400 Bad Request"}))
 	assert.False(t, extensionRequiredAPIError(fmt.Errorf("extension_required")))
 	assert.False(t, extensionRequiredAPIError(nil))
+}
+
+func unchangedExtensions(ops []OrgSyncOperation) []string {
+	unchanged := []string{}
+	for _, op := range ops {
+		if op.ElementType == OrgSyncOperationElementType.Extension && !op.IsAdded && !op.IsRemoved {
+			unchanged = append(unchanged, op.ElementName)
+		}
+	}
+	return unchanged
 }
 
 func removedExtensions(ops []OrgSyncOperation) []string {
