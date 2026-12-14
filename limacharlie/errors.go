@@ -125,6 +125,32 @@ func unknownHiveAPIError(err error) bool {
 	return strings.HasPrefix(strings.TrimSpace(body.Error), unknownHiveErrorCode)
 }
 
+// extensionRequiredErrorCode is the "error_code" of the API gateway's answer to
+// an unsubscribe of an extension that a subscribed extension lists in its
+// required_extensions. The answer also carries "required_by", their names.
+const extensionRequiredErrorCode = "extension_required"
+
+// extensionRequiredAPIError reports whether err is the API refusing to
+// unsubscribe an extension because another subscribed extension requires it.
+// Like unauthorizedAPIError it relies on the structured code of the response
+// body, never on loose text matching.
+func extensionRequiredAPIError(err error) bool {
+	var restErr RESTError
+	if !errors.As(err, &restErr) {
+		return false
+	}
+	if restErr.status < 400 || restErr.status >= 500 {
+		return false
+	}
+	var body struct {
+		ErrorCode string `json:"error_code"`
+	}
+	if jerr := json.Unmarshal([]byte(restErr.body), &body); jerr != nil {
+		return false
+	}
+	return body.ErrorCode == extensionRequiredErrorCode
+}
+
 // NewRESTError makes a new RESTError
 func NewRESTError(err string) RESTError {
 	return RESTError{s: err}

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -99,6 +100,11 @@ type MockServer struct {
 
 	// Extensions: set of subscribed extension names
 	ExtensionStore map[ExtensionName]bool
+
+	// ExtensionRequired: extension name -> the extensions it requires. As
+	// the API does, a subscribe also subscribes to them, and an unsubscribe
+	// is refused while a subscribed extension requires the one named.
+	ExtensionRequired map[ExtensionName][]ExtensionName
 
 	// Hive: "hiveName/partition" -> key -> HiveData
 	HiveStore map[string]map[string]HiveData
@@ -1059,8 +1065,28 @@ func (ms *MockServer) handleExtension(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		ms.ExtensionStore[name] = true
+		for _, required := range ms.ExtensionRequired[name] {
+			ms.ExtensionStore[required] = true
+		}
 		ms.writeJSON(w, Dict{"success": true})
 	case http.MethodDelete:
+		requiredBy := []string{}
+		for other := range ms.ExtensionStore {
+			if other != name && slices.Contains(ms.ExtensionRequired[other], name) {
+				requiredBy = append(requiredBy, other)
+			}
+		}
+		if len(requiredBy) != 0 {
+			sort.Strings(requiredBy)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(Dict{
+				"error":       fmt.Sprintf("extension %s is required by subscribed extension(s) %s: unsubscribe from them first", name, strings.Join(requiredBy, ", ")),
+				"error_code":  extensionRequiredErrorCode,
+				"required_by": requiredBy,
+			})
+			return
+		}
 		delete(ms.ExtensionStore, name)
 		ms.writeJSON(w, Dict{"success": true})
 	case http.MethodPatch:

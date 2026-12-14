@@ -1745,3 +1745,78 @@ func TestMockGetURLs_Caching(t *testing.T) {
 	}
 	assert.Equal(t, 1, urlCalls, "expected only 1 URL fetch, rest should be cached")
 }
+
+// A forced sync removes the extensions the configuration no longer lists. The
+// API refuses to unsubscribe one that a subscribed extension requires, so the
+// removal must end with every extension gone whatever order it starts in: here
+// the sorted order tries each required extension before the one requiring it.
+func TestMockSyncExtensions_ForceRemovesDependentsFirst(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.ExtensionRequired = map[ExtensionName][]ExtensionName{
+		"ext-c-top": {"ext-b-mid"},
+		"ext-b-mid": {"ext-a-base"},
+	}
+	require.NoError(t, org.SubscribeToExtension("ext-c-top"))
+	require.NoError(t, org.SubscribeToExtension("ext-b-mid"))
+	require.NoError(t, org.SubscribeToExtension("ext-kept"))
+	exts, err := org.Extensions()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []ExtensionName{"ext-a-base", "ext-b-mid", "ext-c-top", "ext-kept"}, exts)
+
+	// A dry run lists every removal and changes nothing.
+	ops, err := org.syncExtensions(orgSyncExtensions{"ext-kept"}, SyncOptions{IsForce: true, IsDryRun: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ext-a-base", "ext-b-mid", "ext-c-top"}, removedExtensions(ops))
+	exts, err = org.Extensions()
+	require.NoError(t, err)
+	assert.Len(t, exts, 4)
+
+	ops, err = org.syncExtensions(orgSyncExtensions{"ext-kept"}, SyncOptions{IsForce: true})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ext-c-top", "ext-b-mid", "ext-a-base"}, removedExtensions(ops))
+	exts, err = org.Extensions()
+	require.NoError(t, err)
+	assert.Equal(t, []ExtensionName{"ext-kept"}, exts)
+}
+
+// An extension required by one the configuration keeps cannot be removed: the
+// sync removes what it can and returns the API's refusal, which names the
+// extension that holds it.
+func TestMockSyncExtensions_ForceRequiredByKeptExtension(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.ExtensionRequired = map[ExtensionName][]ExtensionName{"ext-top": {"ext-base"}}
+	require.NoError(t, org.SubscribeToExtension("ext-top"))
+	require.NoError(t, org.SubscribeToExtension("ext-other"))
+
+	ops, err := org.syncExtensions(orgSyncExtensions{"ext-top"}, SyncOptions{IsForce: true})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsubscribing to ext-base")
+	assert.Contains(t, err.Error(), "required by subscribed extension(s) ext-top")
+	assert.Equal(t, []string{"ext-other"}, removedExtensions(ops))
+	exts, err := org.Extensions()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []ExtensionName{"ext-base", "ext-top"}, exts)
+}
+
+// Only the refusal for a required extension is tried again: any other failure
+// of an unsubscribe ends the sync at once, as before.
+func TestExtensionRequiredAPIError(t *testing.T) {
+	body := `{"error":"extension a is required by subscribed extension(s) b: unsubscribe from them first","error_code":"extension_required","required_by":["b"]}`
+	assert.True(t, extensionRequiredAPIError(RESTError{status: http.StatusBadRequest, body: body}))
+	assert.True(t, extensionRequiredAPIError(fmt.Errorf("wrapped: %w", RESTError{status: http.StatusBadRequest, body: body})))
+	assert.False(t, extensionRequiredAPIError(RESTError{status: http.StatusInternalServerError, body: body}))
+	assert.False(t, extensionRequiredAPIError(RESTError{status: http.StatusBadRequest, body: `{"error":"subscription for extenion a does not exists unable to unsubscribe"}`}))
+	assert.False(t, extensionRequiredAPIError(RESTError{status: http.StatusBadRequest, body: "400 Bad Request"}))
+	assert.False(t, extensionRequiredAPIError(fmt.Errorf("extension_required")))
+	assert.False(t, extensionRequiredAPIError(nil))
+}
+
+func removedExtensions(ops []OrgSyncOperation) []string {
+	removed := []string{}
+	for _, op := range ops {
+		if op.ElementType == OrgSyncOperationElementType.Extension && op.IsRemoved {
+			removed = append(removed, op.ElementName)
+		}
+	}
+	return removed
+}

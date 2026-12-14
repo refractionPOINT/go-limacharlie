@@ -1562,21 +1562,51 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 		return ops, nil
 	}
 
+	toRemove := []ExtensionName{}
 	for ext := range orgExtensions {
-		_, isFound := newExtensions[ext]
-		if isFound {
-			continue
+		if _, isFound := newExtensions[ext]; !isFound {
+			toRemove = append(toRemove, ext)
 		}
-		if !options.IsDryRun {
-			if err := org.UnsubscribeFromExtension(ext); err != nil {
-				return ops, fmt.Errorf("unsubscribing to %s: %v", ext, err)
+	}
+	sort.Strings(toRemove)
+
+	// The API refuses to unsubscribe an extension while the org is subscribed
+	// to one that requires it (ext-reliable-tasking under
+	// ext-vulnerability-reporting, say). When both go, the one that requires
+	// the other must go first, and the order here is not that one. An
+	// extension refused for that reason is tried again once the others are
+	// gone, for as long as a pass removes something: this follows chains of
+	// any depth without reading the definitions. One that is still required
+	// when nothing else can be removed is held by an extension the
+	// configuration keeps, and the API's refusal, which names it, is returned.
+	for len(toRemove) != 0 {
+		held := []ExtensionName{}
+		var heldErr error
+		for _, ext := range toRemove {
+			if !options.IsDryRun {
+				if err := org.UnsubscribeFromExtension(ext); err != nil {
+					required := extensionRequiredAPIError(err)
+					err = fmt.Errorf("unsubscribing to %s: %v", ext, err)
+					if !required {
+						return ops, err
+					}
+					held = append(held, ext)
+					if heldErr == nil {
+						heldErr = err
+					}
+					continue
+				}
 			}
+			ops = append(ops, OrgSyncOperation{
+				ElementType: OrgSyncOperationElementType.Extension,
+				ElementName: ext,
+				IsRemoved:   true,
+			})
 		}
-		ops = append(ops, OrgSyncOperation{
-			ElementType: OrgSyncOperationElementType.Extension,
-			ElementName: ext,
-			IsRemoved:   true,
-		})
+		if len(held) == len(toRemove) {
+			return ops, heldErr
+		}
+		toRemove = held
 	}
 
 	return ops, nil
