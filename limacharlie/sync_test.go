@@ -745,11 +745,15 @@ func TestSyncOrgExtensions(t *testing.T) {
 	a := assert.New(t)
 	org := getTestOrgFromEnv(a)
 
+	// Start from an org without extensions. A forced sync of an empty list, not
+	// an unsubscribe of each one in the order the API lists them: a run of this
+	// test leaves binlib and ext-reliable-tasking, which binlib requires, and
+	// the API refuses to unsubscribe an extension before the one requiring it.
+	_, err := org.SyncPush(OrgConfig{}, SyncOptions{IsForce: true, SyncExtensions: true})
+	a.NoError(err)
 	orgExtensions, err := org.Extensions()
 	a.NoError(err)
-	for _, ext := range orgExtensions {
-		a.NoError(org.UnsubscribeFromExtension(ext))
-	}
+	a.Empty(orgExtensions)
 
 	yamlValues := `extensions:
   - ext-reliable-tasking
