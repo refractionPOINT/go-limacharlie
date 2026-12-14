@@ -53,6 +53,11 @@ const (
 	WorkflowErrNotFound    = "not_found"
 	WorkflowErrConflict    = "conflict"
 	WorkflowErrUnavailable = "unavailable"
+	// WorkflowErrRunBudgetExceeded refuses a start (HTTP 409) because the
+	// organization's or the workflow's monthly run limit is reached. No run
+	// was created. Sending it again does not help until the limit is raised
+	// or the month changes (see WorkflowGetUsage).
+	WorkflowErrRunBudgetExceeded = "run_budget_exceeded"
 )
 
 // ErrWorkflowRequest is wrapped by every error the SDK raises before sending a
@@ -102,7 +107,7 @@ func WorkflowErrorCode(err error) string {
 		return ""
 	}
 	switch body.Error {
-	case WorkflowErrBadRequest, WorkflowErrForbidden, WorkflowErrNotFound, WorkflowErrConflict, WorkflowErrUnavailable:
+	case WorkflowErrBadRequest, WorkflowErrForbidden, WorkflowErrNotFound, WorkflowErrConflict, WorkflowErrUnavailable, WorkflowErrRunBudgetExceeded:
 		return body.Error
 	}
 	return ""
@@ -110,7 +115,7 @@ func WorkflowErrorCode(err error) string {
 
 // IsWorkflowOutcomeUnknown reports whether a failed Workflows write (start,
 // decision, cancel, recover, signal, reconcile, review, shared table row
-// change, or a costly call: impact, connection check, read preview) may
+// change, run limit, or a costly call: impact, connection check, read preview) may
 // still have taken effect: the request was sent and no
 // definitive refusal came back (a transport error, a timeout, a 5xx or an
 // unreadable answer). The SDK never replays these writes. After a start, call
@@ -118,7 +123,8 @@ func WorkflowErrorCode(err error) string {
 // original receipt if the first one was accepted. After a decision, a
 // cancel, a recovery, a signal or a reconciliation, read the run with
 // WorkflowGetRun before deciding what to do; after a review write, list the
-// reviews; after a row change, search the table.
+// reviews; after a row change, search the table; after a run limit, read the
+// usage.
 func IsWorkflowOutcomeUnknown(err error) bool {
 	if err == nil || errors.Is(err, ErrWorkflowRequest) {
 		return false
@@ -218,6 +224,11 @@ const (
 	WorkflowCapabilityOnError     = "on_error"
 	WorkflowCapabilityHTTPOptions = "http_options"
 	WorkflowCapabilityConnectors  = "connectors"
+	// WorkflowCapabilityRunBudgets is run usage and limits (WorkflowGetUsage,
+	// WorkflowSetRunBudget). Reading the catalog requires workflow.set, so a
+	// caller that only reads usage should not depend on it: call
+	// WorkflowGetUsage, which answers not_found where it is not served.
+	WorkflowCapabilityRunBudgets = "run_budgets"
 )
 
 // HasCapability reports whether the region's service announced a language
