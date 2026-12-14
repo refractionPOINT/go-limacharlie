@@ -1756,8 +1756,8 @@ func TestMockSyncExtensions_ForceRemovesDependentsFirst(t *testing.T) {
 		"ext-c-top": {"ext-b-mid"},
 		"ext-b-mid": {"ext-a-base"},
 	}
+	// One subscribe brings the whole chain, as the API does.
 	require.NoError(t, org.SubscribeToExtension("ext-c-top"))
-	require.NoError(t, org.SubscribeToExtension("ext-b-mid"))
 	require.NoError(t, org.SubscribeToExtension("ext-kept"))
 	exts, err := org.Extensions()
 	require.NoError(t, err)
@@ -1777,6 +1777,35 @@ func TestMockSyncExtensions_ForceRemovesDependentsFirst(t *testing.T) {
 	exts, err = org.Extensions()
 	require.NoError(t, err)
 	assert.Equal(t, []ExtensionName{"ext-kept"}, exts)
+}
+
+// Extensions that require each other do not hold each other: the API lets
+// either go, so a forced push removes both instead of keeping them for ever.
+func TestMockSyncExtensions_ForceRemovesExtensionsRequiringEachOther(t *testing.T) {
+	ms, org := setupMock(t)
+	ms.ExtensionRequired = map[ExtensionName][]ExtensionName{
+		"ext-one":   {"ext-two"},
+		"ext-two":   {"ext-three"},
+		"ext-three": {"ext-one"},
+		"ext-top":   {"ext-one"},
+	}
+	require.NoError(t, org.SubscribeToExtension("ext-top"))
+	exts, err := org.Extensions()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []ExtensionName{"ext-one", "ext-three", "ext-top", "ext-two"}, exts)
+
+	// ext-top is outside the cycle and still holds what it requires.
+	err = org.UnsubscribeFromExtension("ext-one")
+	require.Error(t, err)
+	assert.True(t, extensionRequiredAPIError(err))
+
+	ops, err := org.syncExtensions(orgSyncExtensions{}, SyncOptions{IsForce: true})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"ext-one", "ext-three", "ext-top", "ext-two"}, removedExtensions(ops))
+	assert.Empty(t, unchangedExtensions(ops))
+	exts, err = org.Extensions()
+	require.NoError(t, err)
+	assert.Empty(t, exts)
 }
 
 // An extension required by one the configuration keeps cannot be removed. The

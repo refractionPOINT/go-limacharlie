@@ -1583,10 +1583,12 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 	// One that is still required when nothing else can be removed is held by
 	// an extension the configuration keeps. The API subscribed the org to it
 	// with that extension, whether or not the configuration lists it, and it
-	// cannot go while that extension stays. It is kept and reported unchanged
-	// instead of failing the push: failing here would stop every section that
-	// follows (D&R rules, outputs, hives) on each forced push of a
-	// configuration that lists an extension without what it requires.
+	// cannot go while that extension stays. (Extensions that require each
+	// other do not hold each other: the API lets either go.) It is kept and
+	// reported unchanged instead of failing the push: failing here would stop
+	// every section that follows (D&R rules, outputs, hives) on each forced
+	// push of a configuration that lists an extension without what it
+	// requires.
 	//
 	// A dry run asks the API nothing, so it lists such an extension as removed.
 	for len(toRemove) != 0 {

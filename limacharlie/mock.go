@@ -102,8 +102,9 @@ type MockServer struct {
 	ExtensionStore map[ExtensionName]bool
 
 	// ExtensionRequired: extension name -> the extensions it requires. As
-	// the API does, a subscribe also subscribes to them, and an unsubscribe
-	// is refused while a subscribed extension requires the one named.
+	// the API does, a subscribe also subscribes to them and to what they
+	// require in turn, and an unsubscribe is refused while a subscribed
+	// extension requires the one named, unless the two require each other.
 	ExtensionRequired map[ExtensionName][]ExtensionName
 
 	// Hive: "hiveName/partition" -> key -> HiveData
@@ -1065,14 +1066,17 @@ func (ms *MockServer) handleExtension(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		ms.ExtensionStore[name] = true
-		for _, required := range ms.ExtensionRequired[name] {
+		for _, required := range ms.extensionRequiredAll(name) {
 			ms.ExtensionStore[required] = true
 		}
 		ms.writeJSON(w, Dict{"success": true})
 	case http.MethodDelete:
+		// An extension that the one named requires does not hold it: of two
+		// that require each other, either can go.
+		requires := ms.extensionRequiredAll(name)
 		requiredBy := []string{}
 		for other := range ms.ExtensionStore {
-			if other != name && slices.Contains(ms.ExtensionRequired[other], name) {
+			if other != name && slices.Contains(ms.ExtensionRequired[other], name) && !slices.Contains(requires, other) {
 				requiredBy = append(requiredBy, other)
 			}
 		}
@@ -1092,6 +1096,23 @@ func (ms *MockServer) handleExtension(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPatch:
 		ms.writeJSON(w, Dict{"success": true})
 	}
+}
+
+// extensionRequiredAll lists what an extension requires, directly or through
+// another extension, without the extension itself. The caller holds ms.mu.
+func (ms *MockServer) extensionRequiredAll(name ExtensionName) []ExtensionName {
+	all := []ExtensionName{}
+	pending := slices.Clone(ms.ExtensionRequired[name])
+	for len(pending) != 0 {
+		required := pending[0]
+		pending = pending[1:]
+		if required == name || slices.Contains(all, required) {
+			continue
+		}
+		all = append(all, required)
+		pending = append(pending, ms.ExtensionRequired[required]...)
+	}
+	return all
 }
 
 func (ms *MockServer) handleExtensionSchema(w http.ResponseWriter, r *http.Request) {
