@@ -260,8 +260,9 @@ type StartSessionOptions struct {
 // hive://secret/<name> references in the template and in overrides are resolved
 // automatically (via NewHiveClient reading the "secret" and "ai_agent" hives)
 // before the request is sent. The request is POSTed to v1/api/sessions once:
-// an error other than a 401 or a 429 is returned rather than replayed, since
-// the manager may have started the session before the answer was lost.
+// any error but a 429 (or a 401 the client can cure by refreshing its JWT) is
+// returned rather than replayed, since the manager may have started the
+// session before the answer was lost.
 func (a *AISessions) StartSession(ctx context.Context, definitionName string, opts *StartSessionOptions) (Dict, error) {
 	if opts == nil {
 		opts = &StartSessionOptions{}
@@ -288,9 +289,8 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	// or sent when the definition reaches its provider another way.
 	if opts.AnthropicKey == nil {
 		if source := unsupportedCredentialSource(defn); source != "" {
-			return nil, fmt.Errorf("ai_agent definition %q uses %s, which this SDK cannot start sessions with yet "+
-				"(only an Anthropic API key in anthropic_secret is supported); start it from a D&R rule "+
-				"or the LimaCharlie CLI instead", definitionName, source)
+			return nil, fmt.Errorf("ai_agent definition %q uses %s, which cannot be started this way; "+
+				"start it from a D&R rule or the LimaCharlie CLI instead", definitionName, source)
 		}
 	}
 
@@ -457,7 +457,8 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	}
 
 	// Every attempt may start a session that spends the caller's AI budget, so
-	// only what is known to have had no effect (a 401 or a 429) is replayed.
+	// only what is known to have had no effect is replayed: a 429, and a 401
+	// when the client can refresh its JWT (not when an API key is sent).
 	var resp Dict
 	req := makeDefaultRequest(&resp).
 		withURLRoot(root).

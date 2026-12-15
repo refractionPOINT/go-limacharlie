@@ -103,7 +103,10 @@ func TestAISessions_StartSession_UnsupportedCredentialSources(t *testing.T) {
 		posts.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		gotBody = nil
-		require.NoError(t, json.Unmarshal(raw, &gotBody))
+		// Errorf, not require: this runs on the server's goroutine.
+		if err := json.Unmarshal(raw, &gotBody); err != nil {
+			t.Errorf("create body is not JSON: %v", err)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"session_id":"sess","status":"starting"}`))
@@ -119,7 +122,7 @@ func TestAISessions_StartSession_UnsupportedCredentialSources(t *testing.T) {
 			_, err := org.AI().StartSession(context.Background(), tc.definition, nil)
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tc.want)
-			require.Contains(t, err.Error(), "cannot start sessions with yet")
+			require.Contains(t, err.Error(), "cannot be started this way; start it from a D&R rule or the LimaCharlie CLI")
 			require.Equal(t, int32(0), posts.Load(), "nothing may be sent for an unsupported definition")
 		})
 	}
