@@ -3,12 +3,14 @@ package limacharlie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
-	"gopkg.in/yaml.v3"
+	"github.com/google/uuid"
 )
 
 // This file ports the AI sessions / usage surface of the Python SDK
@@ -18,6 +20,9 @@ import (
 // The ai-sessions service is a SEPARATE micro-service host, resolved per-org
 // from the "ai" entry of the organization's URL map (see
 // Organization.getServiceRoot). It is NOT served from api.limacharlie.io.
+// StartSession is the exception: it asks the LimaCharlie API to start a saved
+// agent, and the org's own datacenter reads the agent and its credentials and
+// creates the session.
 //
 // SCOPE: only the REST endpoints are implemented here. The WebSocket
 // attach/chat streaming protocol (the SessionAttachment class in
@@ -25,22 +30,131 @@ import (
 // is intentionally OUT OF SCOPE: it is not REST and is not needed for the
 // MCP REST parity work.
 
-// hiveSecretPrefix is the prefix marking a value that must be resolved from
-// the "secret" hive before being sent. Mirrors ai.py's _HIVE_SECRET_PREFIX.
-const hiveSecretPrefix = "hive://secret/"
-
-// hiveAIAgentPrefix is the URI form of an ai_agent hive reference. start_session
-// accepts both a bare record key and this prefixed form. Mirrors ai.py's
-// _HIVE_PREFIX in start_session.
+// hiveAIAgentPrefix is the URI form of an ai_agent hive reference. StartSession
+// accepts both a bare record key and this prefixed form.
 const hiveAIAgentPrefix = "hive://ai_agent/"
 
-// profileScalarFields are the ai_agent hive fields copied verbatim into the
-// request's "profile" section. Mirrors ai.py's _PROFILE_SCALAR_FIELDS; each
-// maps one-to-one onto a field of the server's ProfileContent type.
-var profileScalarFields = []string{
-	"allowed_tools", "denied_tools", "permission_mode",
-	"model", "effort", "max_turns", "max_budget_usd", "task_budget_tokens",
-	"ttl_seconds", "one_shot", "plugins", "system_prompt_suffix",
+// startSessionTimeout bounds one StartSession call. The API gives the
+// datacenter up to 60 seconds to read the agent and create the session.
+const startSessionTimeout = 90 * time.Second
+
+// ErrStartSessionOptionRemoved is returned (wrapped) by StartSession when a
+// deprecated credential or environment option is set. Nothing is sent.
+var ErrStartSessionOptionRemoved = errors.New("option no longer supported by StartSession")
+
+// The codes an AI agent start can be refused with (AISessionStartError.Code).
+const (
+	AISessionStartInvalidRequest         = "invalid_request"
+	AISessionStartUnauthorized           = "unauthorized"
+	AISessionStartOverrideNotPermitted   = "override_not_permitted"
+	AISessionStartAgentNotFound          = "agent_not_found"
+	AISessionStartAgentDisabled          = "agent_disabled"
+	AISessionStartAgentACLRestricted     = "agent_acl_restricted"
+	AISessionStartAgentSegmentRestricted = "agent_segment_restricted"
+	AISessionStartAgentLookupFailed      = "agent_lookup_failed"
+	AISessionStartSecretUnavailable      = "secret_unavailable"
+	AISessionStartNoCredentials          = "no_credentials"
+	AISessionStartNoLCAPIKey             = "no_lc_api_key"
+	AISessionStartInvalidAgent           = "invalid_agent"
+	AISessionStartRejected               = "rejected"
+	AISessionStartConflict               = "conflict"
+	AISessionStartRateLimited            = "rate_limited"
+	AISessionStartCapacity               = "capacity"
+	AISessionStartUnavailable            = "unavailable"
+	AISessionStartNotConfigured          = "not_configured"
+)
+
+// AISessionStartError is the API refusing to start an AI agent. Code is one
+// of the AISessionStart* codes when the API named one, and "" when the answer
+// carried none (an error from in front of the API, for example).
+type AISessionStartError struct {
+	// HTTPStatus is the status the API answered with.
+	HTTPStatus int
+	// Code is the refusal's code, e.g. "override_not_permitted".
+	Code string
+	// Message is the API's text for the refusal: a fixed text that never
+	// holds a credential or the AI provider's own answer. For an answer that
+	// is not the API's own (a proxy's error page), it is the start of that
+	// answer.
+	Message string
+	// UpstreamCode is the AI Sessions service's own code for a "rejected"
+	// start, when the API passed one on.
+	UpstreamCode string
+
+	err error
+}
+
+func (e *AISessionStartError) Error() string {
+	var b strings.Builder
+	b.WriteString("AI session start refused (HTTP ")
+	b.WriteString(strconv.Itoa(e.HTTPStatus))
+	if e.Code != "" {
+		b.WriteString(", ")
+		b.WriteString(e.Code)
+	}
+	if e.UpstreamCode != "" {
+		b.WriteString(", upstream ")
+		b.WriteString(e.UpstreamCode)
+	}
+	b.WriteString(")")
+	if e.Message != "" {
+		b.WriteString(": ")
+		b.WriteString(e.Message)
+	}
+	return b.String()
+}
+
+// Unwrap returns the underlying RESTError.
+func (e *AISessionStartError) Unwrap() error {
+	return e.err
+}
+
+// Retryable reports whether the same start may succeed if sent again later,
+// with the same IdempotentKey.
+func (e *AISessionStartError) Retryable() bool {
+	switch e.Code {
+	case AISessionStartAgentLookupFailed, AISessionStartCapacity, AISessionStartRateLimited,
+		AISessionStartConflict, AISessionStartUnavailable:
+		return true
+	}
+	return false
+}
+
+// OutcomeUnknown reports whether the session may have started anyway: the
+// answer named no code and has a server-side status (a proxy error or a
+// timeout, for example), so the start may have gone through. Send it again
+// with the same IdempotentKey to find out.
+func (e *AISessionStartError) OutcomeUnknown() bool {
+	return e.Code == "" && e.HTTPStatus >= 500
+}
+
+// maxStartErrorMessage caps the text kept from an answer that is not the
+// API's own JSON (a proxy's HTML page, for example).
+const maxStartErrorMessage = 512
+
+// newAISessionStartError reads a refusal from the API's answer:
+// {"error": "<message>", "code": "<code>", "upstream_code"?: "<code>"}.
+func newAISessionStartError(restErr RESTError) *AISessionStartError {
+	e := &AISessionStartError{HTTPStatus: restErr.StatusCode(), err: restErr}
+	var body struct {
+		Error        string `json:"error"`
+		Code         string `json:"code"`
+		UpstreamCode string `json:"upstream_code"`
+	}
+	if err := json.Unmarshal([]byte(restErr.body), &body); err == nil {
+		e.Code = body.Code
+		e.Message = body.Error
+		e.UpstreamCode = body.UpstreamCode
+		if e.Message != "" {
+			return e
+		}
+	}
+	msg := strings.TrimSpace(restErr.body)
+	if len(msg) > maxStartErrorMessage {
+		msg = msg[:maxStartErrorMessage] + "..."
+	}
+	e.Message = msg
+	return e
 }
 
 // AISessions is the accessor for the org's AI sessions / usage REST endpoints.
@@ -69,7 +183,7 @@ func (a *AISessions) serviceRoot() (string, error) {
 
 // orgAuthHeaders builds the identity headers for the org-scoped ai-sessions
 // endpoints. Mirrors ai.py's _org_auth_headers plus the api-key path used by
-// _org_request / start_session:
+// _org_request:
 //   - X-LC-OID is always set.
 //   - X-LC-UID is set only when a UID is configured.
 //   - Authorization: Bearer <APIKey> is set (overriding the default JWT) when
@@ -136,369 +250,236 @@ func (a *AISessions) userRequest(ctx context.Context, verb string, path string, 
 	return nil
 }
 
-// resolveSecret resolves a value that may be a hive://secret/<name> reference.
-// Mirrors ai.py's _resolve_secret. Non-reference values are returned unchanged.
-func (a *AISessions) resolveSecret(value string) (string, error) {
-	if value == "" || !strings.HasPrefix(value, hiveSecretPrefix) {
-		return value, nil
-	}
-	secretName := value[len(hiveSecretPrefix):]
-	if secretName == "" {
-		return "", fmt.Errorf("empty secret name in hive://secret/ reference")
-	}
-	record, err := NewHiveClient(a.org).Get(HiveArgs{
-		HiveName:     "secret",
-		PartitionKey: a.org.GetOID(),
-		Key:          secretName,
-	})
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve secret %q: %w", secretName, err)
-	}
-	secret, ok := record.Data["secret"].(string)
-	if !ok {
-		return "", fmt.Errorf("secret %q has no string 'secret' field", secretName)
-	}
-	return secret, nil
-}
-
-// resolveMapSecrets resolves hive://secret/<name> references in all values of a
-// string map. Mirrors ai.py's _resolve_map_secrets.
-func (a *AISessions) resolveMapSecrets(m map[string]interface{}) (map[string]interface{}, error) {
-	if len(m) == 0 {
-		return m, nil
-	}
-	out := make(map[string]interface{}, len(m))
-	for k, v := range m {
-		if s, ok := v.(string); ok {
-			resolved, err := a.resolveSecret(s)
-			if err != nil {
-				return nil, err
-			}
-			out[k] = resolved
-		} else {
-			out[k] = v
-		}
-	}
-	return out, nil
-}
-
 // StartSessionOptions carries the optional overrides for StartSession. A nil
-// pointer field means "keep the ai_agent template value" (mirroring Python's
-// None defaults); a non-nil pointer replaces the template field. Environment is
-// merged with the template's environment (override wins on key collision); all
-// other overrides replace the template value outright.
+// pointer or a nil slice keeps the agent's saved value.
+//
+// Anyone allowed to run the agent (the ai_agent.exec permission) may add to
+// its prompt, pass data, name the session and tighten its limits: a lower
+// MaxBudgetUSD, TTLSeconds or MaxTurns than the agent's, or OneShot true.
+//
+// Every other override needs permission to edit the agent (ai_agent.set) as
+// well: Model, Effort, TaskBudgetTokens, PermissionMode, AllowedTools,
+// DeniedTools, Plugins, SystemPromptSuffix, and any limit looser than the
+// agent's own (a higher MaxBudgetUSD, TTLSeconds or MaxTurns, or OneShot false
+// on an agent saved with one_shot). Without it the start is refused with the
+// code "override_not_permitted"; a looser limit is never quietly capped to
+// the agent's own. An agent with no budget cap or no turn limit takes any
+// value as a tightening; one with no TTL counts as 3600 seconds.
+//
+// The agent's credentials are always its own: nothing here can supply or
+// replace an AI provider key, a LimaCharlie key or an environment value.
 type StartSessionOptions struct {
-	// Prompt replaces the prompt from the definition.
+	// Prompt is appended to the agent's saved prompt. At most 64 KiB.
 	Prompt *string
-	// Name replaces the session name.
+	// Name is the session's display name (default: the agent's name). At most
+	// 256 bytes.
 	Name *string
-	// IdempotentKey is the deduplication key for the session.
+	// IdempotentKey deduplicates starts: a start with the key of a session
+	// already started returns that session with was_existing true. Letters,
+	// digits and "_.:-", at most 256 characters. When nil or empty, the SDK
+	// makes one per call, so a replay of the same call never starts a second
+	// session.
 	IdempotentKey *string
-	// Data is appended to the prompt as YAML event data (for standalone
-	// invocations that lack a D&R event).
+	// Data is given to the session as its untrusted data block, rendered by
+	// the server the same way as a D&R detection's data. At most 128 KiB as
+	// compact JSON.
 	Data Dict
 
-	// Model replaces the Anthropic model (e.g. "claude-sonnet-4-6").
+	// Model replaces the agent's model (e.g. "claude-sonnet-4-6"). Needs
+	// ai_agent.set.
 	Model *string
 	// Effort replaces the reasoning effort: "low", "medium", "high", "xhigh"
-	// or "max". An empty string means the model's own default. The server
-	// validates the value; it is passed through as given.
+	// or "max". Needs ai_agent.set. The server validates the value.
 	Effort *string
-	// MaxTurns replaces the maximum number of agent turns.
+	// MaxTurns sets the maximum number of agent turns (1 to 10000). More turns
+	// than the agent allows needs ai_agent.set.
 	MaxTurns *int
-	// MaxBudgetUSD replaces the hard USD cost cap.
+	// MaxBudgetUSD sets the hard USD cost cap (above 0, at most 1000). A cap
+	// above the agent's needs ai_agent.set.
 	MaxBudgetUSD *float64
-	// TaskBudgetTokens replaces the per-task token budget.
+	// TaskBudgetTokens replaces the per-task token budget. Needs ai_agent.set.
 	TaskBudgetTokens *int
-	// TTLSeconds replaces the session time-to-live in seconds.
+	// TTLSeconds sets the session time-to-live in seconds (1 to 86400). A TTL
+	// above the agent's needs ai_agent.set.
 	TTLSeconds *int
-	// OneShot, when set, forces one_shot on/off; nil keeps the template value.
+	// OneShot, when set, forces one_shot on or off. Turning it off on an agent
+	// saved with one_shot needs ai_agent.set.
 	OneShot *bool
 	// PermissionMode replaces the permission mode ("acceptEdits", "plan",
-	// "bypassPermissions").
+	// "bypassPermissions"). Needs ai_agent.set.
 	PermissionMode *string
-	// AllowedTools replaces the allowed tools list.
+	// AllowedTools replaces the allowed tools list. Needs ai_agent.set.
 	AllowedTools []string
-	// DeniedTools replaces the denied tools list.
+	// DeniedTools replaces the denied tools list. Needs ai_agent.set.
 	DeniedTools []string
-	// Plugins replaces the enabled plugins list.
+	// Plugins replaces the enabled plugins list. Needs ai_agent.set.
 	Plugins []string
-	// Environment is merged with the template's environment (override wins on
-	// key collision). Values may be hive://secret/<name> references.
-	Environment map[string]string
 	// SystemPromptSuffix replaces the text appended to the end of the
 	// session's system prompt. Use it for fixed instructions: unlike Prompt
-	// (the first message, sent with the event data) it is the same in every
-	// session of the template, so the AI provider's prompt cache can reuse
-	// it. An empty string clears the template's value. Sent as is; the server
-	// caps it at 65536 bytes.
+	// it is the same in every session of the agent, so the AI provider's
+	// prompt cache can reuse it. An empty string clears the agent's value.
+	// Needs ai_agent.set. The server caps it at 65536 bytes.
 	SystemPromptSuffix *string
 
-	// AnthropicKey replaces the Anthropic API key. Literal or
-	// hive://secret/<name> reference.
+	// Deprecated: the agent's saved environment is used as is. Setting this
+	// makes StartSession return ErrStartSessionOptionRemoved.
+	Environment map[string]string
+	// Deprecated: the agent's own credentials are used. Setting this makes
+	// StartSession return ErrStartSessionOptionRemoved.
 	AnthropicKey *string
-	// LCAPIKey replaces the LC API key. Literal or hive://secret/<name>.
+	// Deprecated: the agent's own LimaCharlie API key is used. Setting this
+	// makes StartSession return ErrStartSessionOptionRemoved.
 	LCAPIKey *string
-	// LCUID replaces the LC user ID. Literal or hive://secret/<name>.
+	// Deprecated: the agent's own LimaCharlie user is used. Setting this
+	// makes StartSession return ErrStartSessionOptionRemoved.
 	LCUID *string
 }
 
-// StartSession starts an AI session using an ai_agent Hive definition as a
-// template. Mirrors ai.py's start_session (ai.py:93-286).
+// removedOptions names the deprecated options that are set, in a fixed order.
+func (o *StartSessionOptions) removedOptions() []string {
+	var set []string
+	if o.Environment != nil {
+		set = append(set, "Environment")
+	}
+	if o.AnthropicKey != nil {
+		set = append(set, "AnthropicKey")
+	}
+	if o.LCAPIKey != nil {
+		set = append(set, "LCAPIKey")
+	}
+	if o.LCUID != nil {
+		set = append(set, "LCUID")
+	}
+	return set
+}
+
+// overrides builds the request's "overrides" object, or nil when there are
+// none.
+func (o *StartSessionOptions) overrides() Dict {
+	ov := Dict{}
+	if o.Prompt != nil {
+		ov["prompt"] = *o.Prompt
+	}
+	if o.Name != nil {
+		ov["name"] = *o.Name
+	}
+	if len(o.Data) != 0 {
+		ov["data"] = o.Data
+	}
+	if o.Model != nil {
+		ov["model"] = *o.Model
+	}
+	if o.Effort != nil {
+		ov["effort"] = *o.Effort
+	}
+	if o.MaxTurns != nil {
+		ov["max_turns"] = *o.MaxTurns
+	}
+	if o.MaxBudgetUSD != nil {
+		ov["max_budget_usd"] = *o.MaxBudgetUSD
+	}
+	if o.TaskBudgetTokens != nil {
+		ov["task_budget_tokens"] = *o.TaskBudgetTokens
+	}
+	if o.TTLSeconds != nil {
+		ov["ttl_seconds"] = *o.TTLSeconds
+	}
+	if o.OneShot != nil {
+		ov["one_shot"] = *o.OneShot
+	}
+	if o.PermissionMode != nil {
+		ov["permission_mode"] = *o.PermissionMode
+	}
+	if o.AllowedTools != nil {
+		ov["allowed_tools"] = o.AllowedTools
+	}
+	if o.DeniedTools != nil {
+		ov["denied_tools"] = o.DeniedTools
+	}
+	if o.Plugins != nil {
+		ov["plugins"] = o.Plugins
+	}
+	if o.SystemPromptSuffix != nil {
+		ov["system_prompt_suffix"] = *o.SystemPromptSuffix
+	}
+	if len(ov) == 0 {
+		return nil
+	}
+	return ov
+}
+
+// StartSession starts an AI session from a saved ai_agent definition.
 //
 // definitionName accepts either a bare ai_agent record key ("my-agent") or the
-// "hive://ai_agent/<name>" URI form used by the D&R "start ai agent" action;
-// the prefix is stripped and both resolve to the same record. Fields supplied
-// via opts override the corresponding template fields (a nil pointer / empty
-// slice leaves the template value untouched); Environment is merged.
+// "hive://ai_agent/<name>" URI form used by the D&R "start ai agent" action.
 //
-// Only an Anthropic API key (the AnthropicKey override, else the record's
-// anthropic_secret) is forwarded. A definition that reaches its provider any
-// other way (a non-Anthropic provider, a credentials map, a Bedrock or Vertex
-// block) is refused with an error that says so, before anything is sent.
+// The SDK reads nothing itself: it asks the LimaCharlie API
+// (POST /v1/orgs/{oid}/ui_actions/execute, source_hive "ai_agent",
+// trigger_source "api") to start the agent, and the org's own datacenter reads
+// the agent and its credentials, applies opts (see StartSessionOptions for
+// what each needs) and creates the session, as a D&R rule does. The caller
+// needs the ai_agent.exec permission, and ai_agent.set for some overrides.
 //
-// hive://secret/<name> references in the template and in overrides are resolved
-// automatically (via NewHiveClient reading the "secret" and "ai_agent" hives)
-// before the request is sent. The request is POSTed to v1/api/sessions once:
-// any error but a 429 (or a 401 the client can cure by refreshing its JWT) is
-// returned rather than replayed, since the manager may have started the
-// session before the answer was lost.
+// The returned Dict carries "session_id", "was_existing" (an earlier start
+// with the same IdempotentKey is returned) and "was_debounced" (the agent's
+// debounce key queued the start behind a running session; session_id is
+// then empty).
+//
+// A refusal is an *AISessionStartError carrying the API's code. The start is
+// sent once, plus a resend after a 429 or after a 401 the client cures by
+// refreshing its JWT, always with the same idempotent key. Any other failure
+// is returned: after a lost answer the session may have started, and sending
+// again with the same IdempotentKey tells.
 func (a *AISessions) StartSession(ctx context.Context, definitionName string, opts *StartSessionOptions) (Dict, error) {
 	if opts == nil {
 		opts = &StartSessionOptions{}
 	}
+	if removed := opts.removedOptions(); len(removed) != 0 {
+		return nil, fmt.Errorf("StartSessionOptions.%s: %w; the agent's own saved credentials and environment are used",
+			strings.Join(removed, ", StartSessionOptions."), ErrStartSessionOptionRemoved)
+	}
 
-	// Accept both a bare record key and the hive://ai_agent/<name> URI form.
 	definitionName = strings.TrimPrefix(definitionName, hiveAIAgentPrefix)
-
-	// Fetch the ai_agent definition; treat its fields as the template.
-	record, err := NewHiveClient(a.org).Get(HiveArgs{
-		HiveName:     "ai_agent",
-		PartitionKey: a.org.GetOID(),
-		Key:          definitionName,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get ai_agent definition %q: %w", definitionName, err)
-	}
-	defn := record.Data
-	if defn == nil {
-		defn = map[string]interface{}{}
+	if definitionName == "" {
+		return nil, errors.New("StartSession: an ai_agent definition name is required")
 	}
 
-	// Only an Anthropic API key is forwarded. Say so before anything is read
-	// or sent when the definition reaches its provider another way.
-	if opts.AnthropicKey == nil {
-		if source := unsupportedCredentialSource(defn); source != "" {
-			return nil, fmt.Errorf("ai_agent definition %q uses %s, which cannot be started this way; "+
-				"start it from a D&R rule or the LimaCharlie CLI instead", definitionName, source)
-		}
+	idempotentKey := ""
+	if opts.IdempotentKey != nil {
+		idempotentKey = *opts.IdempotentKey
+	}
+	if idempotentKey == "" {
+		idempotentKey = uuid.NewString()
 	}
 
-	// Credential resolution: override wins, otherwise pull from the hive
-	// record's *_secret field. Override values are themselves passed through
-	// secret resolution so a caller can still supply a hive://secret/... ref.
-	anthropicKeyFinal, err := a.resolveSecret(pickString(opts.AnthropicKey, dictStr(defn, "anthropic_secret")))
-	if err != nil {
-		return nil, err
-	}
-	lcAPIKeyFinal, err := a.resolveSecret(pickString(opts.LCAPIKey, dictStr(defn, "lc_api_key_secret")))
-	if err != nil {
-		return nil, err
-	}
-	lcUIDFinal, err := a.resolveSecret(pickString(opts.LCUID, dictStr(defn, "lc_uid_secret")))
-	if err != nil {
-		return nil, err
-	}
-
-	// Fall back to the caller's own API key if nothing else produced one.
-	if lcAPIKeyFinal == "" {
-		lcAPIKeyFinal = a.org.client.options.APIKey
-	}
-
-	// Build the profile section by copying template fields verbatim.
-	profile := Dict{}
-	for _, field := range profileScalarFields {
-		if v, ok := defn[field]; ok {
-			profile[field] = v
-		}
-	}
-
-	// Apply scalar / list overrides. A nil override means "keep template".
-	if opts.Model != nil {
-		profile["model"] = *opts.Model
-	}
-	if opts.Effort != nil {
-		profile["effort"] = *opts.Effort
-	}
-	if opts.MaxTurns != nil {
-		profile["max_turns"] = *opts.MaxTurns
-	}
-	if opts.MaxBudgetUSD != nil {
-		profile["max_budget_usd"] = *opts.MaxBudgetUSD
-	}
-	if opts.TaskBudgetTokens != nil {
-		profile["task_budget_tokens"] = *opts.TaskBudgetTokens
-	}
-	if opts.TTLSeconds != nil {
-		profile["ttl_seconds"] = *opts.TTLSeconds
-	}
-	if opts.OneShot != nil {
-		profile["one_shot"] = *opts.OneShot
-	}
-	if opts.PermissionMode != nil {
-		profile["permission_mode"] = *opts.PermissionMode
-	}
-	if opts.AllowedTools != nil {
-		profile["allowed_tools"] = opts.AllowedTools
-	}
-	if opts.DeniedTools != nil {
-		profile["denied_tools"] = opts.DeniedTools
-	}
-	if opts.Plugins != nil {
-		profile["plugins"] = opts.Plugins
-	}
-	if opts.SystemPromptSuffix != nil {
-		profile["system_prompt_suffix"] = *opts.SystemPromptSuffix
-	}
-	// An empty suffix means none: send nothing.
-	if s, _ := profile["system_prompt_suffix"].(string); s == "" {
-		delete(profile, "system_prompt_suffix")
-	}
-
-	// Environment: merge template + overrides (override wins on key collision).
-	templateEnv := dictStrMap(defn["environment"])
-	if len(templateEnv) != 0 || len(opts.Environment) != 0 {
-		mergedEnv := map[string]interface{}{}
-		for k, v := range templateEnv {
-			mergedEnv[k] = v
-		}
-		for k, v := range opts.Environment {
-			mergedEnv[k] = v
-		}
-		resolvedEnv, err := a.resolveMapSecrets(mergedEnv)
-		if err != nil {
-			return nil, err
-		}
-		profile["environment"] = resolvedEnv
-	}
-
-	// Resolve secrets in MCP server configs (template wins; not overridable).
-	if servers, ok := defn["mcp_servers"].(map[string]interface{}); ok && len(servers) != 0 {
-		resolvedServers := map[string]interface{}{}
-		for srvName, srvCfgRaw := range servers {
-			srvCfg, ok := srvCfgRaw.(map[string]interface{})
-			if !ok {
-				resolvedServers[srvName] = srvCfgRaw
-				continue
-			}
-			srv := map[string]interface{}{}
-			for k, v := range srvCfg {
-				srv[k] = v
-			}
-			if headers := dictStrMap(srv["headers"]); len(headers) != 0 {
-				resolved, err := a.resolveMapSecrets(headers)
-				if err != nil {
-					return nil, err
-				}
-				srv["headers"] = resolved
-			}
-			if env := dictStrMap(srv["env"]); len(env) != 0 {
-				resolved, err := a.resolveMapSecrets(env)
-				if err != nil {
-					return nil, err
-				}
-				srv["env"] = resolved
-			}
-			resolvedServers[srvName] = srv
-		}
-		profile["mcp_servers"] = resolvedServers
-	}
-
-	// Build the final prompt, optionally appending supplied data.
-	finalPrompt := pickString(opts.Prompt, dictStr(defn, "prompt"))
-	if len(opts.Data) != 0 {
-		yamlBytes, err := yaml.Marshal(opts.Data)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal event data to yaml: %w", err)
-		}
-		finalPrompt += "\n\nEvent data:\n```yaml\n" + strings.TrimRight(string(yamlBytes), "\n") + "\n```"
-	}
-
-	// Build the request body.
 	requestBody := Dict{
-		"prompt":         finalPrompt,
-		"anthropic_key":  anthropicKeyFinal,
-		"trigger_source": "cli",
+		"source_hive":    "ai_agent",
+		"record_name":    definitionName,
+		"idempotent_key": idempotentKey,
+		"trigger_source": "api",
 	}
-	if lcAPIKeyFinal != "" {
-		requestBody["lc_api_key"] = lcAPIKeyFinal
+	if ov := opts.overrides(); ov != nil {
+		requestBody["overrides"] = ov
 	}
-	if lcUIDFinal != "" {
-		requestBody["lc_uid"] = lcUIDFinal
-	}
-	if name := pickString(opts.Name, dictStr(defn, "name")); name != "" {
-		requestBody["name"] = name
-	}
-	if opts.IdempotentKey != nil && *opts.IdempotentKey != "" {
-		requestBody["idempotent_key"] = *opts.IdempotentKey
-	}
-	if len(profile) != 0 {
-		requestBody["profile"] = profile
-	}
-
 	bodyBytes, err := json.Marshal(requestBody)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal start_session body: %w", err)
 	}
 
-	root, err := a.serviceRoot()
-	if err != nil {
-		return nil, err
-	}
-
-	// Every attempt may start a session that spends the caller's AI budget, so
-	// only what is known to have had no effect is replayed: a 429, and a 401
-	// when the client can refresh its JWT (not when an API key is sent).
 	var resp Dict
 	req := makeDefaultRequest(&resp).
-		withURLRoot(root).
 		withRawBody(bodyBytes, "application/json").
-		withExtraHeaders(a.orgAuthHeaders()).
+		withTimeout(startSessionTimeout).
 		withoutAmbiguousRetry()
-	if err := a.org.client.reliableRequest(ctx, http.MethodPost, "/v1/api/sessions", req); err != nil {
-		return nil, fmt.Errorf("ai-sessions start_session failed: %w", err)
+	path := fmt.Sprintf("orgs/%s/ui_actions/execute", a.org.GetOID())
+	if err := a.org.client.reliableRequest(ctx, http.MethodPost, path, req); err != nil {
+		var restErr RESTError
+		if errors.As(err, &restErr) && restErr.StatusCode() != 0 {
+			return nil, newAISessionStartError(restErr)
+		}
+		return nil, fmt.Errorf("ai session start failed, the session may have started: %w", err)
 	}
 	return resp, nil
-}
-
-// unsupportedCredentialSource names how an ai_agent record reaches its AI
-// provider when StartSession cannot forward it, or returns "" when it can.
-// StartSession forwards only anthropic_secret, so a record that has one is
-// sent as before whatever else it holds. Without one, a record with a
-// non-Anthropic provider, a provider-agnostic credentials map, or a legacy
-// bedrock or vertex block would reach the server with no usable key and be
-// refused with a message that does not say why. Only the record's field names and provider
-// are read: no secret is resolved.
-func unsupportedCredentialSource(defn Dict) string {
-	if dictStr(defn, "anthropic_secret") != "" {
-		// Sent as before, whatever else the record holds.
-		return ""
-	}
-	provider := strings.ToLower(strings.TrimSpace(dictStr(defn, "provider")))
-	switch {
-	case len(dictStrMap(defn["credentials"])) != 0:
-		if provider != "" {
-			return fmt.Sprintf("the %q provider with a credentials map", provider)
-		}
-		return "a credentials map"
-	case provider != "" && provider != "anthropic":
-		return fmt.Sprintf("the %q provider", provider)
-	case dictStrMap(defn["bedrock"]) != nil:
-		return "Amazon Bedrock credentials"
-	case dictStrMap(defn["vertex"]) != nil:
-		return "Google Vertex AI credentials"
-	}
-	return ""
 }
 
 // ListSessionsOptions filters and paginates a single page of org-scoped
@@ -634,36 +615,4 @@ func (a *AISessions) GetUserSessionHistory(ctx context.Context, sessionID string
 		return nil, err
 	}
 	return resp, nil
-}
-
-// pickString returns *override when it is non-nil, otherwise fallback. Mirrors
-// Python's "override if override is not None else template" idiom.
-func pickString(override *string, fallback string) string {
-	if override != nil {
-		return *override
-	}
-	return fallback
-}
-
-// dictStr returns the string value at key, or "" if absent / not a string.
-func dictStr(d map[string]interface{}, key string) string {
-	if d == nil {
-		return ""
-	}
-	if s, ok := d[key].(string); ok {
-		return s
-	}
-	return ""
-}
-
-// dictStrMap coerces an interface{} (as decoded from a hive record) into a
-// map[string]interface{}, returning nil when it is not a map.
-func dictStrMap(v interface{}) map[string]interface{} {
-	if m, ok := v.(map[string]interface{}); ok {
-		return m
-	}
-	if m, ok := v.(Dict); ok {
-		return m
-	}
-	return nil
 }

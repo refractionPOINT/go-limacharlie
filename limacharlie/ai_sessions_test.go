@@ -2,9 +2,7 @@ package limacharlie
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,132 +111,6 @@ func TestAISessions_TerminateSession(t *testing.T) {
 	require.Equal(t, http.MethodDelete, gotMethod)
 	require.Equal(t, "/v1/org/sessions/"+sessionID, gotPath)
 	require.Equal(t, true, resp["terminated"])
-}
-
-func TestAISessions_StartSession(t *testing.T) {
-	ms, org := setupMock(t)
-
-	// Seed the ai_agent definition and the referenced secret in the hive store
-	// so start_session can read the template and resolve the secret reference.
-	ms.HiveStore["ai_agent/"+testOID] = map[string]HiveData{
-		"my-agent": {
-			Data: map[string]interface{}{
-				"prompt":           "investigate",
-				"name":             "tmpl-name",
-				"model":            "claude-sonnet-4-6",
-				"max_turns":        float64(5),
-				"anthropic_secret": "hive://secret/anthropic",
-				"environment": map[string]interface{}{
-					"FOO": "bar",
-				},
-			},
-		},
-	}
-	ms.HiveStore["secret/"+testOID] = map[string]HiveData{
-		"anthropic": {
-			Data: map[string]interface{}{
-				"secret": "sk-resolved-key",
-			},
-		},
-	}
-
-	var gotMethod, gotPath string
-	var gotBody Dict
-	ms.CustomHandlers["/v1/api/sessions"] = func(w http.ResponseWriter, r *http.Request) {
-		gotMethod = r.Method
-		gotPath = r.URL.Path
-		assertOrgIdentityHeaders(t, r)
-		require.Equal(t, "application/json", r.Header.Get("Content-Type"))
-		raw, _ := io.ReadAll(r.Body)
-		require.NoError(t, json.Unmarshal(raw, &gotBody))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"new-sess","status":"starting"}`))
-	}
-
-	overridePrompt := "investigate this alert"
-	resp, err := org.AI().StartSession(context.Background(), "hive://ai_agent/my-agent", &StartSessionOptions{
-		Prompt: &overridePrompt,
-		Data:   Dict{"alert_id": "abc"},
-	})
-	require.NoError(t, err)
-	require.Equal(t, http.MethodPost, gotMethod)
-	require.Equal(t, "/v1/api/sessions", gotPath)
-	require.Equal(t, "starting", resp["status"])
-
-	// Body assertions: prompt override applied + yaml data appended, secret
-	// resolved, trigger_source set, profile carried over from the template.
-	prompt, _ := gotBody["prompt"].(string)
-	require.Contains(t, prompt, "investigate this alert")
-	require.Contains(t, prompt, "Event data:")
-	require.Contains(t, prompt, "alert_id: abc")
-	require.Equal(t, "sk-resolved-key", gotBody["anthropic_key"])
-	require.Equal(t, "cli", gotBody["trigger_source"])
-	require.Equal(t, "tmpl-name", gotBody["name"])
-
-	profile, ok := gotBody["profile"].(map[string]interface{})
-	require.True(t, ok)
-	require.Equal(t, "claude-sonnet-4-6", profile["model"])
-	env, ok := profile["environment"].(map[string]interface{})
-	require.True(t, ok)
-	require.Equal(t, "bar", env["FOO"])
-}
-
-func TestAISessions_StartSession_Effort(t *testing.T) {
-	ms, org := setupMock(t)
-
-	ms.HiveStore["ai_agent/"+testOID] = map[string]HiveData{
-		"with-effort": {
-			Data: map[string]interface{}{
-				"prompt": "investigate",
-				"model":  "claude-sonnet-4-6",
-				"effort": "medium",
-			},
-		},
-		"no-effort": {
-			Data: map[string]interface{}{
-				"prompt": "investigate",
-				"model":  "claude-sonnet-4-6",
-			},
-		},
-	}
-
-	var gotProfile map[string]interface{}
-	ms.CustomHandlers["/v1/api/sessions"] = func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body Dict
-		require.NoError(t, json.Unmarshal(raw, &body))
-		gotProfile, _ = body["profile"].(map[string]interface{})
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"new-sess","status":"starting"}`))
-	}
-
-	start := func(definition string, opts *StartSessionOptions) map[string]interface{} {
-		t.Helper()
-		gotProfile = nil
-		_, err := org.AI().StartSession(context.Background(), definition, opts)
-		require.NoError(t, err)
-		require.NotNil(t, gotProfile)
-		return gotProfile
-	}
-
-	// The template's effort is carried into the inline profile.
-	profile := start("with-effort", nil)
-	require.Equal(t, "medium", profile["effort"])
-
-	// An override replaces the template's effort.
-	high := "high"
-	profile = start("with-effort", &StartSessionOptions{Effort: &high})
-	require.Equal(t, "high", profile["effort"])
-
-	// An override applies when the template has none.
-	maxEffort := "max"
-	profile = start("no-effort", &StartSessionOptions{Effort: &maxEffort})
-	require.Equal(t, "max", profile["effort"])
-
-	// Unset everywhere: no effort key is sent, so the model's default applies.
-	profile = start("no-effort", &StartSessionOptions{})
-	_, present := profile["effort"]
-	require.False(t, present, "effort must not be sent when unset")
 }
 
 func TestAISessions_ListUsageIdentities(t *testing.T) {
@@ -372,68 +244,6 @@ func TestAISessions_UIDHeader(t *testing.T) {
 	_, err := org.AI().ListSessions(context.Background(), nil)
 	require.NoError(t, err)
 	require.Equal(t, "user-123", gotUID)
-}
-
-func TestAISessions_StartSession_SystemPromptSuffix(t *testing.T) {
-	ms, org := setupMock(t)
-
-	const suffix = "## Triage rules\n\nFields look like {{ .event.HOST }}.\n"
-	ms.HiveStore["ai_agent/"+testOID] = map[string]HiveData{
-		"with-suffix": {
-			Data: map[string]interface{}{
-				"prompt":               "investigate",
-				"model":                "claude-sonnet-4-6",
-				"system_prompt_suffix": suffix,
-			},
-		},
-		"no-suffix": {
-			Data: map[string]interface{}{
-				"prompt": "investigate",
-				"model":  "claude-sonnet-4-6",
-			},
-		},
-	}
-
-	var gotBody Dict
-	ms.CustomHandlers["/v1/api/sessions"] = func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		gotBody = nil
-		require.NoError(t, json.Unmarshal(raw, &gotBody))
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"new-sess","status":"starting"}`))
-	}
-
-	start := func(definition string, opts *StartSessionOptions) (Dict, map[string]interface{}) {
-		t.Helper()
-		_, err := org.AI().StartSession(context.Background(), definition, opts)
-		require.NoError(t, err)
-		profile, _ := gotBody["profile"].(map[string]interface{})
-		require.NotNil(t, profile)
-		return gotBody, profile
-	}
-
-	// The template's suffix reaches the profile byte for byte and stays out of
-	// the prompt, even with event data, and off the top-level request.
-	body, profile := start("with-suffix", &StartSessionOptions{Data: Dict{"host": "web-1"}})
-	require.Equal(t, suffix, profile["system_prompt_suffix"])
-	require.NotContains(t, body, "system_prompt_suffix")
-	require.NotContains(t, body["prompt"], "Triage rules")
-
-	// An override replaces it, and applies to a template without one.
-	other := "Other rules."
-	_, profile = start("with-suffix", &StartSessionOptions{SystemPromptSuffix: &other})
-	require.Equal(t, "Other rules.", profile["system_prompt_suffix"])
-	_, profile = start("no-suffix", &StartSessionOptions{SystemPromptSuffix: &other})
-	require.Equal(t, "Other rules.", profile["system_prompt_suffix"])
-
-	// No template value and no override sends nothing; an empty override
-	// clears the template's value.
-	_, profile = start("no-suffix", nil)
-	require.NotContains(t, profile, "system_prompt_suffix")
-	empty := ""
-	_, profile = start("with-suffix", &StartSessionOptions{SystemPromptSuffix: &empty})
-	require.NotContains(t, profile, "system_prompt_suffix")
-	require.Equal(t, "claude-sonnet-4-6", profile["model"])
 }
 
 // strictBearerAIServer stands in for the AI Sessions service, which accepts

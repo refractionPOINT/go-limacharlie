@@ -8,6 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Changed (breaking): `AISessions.StartSession` starts saved agents through the API
+
+- **The SDK no longer reads the agent or its secrets.** `StartSession` used to read the `ai_agent` record and its `hive://secret/` references with the caller's key, then send the credentials to the AI Sessions service itself. It now asks the LimaCharlie API to start the agent (`POST /v1/orgs/{oid}/ui_actions/execute` with `source_hive` `ai_agent` and `trigger_source` `api`). The org's own datacenter reads the agent and its credentials and creates the session, as a D&R rule does, so every credential family the agent can use (an Anthropic key, another provider with its credentials, Bedrock, Vertex) now starts. Keys never reach the caller.
+- **Options.** `Prompt` is now **appended** to the agent's prompt instead of replacing it. `Data` is sent as an object and rendered by the server like a detection's data (it is no longer turned into YAML inside the prompt). Model, effort, token budget, permission mode, tool lists, plugins and the system prompt suffix, and any limit looser than the agent's own (budget, TTL, turns, turning `one_shot` off), need permission to edit the agent (`ai_agent.set`); without it the start is refused with code `override_not_permitted`. `IdempotentKey` is generated per call when not given, so the SDK's own resend after a 429 never starts a second session.
+- **Removed options.** `Environment`, `AnthropicKey`, `LCAPIKey` and `LCUID` stay in `StartSessionOptions` so callers compile, but are deprecated: setting one makes `StartSession` return an error wrapping `ErrStartSessionOptionRemoved`, and nothing is sent.
+- **Answer.** The returned `Dict` holds `session_id`, `was_existing` and `was_debounced` (a start queued behind a running session by the agent's debounce key has an empty `session_id`). A refusal is an `*AISessionStartError` with the HTTP status, the API's `Code` (the `AISessionStart*` constants), its message and, for `rejected`, the AI Sessions code; `Retryable()` and `OutcomeUnknown()` say what to do next.
+
+### New permissions: `AISessions.StartSession`
+
+- `StartSession` needs `ai_agent.exec` on the org, and `ai_agent.set` as well for the overrides listed above. It no longer needs `ai_agent.get` or read access to the agent's secrets.
+
 ### Removed (breaking)
 
 - **The Investigation Engine hives are gone from sync.** The experimental `investigation_policy`, `investigation_pack` and `investigation_plan` hives are no longer part of `KnownHives` or `SyncAll()`, and sync no longer treats them specially (apply order, compare-and-swap writes, deferred removals, template and pack dependencies). This supersedes the entries below that describe them. Naming one in `SyncOptions.SyncHives` still fetches and pushes it like any other hive, where the API serves it. No new permission, and a full sync no longer needs the `investigation_plan.*` or `investigation_policy.*` permissions. The older `investigation` hive is unaffected (sync never carried it).
