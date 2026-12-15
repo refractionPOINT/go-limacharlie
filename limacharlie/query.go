@@ -30,6 +30,13 @@ package limacharlie
 // Searches are billed by the Search API's rules.
 //
 // A query fails before anything is sent when its time range cannot be read.
+// A query the Search API cannot parse fails with the parser's error, its
+// positions ("<line>:<column> (<byte offset>)") counted in the query the
+// caller passed, time range included, although the Search API is sent the
+// query without it. The error still wraps what the call returned, so
+// errors.As finds a RESTError and its StatusCode as before. A page fetched
+// from a Cursor alone has no query to count in, so its positions are the
+// Search API's.
 // A search left unfinished (an abandoned cursor, an iterator not drained) runs
 // on server-side until it completes or expires; QueryIterator.Close cancels it.
 
@@ -83,6 +90,11 @@ type QueryIterator struct {
 	queryID string
 	token   string
 	hasMore bool
+	// query and tr are the caller's query and its parsed time range, when the
+	// iterator was started from a query rather than a Cursor; they move the
+	// positions in a parse error into query (relocateLCQLSearchError).
+	query string
+	tr    *lcqlTimeRange
 }
 
 // queryCursorPrefix marks a cursor this SDK issued. The rest is the base64url
@@ -256,7 +268,7 @@ func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest)
 		return resp, err
 	}
 
-	search, _, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
+	search, tr, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("invalid query: %w", err)
 	}
@@ -264,14 +276,14 @@ func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest)
 	if req.Cursor == "-" {
 		queryID, err := org.InitiateSearchWithContext(ctx, search)
 		if err != nil {
-			return nil, err
+			return nil, relocateLCQLSearchError(err, req.Query, tr)
 		}
 		resp, _, err := org.fetchQueryPage(ctx, queryID, "")
 		if err != nil {
 			// The caller never learns this search's id, so nothing else can
 			// cancel it.
 			org.cancelSearchBestEffort(ctx, queryID)
-			return nil, err
+			return nil, relocateLCQLSearchError(err, req.Query, tr)
 		}
 		return resp, nil
 	}
@@ -290,7 +302,7 @@ func (org *Organization) QueryWithContext(ctx context.Context, req QueryRequest)
 		return true, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, relocateLCQLSearchError(err, req.Query, tr)
 	}
 	return all, nil
 }
@@ -360,11 +372,12 @@ func (org *Organization) QueryAllWithContext(ctx context.Context, req QueryReque
 		it.queryID, it.token = c.QueryID, c.Token
 		return it, nil
 	}
-	search, _, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
+	search, tr, err := lcqlSearchRequest(req.Query, req.Stream, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("invalid query: %w", err)
 	}
 	it.search = search
+	it.query, it.tr = req.Query, &tr
 	return it, nil
 }
 
@@ -378,19 +391,28 @@ func (qi *QueryIterator) Next() (*QueryResponse, error) {
 	if qi.queryID == "" {
 		queryID, err := qi.org.InitiateSearchWithContext(qi.ctx, qi.search)
 		if err != nil {
-			return nil, err
+			return nil, qi.relocate(err)
 		}
 		qi.queryID = queryID
 	}
 	resp, next, err := qi.org.fetchQueryPage(qi.ctx, qi.queryID, qi.token)
 	if err != nil {
-		return nil, err
+		return nil, qi.relocate(err)
 	}
 	if next == "" {
 		qi.hasMore = false
 	}
 	qi.token = next
 	return resp, nil
+}
+
+// relocate moves the parser positions in err into the caller's query, when
+// the iterator was started from one.
+func (qi *QueryIterator) relocate(err error) error {
+	if qi.tr == nil {
+		return err
+	}
+	return relocateLCQLSearchError(err, qi.query, *qi.tr)
 }
 
 // HasMore returns true if there are more pages of results to fetch.

@@ -252,9 +252,16 @@ type StartSessionOptions struct {
 // via opts override the corresponding template fields (a nil pointer / empty
 // slice leaves the template value untouched); Environment is merged.
 //
+// Only an Anthropic API key (the AnthropicKey override, else the record's
+// anthropic_secret) is forwarded. A definition that reaches its provider any
+// other way (a non-Anthropic provider, a credentials map, a Bedrock or Vertex
+// block) is refused with an error that says so, before anything is sent.
+//
 // hive://secret/<name> references in the template and in overrides are resolved
 // automatically (via NewHiveClient reading the "secret" and "ai_agent" hives)
-// before the request is sent. The request is POSTed to v1/api/sessions.
+// before the request is sent. The request is POSTed to v1/api/sessions once:
+// an error other than a 401 or a 429 is returned rather than replayed, since
+// the manager may have started the session before the answer was lost.
 func (a *AISessions) StartSession(ctx context.Context, definitionName string, opts *StartSessionOptions) (Dict, error) {
 	if opts == nil {
 		opts = &StartSessionOptions{}
@@ -275,6 +282,16 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	defn := record.Data
 	if defn == nil {
 		defn = map[string]interface{}{}
+	}
+
+	// Only an Anthropic API key is forwarded. Say so before anything is read
+	// or sent when the definition reaches its provider another way.
+	if opts.AnthropicKey == nil {
+		if source := unsupportedCredentialSource(defn); source != "" {
+			return nil, fmt.Errorf("ai_agent definition %q uses %s, which this SDK cannot start sessions with yet "+
+				"(only an Anthropic API key in anthropic_secret is supported); start it from a D&R rule "+
+				"or the LimaCharlie CLI instead", definitionName, source)
+		}
 	}
 
 	// Credential resolution: override wins, otherwise pull from the hive
@@ -439,15 +456,48 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 		return nil, err
 	}
 
+	// Every attempt may start a session that spends the caller's AI budget, so
+	// only what is known to have had no effect (a 401 or a 429) is replayed.
 	var resp Dict
 	req := makeDefaultRequest(&resp).
 		withURLRoot(root).
 		withRawBody(bodyBytes, "application/json").
-		withExtraHeaders(a.orgAuthHeaders())
+		withExtraHeaders(a.orgAuthHeaders()).
+		withoutAmbiguousRetry()
 	if err := a.org.client.reliableRequest(ctx, http.MethodPost, "/v1/api/sessions", req); err != nil {
 		return nil, fmt.Errorf("ai-sessions start_session failed: %w", err)
 	}
 	return resp, nil
+}
+
+// unsupportedCredentialSource names how an ai_agent record reaches its AI
+// provider when StartSession cannot forward it, or returns "" when it can.
+// StartSession forwards only anthropic_secret, so a record that has one is
+// sent as before whatever else it holds. Without one, a record with a
+// non-Anthropic provider, a provider-agnostic credentials map, or a legacy
+// bedrock or vertex block would reach the server with no usable key and be
+// refused with a message that does not say why. Only the record's field names and provider
+// are read: no secret is resolved.
+func unsupportedCredentialSource(defn Dict) string {
+	if dictStr(defn, "anthropic_secret") != "" {
+		// Sent as before, whatever else the record holds.
+		return ""
+	}
+	provider := strings.ToLower(strings.TrimSpace(dictStr(defn, "provider")))
+	switch {
+	case len(dictStrMap(defn["credentials"])) != 0:
+		if provider != "" {
+			return fmt.Sprintf("the %q provider with a credentials map", provider)
+		}
+		return "a credentials map"
+	case provider != "" && provider != "anthropic":
+		return fmt.Sprintf("the %q provider", provider)
+	case dictStrMap(defn["bedrock"]) != nil:
+		return "Amazon Bedrock credentials"
+	case dictStrMap(defn["vertex"]) != nil:
+		return "Google Vertex AI credentials"
+	}
+	return ""
 }
 
 // ListSessionsOptions filters and paginates a single page of org-scoped
