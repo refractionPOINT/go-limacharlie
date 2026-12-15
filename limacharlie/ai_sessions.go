@@ -463,6 +463,7 @@ func (o *StartSessionOptions) overrides() Dict {
 // not resent. When its OutcomeUnknown() is true the session may have started:
 // call StartSession again with StartSessionOptions.IdempotentKey set to the
 // error's IdempotentKey to get that session instead of starting a new one.
+// A 401 to a token the call itself just fetched is not resent: it is a refusal.
 func (a *AISessions) StartSession(ctx context.Context, definitionName string, opts *StartSessionOptions) (Dict, error) {
 	if opts == nil {
 		opts = &StartSessionOptions{}
@@ -503,10 +504,12 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	// failed exchange is reported as nothing sent, not as a start whose
 	// outcome is unknown.
 	client := a.org.client
+	fetchedToken := false
 	if client.options.JWT == "" && client.options.APIKey != "" {
 		if _, err := client.RefreshJWT(client.options.JWTExpiryTime); err != nil {
 			return nil, fmt.Errorf("ai session start not sent: could not get a token: %w", err)
 		}
+		fetchedToken = true
 	}
 
 	var resp Dict
@@ -514,6 +517,12 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 		withRawBody(bodyBytes, "application/json").
 		withTimeout(startSessionTimeout).
 		withoutAmbiguousRetry()
+	if fetchedToken {
+		// A 401 to a token fetched a moment ago is a refusal: a second fetch
+		// would only add a round trip. A cached token that has expired still
+		// gets one refresh and a resend.
+		req = req.withFreshToken()
+	}
 	path := fmt.Sprintf("orgs/%s/ui_actions/execute", a.org.GetOID())
 	if err := client.reliableRequest(ctx, http.MethodPost, path, req); err != nil {
 		var restErr RESTError

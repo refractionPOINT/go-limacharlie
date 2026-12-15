@@ -90,6 +90,10 @@ type restRequest struct {
 	// expired-token 401 still refreshes the JWT and retries, and a 429 still
 	// waits and retries.
 	noAmbiguousRetry bool
+	// tokenFresh tells reliableRequest the client's JWT was fetched for this
+	// very call (by the caller, before it), so a 401 is a refusal and fetching
+	// another token cannot cure it.
+	tokenFresh bool
 	// rawBody, when non-nil, is sent verbatim as the request body instead of
 	// form-encoding formData/urlValues. Used for services that expect a JSON
 	// body (e.g. the cases and ai-sessions micro-services).
@@ -164,6 +168,13 @@ func (r restRequest) withoutGatewayTimeoutRetry() restRequest {
 // instead of replaying the request, see noAmbiguousRetry.
 func (r restRequest) withoutAmbiguousRetry() restRequest {
 	r.noAmbiguousRetry = true
+	return r
+}
+
+// withFreshToken marks the client's JWT as fetched for this call, so a 401 is
+// reported instead of answered with a second token fetch, see tokenFresh.
+func (r restRequest) withFreshToken() restRequest {
+	r.tokenFresh = true
 	return r
 }
 
@@ -351,7 +362,7 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 	// Tracks whether the JWT was already refreshed for this call. A second
 	// Unauthorized after a fresh token is a genuine refusal by the API, not
 	// an expired token, so there is nothing to gain from refreshing again.
-	jwtRefreshed := false
+	jwtRefreshed := request.tokenFresh
 
 	// If no JWT is ready and we have an API key, prime it (similar to Python SDK behavior).
 	// This prevents sending empty JWT on first request which causes billing server to complain.
