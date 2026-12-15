@@ -237,16 +237,6 @@ type StartSessionOptions struct {
 	// AnthropicKey replaces the Anthropic API key. Literal or
 	// hive://secret/<name> reference.
 	AnthropicKey *string
-	// Provider replaces the template's LLM provider ("anthropic", "openai",
-	// "google", "openrouter", ...). Not checked here: the server owns the
-	// provider list. nil or empty keeps the template's provider.
-	Provider *string
-	// Credentials replaces the template's provider-agnostic credentials map
-	// (flat key to value, with an optional "auth" key such as "bedrock" or
-	// "vertex"). Values may be hive://secret/<name> references; each is
-	// resolved before sending. The keys are forwarded as they are for the
-	// server to interpret. Wins over AnthropicKey and every template source.
-	Credentials map[string]string
 	// LCAPIKey replaces the LC API key. Literal or hive://secret/<name>.
 	LCAPIKey *string
 	// LCUID replaces the LC user ID. Literal or hive://secret/<name>.
@@ -262,11 +252,10 @@ type StartSessionOptions struct {
 // via opts override the corresponding template fields (a nil pointer / empty
 // slice leaves the template value untouched); Environment is merged.
 //
-// The provider credentials come from the first source present, in the order
-// the Python SDK and the D&R "start ai agent" action use (see
-// startSessionCredentials): the Credentials override, the AnthropicKey
-// override, the record's provider/credentials envelope, its anthropic_secret,
-// then its legacy bedrock or vertex block.
+// Only an Anthropic API key (the AnthropicKey override, else the record's
+// anthropic_secret) is forwarded. A definition that reaches its provider any
+// other way (a non-Anthropic provider, a credentials map, a Bedrock or Vertex
+// block) is refused with an error that says so, before anything is sent.
 //
 // hive://secret/<name> references in the template and in overrides are resolved
 // automatically (via NewHiveClient reading the "secret" and "ai_agent" hives)
@@ -295,9 +284,20 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 		defn = map[string]interface{}{}
 	}
 
-	// Provider credentials: either the legacy inline anthropic_key or the
-	// provider-agnostic envelope (provider + credentials), never both.
-	providerFinal, credentialsFinal, anthropicKeyFinal, err := a.startSessionCredentials(defn, opts)
+	// Only an Anthropic API key is forwarded. Say so before anything is read
+	// or sent when the definition reaches its provider another way.
+	if opts.AnthropicKey == nil {
+		if source := unsupportedCredentialSource(defn); source != "" {
+			return nil, fmt.Errorf("ai_agent definition %q uses %s, which this SDK cannot start sessions with yet "+
+				"(only an Anthropic API key in anthropic_secret is supported); start it from a D&R rule "+
+				"or the LimaCharlie CLI instead", definitionName, source)
+		}
+	}
+
+	// Credential resolution: override wins, otherwise pull from the hive
+	// record's *_secret field. Override values are themselves passed through
+	// secret resolution so a caller can still supply a hive://secret/... ref.
+	anthropicKeyFinal, err := a.resolveSecret(pickString(opts.AnthropicKey, dictStr(defn, "anthropic_secret")))
 	if err != nil {
 		return nil, err
 	}
@@ -427,16 +427,8 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	// Build the request body.
 	requestBody := Dict{
 		"prompt":         finalPrompt,
+		"anthropic_key":  anthropicKeyFinal,
 		"trigger_source": "cli",
-	}
-	if credentialsFinal != nil {
-		requestBody["credentials"] = credentialsFinal
-	} else {
-		// Legacy path: anthropic_key is always sent, even empty, as before.
-		requestBody["anthropic_key"] = anthropicKeyFinal
-	}
-	if providerFinal != "" {
-		requestBody["provider"] = providerFinal
 	}
 	if lcAPIKeyFinal != "" {
 		requestBody["lc_api_key"] = lcAPIKeyFinal
@@ -478,111 +470,34 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 	return resp, nil
 }
 
-// startSessionCredentials picks the provider credentials for StartSession,
-// the way the Python SDK's start_session and the D&R "start ai agent" action
-// do. The first source present wins:
-//
-//  1. opts.Credentials (the envelope override),
-//  2. opts.AnthropicKey,
-//  3. the record's provider/credentials envelope,
-//  4. the record's anthropic_secret (ahead of bedrock/vertex: older records
-//     could hold it beside one of those blocks, and every launcher ran them
-//     on Anthropic),
-//  5. the record's legacy bedrock block, then its vertex block, adapted into
-//     the envelope with "auth" set to "bedrock" or "vertex".
-//
-// With none of them, the legacy empty anthropic_key is sent and the server
-// says which credential is missing. Every value may be a hive://secret/<name>
-// reference and is resolved here.
-//
-// Returns: the provider to send ("" for none), the resolved credentials map
-// (nil for the legacy anthropic_key path), and the resolved anthropic_key.
-func (a *AISessions) startSessionCredentials(defn Dict, opts *StartSessionOptions) (string, map[string]interface{}, string, error) {
-	provider := dictStr(defn, "provider")
-	if opts.Provider != nil && *opts.Provider != "" {
-		provider = *opts.Provider
+// unsupportedCredentialSource names how an ai_agent record reaches its AI
+// provider when StartSession cannot forward it, or returns "" when it can.
+// StartSession forwards only anthropic_secret, so a record that has one is
+// sent as before whatever else it holds. Without one, a record with a
+// non-Anthropic provider, a provider-agnostic credentials map, or a legacy
+// bedrock or vertex block would reach the server with no usable key and be
+// refused with a message that does not say why. Only the record's field names and provider
+// are read: no secret is resolved.
+func unsupportedCredentialSource(defn Dict) string {
+	if dictStr(defn, "anthropic_secret") != "" {
+		// Sent as before, whatever else the record holds.
+		return ""
 	}
-
-	resolveCredentials := func(m map[string]interface{}) (map[string]interface{}, error) {
-		copied := make(map[string]interface{}, len(m))
-		for k, v := range m {
-			copied[k] = v
-		}
-		resolved, err := a.resolveMapSecrets(copied)
-		if err != nil {
-			return nil, err
-		}
-		if resolved == nil {
-			resolved = map[string]interface{}{}
-		}
-		return resolved, nil
-	}
-
+	provider := strings.ToLower(strings.TrimSpace(dictStr(defn, "provider")))
 	switch {
-	case opts.Credentials != nil:
-		m := make(map[string]interface{}, len(opts.Credentials))
-		for k, v := range opts.Credentials {
-			m[k] = v
-		}
-		creds, err := resolveCredentials(m)
-		return provider, creds, "", err
-	case opts.AnthropicKey != nil:
-		key, err := a.resolveSecret(*opts.AnthropicKey)
-		return provider, nil, key, err
 	case len(dictStrMap(defn["credentials"])) != 0:
-		creds, err := resolveCredentials(dictStrMap(defn["credentials"]))
-		return provider, creds, "", err
-	case dictStr(defn, "anthropic_secret") != "":
-		key, err := a.resolveSecret(dictStr(defn, "anthropic_secret"))
-		return provider, nil, key, err
+		if provider != "" {
+			return fmt.Sprintf("the %q provider with a credentials map", provider)
+		}
+		return "a credentials map"
+	case provider != "" && provider != "anthropic":
+		return fmt.Sprintf("the %q provider", provider)
 	case dictStrMap(defn["bedrock"]) != nil:
-		creds, err := a.legacyBlockCredentials(dictStrMap(defn["bedrock"]), "bedrock",
-			[]string{"region"},
-			[][2]string{
-				{"access_key_id_secret", "access_key_id"},
-				{"secret_access_key_secret", "secret_access_key"},
-				{"session_token_secret", "session_token"},
-				{"bearer_token_secret", "bearer_token"},
-			})
-		if provider == "" {
-			provider = "anthropic"
-		}
-		return provider, creds, "", err
+		return "Amazon Bedrock credentials"
 	case dictStrMap(defn["vertex"]) != nil:
-		creds, err := a.legacyBlockCredentials(dictStrMap(defn["vertex"]), "vertex",
-			[]string{"project_id", "region"},
-			[][2]string{{"service_account_json_secret", "service_account_json"}})
-		if provider == "" {
-			provider = "anthropic"
-		}
-		return provider, creds, "", err
+		return "Google Vertex AI credentials"
 	}
-	return provider, nil, "", nil
-}
-
-// legacyBlockCredentials adapts an ai_agent record's legacy bedrock or vertex
-// block into the credentials envelope: "auth" names the block, plain fields
-// are copied, and each *_secret field is resolved into the key without the
-// suffix. Empty fields are left out.
-func (a *AISessions) legacyBlockCredentials(block map[string]interface{}, auth string, plain []string, secrets [][2]string) (map[string]interface{}, error) {
-	creds := map[string]interface{}{"auth": auth}
-	for _, k := range plain {
-		if v := dictStr(block, k); v != "" {
-			creds[k] = v
-		}
-	}
-	for _, pair := range secrets {
-		v := dictStr(block, pair[0])
-		if v == "" {
-			continue
-		}
-		resolved, err := a.resolveSecret(v)
-		if err != nil {
-			return nil, err
-		}
-		creds[pair[1]] = resolved
-	}
-	return creds, nil
+	return ""
 }
 
 // ListSessionsOptions filters and paginates a single page of org-scoped

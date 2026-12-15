@@ -58,19 +58,17 @@ func TestAISessions_StartSession_ServerErrorIsNotReplayed(t *testing.T) {
 	require.Equal(t, int32(1), posts.Load(), "a failed session create must not be replayed")
 }
 
-// StartSession picks the provider credentials the way the Python SDK and the
-// D&R "start ai agent" action do, so agents set up for Bedrock, Vertex or a
-// non-Anthropic provider start instead of failing with "anthropic_key is
-// required".
-func TestAISessions_StartSession_CredentialSources(t *testing.T) {
+// StartSession forwards only an Anthropic API key. A definition that reaches
+// its provider another way is refused before anything is sent, with an error
+// that says why, instead of the server's "one of anthropic_key, federation,
+// bedrock, or vertex is required". No secret is read for it.
+func TestAISessions_StartSession_UnsupportedCredentialSources(t *testing.T) {
 	ms, org := setupMock(t)
 
+	// Only the Anthropic key exists in the secret hive: resolving any other
+	// reference would fail with a different error.
 	ms.HiveStore["secret/"+testOID] = map[string]HiveData{
-		"anthropic":   {Data: map[string]interface{}{"secret": "sk-ant"}},
-		"openai":      {Data: map[string]interface{}{"secret": "sk-openai"}},
-		"aws-id":      {Data: map[string]interface{}{"secret": "AKIDEXAMPLE"}},
-		"aws-key":     {Data: map[string]interface{}{"secret": "aws-secret"}},
-		"vertex-json": {Data: map[string]interface{}{"secret": "{\"type\":\"service_account\"}"}},
+		"anthropic": {Data: map[string]interface{}{"secret": "sk-ant"}},
 	}
 	ms.HiveStore["ai_agent/"+testOID] = map[string]HiveData{
 		"envelope": {Data: map[string]interface{}{
@@ -78,38 +76,31 @@ func TestAISessions_StartSession_CredentialSources(t *testing.T) {
 			"provider":    "openai",
 			"credentials": map[string]interface{}{"api_key": "hive://secret/openai"},
 		}},
-		"anthropic": {Data: map[string]interface{}{
-			"prompt":           "investigate",
-			"anthropic_secret": "hive://secret/anthropic",
+		"provider-only": {Data: map[string]interface{}{
+			"prompt":   "investigate",
+			"provider": "openrouter",
 		}},
 		"bedrock": {Data: map[string]interface{}{
-			"prompt": "investigate",
-			"bedrock": map[string]interface{}{
-				"region":                   "us-east-1",
-				"access_key_id_secret":     "hive://secret/aws-id",
-				"secret_access_key_secret": "hive://secret/aws-key",
-			},
+			"prompt":  "investigate",
+			"bedrock": map[string]interface{}{"region": "us-east-1", "bearer_token_secret": "hive://secret/aws"},
 		}},
 		"vertex": {Data: map[string]interface{}{
 			"prompt": "investigate",
-			"vertex": map[string]interface{}{
-				"project_id":                  "proj-1",
-				"region":                      "us-east5",
-				"service_account_json_secret": "hive://secret/vertex-json",
-			},
+			"vertex": map[string]interface{}{"project_id": "p", "region": "us-east5", "service_account_json_secret": "hive://secret/sa"},
 		}},
-		// Older records could hold anthropic_secret beside a bedrock block;
-		// they have always run on the Anthropic key.
+		// Older records could hold anthropic_secret beside another source; they
+		// have always run on the Anthropic key and still do.
 		"combo": {Data: map[string]interface{}{
 			"prompt":           "investigate",
 			"anthropic_secret": "hive://secret/anthropic",
-			"bedrock":          map[string]interface{}{"region": "us-east-1", "bearer_token_secret": "hive://secret/aws-key"},
+			"bedrock":          map[string]interface{}{"region": "us-east-1", "bearer_token_secret": "hive://secret/aws"},
 		}},
-		"none": {Data: map[string]interface{}{"prompt": "investigate"}},
 	}
 
+	var posts atomic.Int32
 	var gotBody Dict
 	ms.CustomHandlers["/v1/api/sessions"] = func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		gotBody = nil
 		require.NoError(t, json.Unmarshal(raw, &gotBody))
@@ -117,86 +108,32 @@ func TestAISessions_StartSession_CredentialSources(t *testing.T) {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"session_id":"sess","status":"starting"}`))
 	}
-	start := func(definition string, opts *StartSessionOptions) Dict {
-		t.Helper()
-		_, err := org.AI().StartSession(context.Background(), definition, opts)
-		require.NoError(t, err)
-		return gotBody
-	}
-	str := func(s string) *string { return &s }
 
-	cases := []struct {
-		name         string
-		definition   string
-		opts         *StartSessionOptions
-		wantProvider interface{} // nil: not sent
-		wantCreds    map[string]interface{}
-		wantKey      interface{} // nil: anthropic_key not sent
-	}{
-		{
-			name: "record envelope", definition: "envelope",
-			wantProvider: "openai",
-			wantCreds:    map[string]interface{}{"api_key": "sk-openai"},
-		},
-		{
-			name: "record anthropic_secret", definition: "anthropic",
-			wantKey: "sk-ant",
-		},
-		{
-			name: "record bedrock block", definition: "bedrock",
-			wantProvider: "anthropic",
-			wantCreds: map[string]interface{}{
-				"auth": "bedrock", "region": "us-east-1",
-				"access_key_id": "AKIDEXAMPLE", "secret_access_key": "aws-secret",
-			},
-		},
-		{
-			name: "record vertex block", definition: "vertex",
-			wantProvider: "anthropic",
-			wantCreds: map[string]interface{}{
-				"auth": "vertex", "project_id": "proj-1", "region": "us-east5",
-				"service_account_json": "{\"type\":\"service_account\"}",
-			},
-		},
-		{
-			name: "anthropic_secret wins over a bedrock block", definition: "combo",
-			wantKey: "sk-ant",
-		},
-		{
-			name: "no credential source", definition: "none",
-			wantKey: "",
-		},
-		{
-			name: "credentials override wins over the record", definition: "anthropic",
-			opts:         &StartSessionOptions{Provider: str("openrouter"), Credentials: map[string]string{"api_key": "hive://secret/openai"}},
-			wantProvider: "openrouter",
-			wantCreds:    map[string]interface{}{"api_key": "sk-openai"},
-		},
-		{
-			name: "anthropic_key override wins over the record envelope", definition: "envelope",
-			opts:         &StartSessionOptions{AnthropicKey: str("hive://secret/anthropic"), Provider: str("anthropic")},
-			wantProvider: "anthropic",
-			wantKey:      "sk-ant",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			body := start(tc.definition, tc.opts)
-			if tc.wantProvider == nil {
-				require.NotContains(t, body, "provider")
-			} else {
-				require.Equal(t, tc.wantProvider, body["provider"])
-			}
-			if tc.wantCreds == nil {
-				require.NotContains(t, body, "credentials")
-			} else {
-				require.Equal(t, tc.wantCreds, body["credentials"])
-			}
-			if tc.wantKey == nil {
-				require.NotContains(t, body, "anthropic_key", "the envelope and anthropic_key are exclusive on the server")
-			} else {
-				require.Equal(t, tc.wantKey, body["anthropic_key"])
-			}
+	for _, tc := range []struct{ definition, want string }{
+		{"envelope", `the "openai" provider with a credentials map`},
+		{"provider-only", `the "openrouter" provider`},
+		{"bedrock", "Amazon Bedrock credentials"},
+		{"vertex", "Google Vertex AI credentials"},
+	} {
+		t.Run(tc.definition, func(t *testing.T) {
+			_, err := org.AI().StartSession(context.Background(), tc.definition, nil)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.Contains(t, err.Error(), "cannot start sessions with yet")
+			require.Equal(t, int32(0), posts.Load(), "nothing may be sent for an unsupported definition")
 		})
 	}
+
+	t.Run("anthropic_secret beside another source", func(t *testing.T) {
+		_, err := org.AI().StartSession(context.Background(), "combo", nil)
+		require.NoError(t, err)
+		require.Equal(t, "sk-ant", gotBody["anthropic_key"])
+	})
+
+	t.Run("an AnthropicKey override starts any definition", func(t *testing.T) {
+		key := "hive://secret/anthropic"
+		_, err := org.AI().StartSession(context.Background(), "envelope", &StartSessionOptions{AnthropicKey: &key})
+		require.NoError(t, err)
+		require.Equal(t, "sk-ant", gotBody["anthropic_key"])
+	})
 }
