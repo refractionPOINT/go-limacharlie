@@ -36,6 +36,10 @@ type Client struct {
 	// gatewayTimeoutRetryDelay overrides the five-second default when positive.
 	// Set before making requests; kept per client so tests can run in parallel.
 	gatewayTimeoutRetryDelay time.Duration
+	// rateLimitRetryDelay overrides the ten-second wait after a 429 when
+	// positive. Set before making requests; kept per client for the same
+	// reason.
+	rateLimitRetryDelay time.Duration
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
 }
@@ -404,7 +408,11 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 			jwtRefreshed = true
 		} else if statusCode == http.StatusTooManyRequests {
 			// Out of quota, wait a bit and retry.
-			if err := waitForRetry(ctx, 10*time.Second); err != nil {
+			delay := c.rateLimitRetryDelay
+			if delay <= 0 {
+				delay = 10 * time.Second
+			}
+			if err := waitForRetry(ctx, delay); err != nil {
 				return err
 			}
 		} else if statusCode == http.StatusGatewayTimeout && request.noGatewayTimeoutRetry {

@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -38,7 +39,13 @@ type startRouteServer struct {
 	mu     sync.Mutex
 	seen   []startRouteRequest
 	answer func(w http.ResponseWriter, n int)
+	// jwtAnswer, when set, answers the JWT exchange (startRouteJWTPath),
+	// which is then not counted in seen.
+	jwtAnswer func(w http.ResponseWriter)
+	jwtCalls  int
 }
+
+const startRouteJWTPath = "/jwt"
 
 func newStartRouteServer(t *testing.T) *startRouteServer {
 	t.Helper()
@@ -50,6 +57,13 @@ func newStartRouteServer(t *testing.T) *startRouteServer {
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
+		if r.URL.Path == startRouteJWTPath && s.jwtAnswer != nil {
+			s.jwtCalls++
+			jwtAnswer := s.jwtAnswer
+			s.mu.Unlock()
+			jwtAnswer(w)
+			return
+		}
 		s.seen = append(s.seen, startRouteRequest{
 			method: r.Method,
 			path:   r.URL.Path,
@@ -72,6 +86,12 @@ func newStartRouteServer(t *testing.T) *startRouteServer {
 	return s
 }
 
+func (s *startRouteServer) jwtCallCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.jwtCalls
+}
+
 func (s *startRouteServer) requests() []startRouteRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -82,15 +102,29 @@ func (s *startRouteServer) requests() []startRouteRequest {
 // optional API key), through the public constructor.
 func (s *startRouteServer) org(t *testing.T, apiKey string) *Organization {
 	t.Helper()
+	return s.orgWithJWT(t, apiKey, startRouteJWT)
+}
+
+// orgWithJWT is org with the given starting JWT ("" makes the client get one
+// from the JWT exchange first).
+func (s *startRouteServer) orgWithJWT(t *testing.T, apiKey, jwt string) *Organization {
+	t.Helper()
 	org, err := NewOrganizationFromClientOptions(ClientOptions{
 		OID:    testOID,
-		JWT:    startRouteJWT,
+		JWT:    jwt,
 		APIKey: apiKey,
 		URL:    s.srv.URL,
-		JWTURL: s.srv.URL + "/jwt",
+		JWTURL: s.srv.URL + startRouteJWTPath,
 	}, nil)
 	require.NoError(t, err)
 	return org
+}
+
+func sentKey(t *testing.T, r startRouteRequest) string {
+	t.Helper()
+	var key string
+	require.NoError(t, json.Unmarshal(decodeStartBody(t, r.body)["idempotent_key"], &key))
+	return key
 }
 
 // onlyStart returns the single request the fake API received, which must be
@@ -138,6 +172,21 @@ func TestAISessions_StartSession_CallsRouteOnly(t *testing.T) {
 	var key string
 	require.NoError(t, json.Unmarshal(body["idempotent_key"], &key))
 	require.Regexp(t, uuidRe, key, "the SDK makes an idempotent key when the caller gives none")
+	require.Equal(t, key, resp["idempotent_key"], "the answer carries the key the start was sent with")
+}
+
+// The API's answer names the idempotent key; the SDK passes it on.
+func TestAISessions_StartSession_AnswerCarriesKey(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.answer = func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_id":"sess-1","was_existing":true,"was_debounced":false,"idempotent_key":"alert:1"}`))
+	}
+	key := "alert:1"
+	resp, err := s.org(t, "").AI().StartSession(context.Background(), "my-agent", &StartSessionOptions{IdempotentKey: &key})
+	require.NoError(t, err)
+	require.Equal(t, "alert:1", resp["idempotent_key"])
+	require.Equal(t, "alert:1", sentKey(t, s.onlyStart(t)))
 }
 
 func keysOf(m map[string]json.RawMessage) []string {
@@ -269,9 +318,17 @@ func TestAISessions_StartSession_Refusals(t *testing.T) {
 		{409, `{"error":"conflict","code":"conflict"}`, AISessionStartConflict, "", true, false},
 		{503, `{"error":"too many starts in flight","code":"capacity"}`, AISessionStartCapacity, "", true, false},
 		{503, `{"error":"lookup failed","code":"agent_lookup_failed"}`, AISessionStartAgentLookupFailed, "", true, false},
-		{503, `{"error":"not available yet in this datacenter"}`, "", "", false, true},
-		{502, `<html>bad gateway</html>`, "", "", false, true},
-		{504, `{"detail":"upstream timed out"}`, "", "", false, true},
+		{503, `{"error":"not available yet in this datacenter","code":"unavailable"}`, AISessionStartUnavailable, "", true, false},
+		// The API says the session may already exist: the code alone does
+		// not tell.
+		{503, `{"error":"the start was not confirmed: it may have started; retry with the same idempotent_key to get that session instead of a new one","code":"unavailable","outcome_unknown":true}`,
+			AISessionStartUnavailable, "", true, true},
+		{400, `{"error":"rejected by AI Sessions","code":"rejected","upstream_code":"internal","outcome_unknown":true}`, AISessionStartRejected, "internal", true, true},
+		// Not the API's own answer: something in front of it failed after
+		// the start may have reached it.
+		{503, `{"error":"not available yet in this datacenter"}`, "", "", true, true},
+		{502, `<html>bad gateway</html>`, "", "", true, true},
+		{504, `{"detail":"upstream timed out"}`, "", "", true, true},
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			s := newStartRouteServer(t)
@@ -294,9 +351,27 @@ func TestAISessions_StartSession_Refusals(t *testing.T) {
 			}
 			var restErr RESTError
 			require.True(t, errors.As(err, &restErr), "the RESTError stays reachable")
-			s.onlyStart(t)
+			key := sentKey(t, s.onlyStart(t))
+			require.Regexp(t, uuidRe, key)
+			require.Equal(t, key, startErr.IdempotentKey, "the error names the key to retry with")
 		})
 	}
+}
+
+// A refusal names the caller's own idempotent key, to retry with.
+func TestAISessions_StartSession_RefusalCarriesCallersKey(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.answer = func(w http.ResponseWriter, _ int) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"not confirmed","code":"unavailable","outcome_unknown":true,"idempotent_key":"alert:7"}`))
+	}
+	key := "alert:7"
+	_, err := s.org(t, "").AI().StartSession(context.Background(), "my-agent", &StartSessionOptions{IdempotentKey: &key})
+	var startErr *AISessionStartError
+	require.True(t, errors.As(err, &startErr), "want *AISessionStartError, got %T: %v", err, err)
+	require.True(t, startErr.OutcomeUnknown())
+	require.Equal(t, "alert:7", startErr.IdempotentKey)
+	s.onlyStart(t)
 }
 
 // A lost answer is reported, not replayed: the session may have started.
@@ -318,7 +393,73 @@ func TestAISessions_StartSession_LostAnswerIsNotReplayed(t *testing.T) {
 	_, err := s.org(t, "").AI().StartSession(context.Background(), "my-agent", nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "may have started")
-	s.onlyStart(t)
+	var startErr *AISessionStartError
+	require.True(t, errors.As(err, &startErr), "want *AISessionStartError, got %T: %v", err, err)
+	require.Equal(t, 0, startErr.HTTPStatus)
+	require.Empty(t, startErr.Code)
+	require.True(t, startErr.OutcomeUnknown())
+	require.True(t, startErr.Retryable())
+	require.Equal(t, sentKey(t, s.onlyStart(t)), startErr.IdempotentKey)
+}
+
+// A 200 whose body cannot be read is a start that may have happened.
+func TestAISessions_StartSession_UnreadableSuccessIsOutcomeUnknown(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.answer = func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_id":`))
+	}
+	_, err := s.org(t, "").AI().StartSession(context.Background(), "my-agent", nil)
+	var startErr *AISessionStartError
+	require.True(t, errors.As(err, &startErr), "want *AISessionStartError, got %T: %v", err, err)
+	require.True(t, startErr.OutcomeUnknown())
+	require.Equal(t, sentKey(t, s.onlyStart(t)), startErr.IdempotentKey)
+}
+
+// When the client must get its first token and cannot, nothing is sent, and
+// the error does not say the session may have started.
+func TestAISessions_StartSession_TokenFailureIsNotSent(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.jwtAnswer = func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}
+	_, err := s.orgWithJWT(t, "00000000-0000-4000-8000-0000000000aa", "").AI().StartSession(context.Background(), "my-agent", nil)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not sent")
+	var startErr *AISessionStartError
+	require.False(t, errors.As(err, &startErr), "nothing was sent, so there is no start outcome: %v", err)
+	require.Empty(t, s.requests())
+	require.Equal(t, 1, s.jwtCallCount())
+}
+
+// An expired token's 401 is cured by one refresh and resent with the new
+// token and the same idempotent key.
+func TestAISessions_StartSession_UnauthorizedRefreshResendKeepsKey(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.jwtAnswer = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jwt":"fresh.jwt.signature"}`))
+	}
+	s.answer = func(w http.ResponseWriter, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"token expired"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"session_id":"sess-1","was_existing":false,"was_debounced":false}`))
+	}
+	resp, err := s.org(t, "00000000-0000-4000-8000-0000000000aa").AI().StartSession(context.Background(), "my-agent", nil)
+	require.NoError(t, err)
+	require.Equal(t, "sess-1", resp["session_id"])
+
+	reqs := s.requests()
+	require.Len(t, reqs, 2)
+	require.Equal(t, 1, s.jwtCallCount())
+	require.Equal(t, "Bearer "+startRouteJWT, reqs[0].auth)
+	require.Equal(t, "Bearer fresh.jwt.signature", reqs[1].auth)
+	require.Equal(t, sentKey(t, reqs[0]), sentKey(t, reqs[1]))
+	require.Equal(t, sentKey(t, reqs[0]), resp["idempotent_key"])
 }
 
 // A 429 is resent with the same idempotent key, so the resend can never start
@@ -334,9 +475,13 @@ func TestAISessions_StartSession_RateLimitResendKeepsKey(t *testing.T) {
 		}
 		_, _ = w.Write([]byte(`{"session_id":"sess-1","was_existing":true,"was_debounced":false}`))
 	}
-	resp, err := s.org(t, "").AI().StartSession(context.Background(), "my-agent", nil)
+	org := s.org(t, "")
+	org.client.rateLimitRetryDelay = time.Millisecond
+	start := time.Now()
+	resp, err := org.AI().StartSession(context.Background(), "my-agent", nil)
 	require.NoError(t, err)
 	require.Equal(t, true, resp["was_existing"])
+	require.Less(t, time.Since(start), 5*time.Second, "the test must not wait out the real 429 delay")
 
 	reqs := s.requests()
 	require.Len(t, reqs, 2)

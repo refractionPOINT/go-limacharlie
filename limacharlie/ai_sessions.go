@@ -64,11 +64,17 @@ const (
 	AISessionStartNotConfigured          = "not_configured"
 )
 
-// AISessionStartError is the API refusing to start an AI agent. Code is one
-// of the AISessionStart* codes when the API named one, and "" when the answer
-// carried none (an error from in front of the API, for example).
+// AISessionStartError is a start the API refused, or one whose outcome the
+// SDK could not read. Code is one of the AISessionStart* codes when the API
+// named one, and "" when the answer carried none (an error from in front of
+// the API, for example) or there was no answer at all (HTTPStatus 0).
+//
+// When OutcomeUnknown is true the session may have started: call StartSession
+// again with IdempotentKey (StartSessionOptions.IdempotentKey) to get that
+// session (was_existing true) instead of starting a second one.
 type AISessionStartError struct {
-	// HTTPStatus is the status the API answered with.
+	// HTTPStatus is the status the API answered with, or 0 when no answer
+	// could be read (the connection failed or timed out).
 	HTTPStatus int
 	// Code is the refusal's code, e.g. "override_not_permitted".
 	Code string
@@ -80,52 +86,73 @@ type AISessionStartError struct {
 	// UpstreamCode is the AI Sessions service's own code for a "rejected"
 	// start, when the API passed one on.
 	UpstreamCode string
+	// IdempotentKey is the key this start was sent with: the caller's, or
+	// the one the SDK made when the caller gave none. Retry with it.
+	IdempotentKey string
 
-	err error
+	// outcomeUnknown is the API's "outcome_unknown" field.
+	outcomeUnknown bool
+	err            error
 }
 
 func (e *AISessionStartError) Error() string {
 	var b strings.Builder
-	b.WriteString("AI session start refused (HTTP ")
-	b.WriteString(strconv.Itoa(e.HTTPStatus))
-	if e.Code != "" {
-		b.WriteString(", ")
-		b.WriteString(e.Code)
+	if e.HTTPStatus == 0 {
+		b.WriteString("AI session start not confirmed (no answer)")
+	} else {
+		b.WriteString("AI session start refused (HTTP ")
+		b.WriteString(strconv.Itoa(e.HTTPStatus))
+		if e.Code != "" {
+			b.WriteString(", ")
+			b.WriteString(e.Code)
+		}
+		if e.UpstreamCode != "" {
+			b.WriteString(", upstream ")
+			b.WriteString(e.UpstreamCode)
+		}
+		b.WriteString(")")
 	}
-	if e.UpstreamCode != "" {
-		b.WriteString(", upstream ")
-		b.WriteString(e.UpstreamCode)
-	}
-	b.WriteString(")")
 	if e.Message != "" {
 		b.WriteString(": ")
 		b.WriteString(e.Message)
 	}
+	if e.HTTPStatus == 0 && e.err != nil {
+		b.WriteString(": ")
+		b.WriteString(e.err.Error())
+	}
 	return b.String()
 }
 
-// Unwrap returns the underlying RESTError.
+// Unwrap returns the underlying error: the RESTError of the API's answer, or
+// the transport error when there was none.
 func (e *AISessionStartError) Unwrap() error {
 	return e.err
 }
 
 // Retryable reports whether the same start may succeed if sent again later,
-// with the same IdempotentKey.
+// with the same IdempotentKey. It is true whenever OutcomeUnknown is.
 func (e *AISessionStartError) Retryable() bool {
 	switch e.Code {
 	case AISessionStartAgentLookupFailed, AISessionStartCapacity, AISessionStartRateLimited,
 		AISessionStartConflict, AISessionStartUnavailable:
 		return true
 	}
-	return false
+	return e.OutcomeUnknown()
 }
 
-// OutcomeUnknown reports whether the session may have started anyway: the
-// answer named no code and has a server-side status (a proxy error or a
-// timeout, for example), so the start may have gone through. Send it again
-// with the same IdempotentKey to find out.
+// OutcomeUnknown reports whether the session may have started anyway. That is
+// the case when the API says so ("outcome_unknown": true, after it sent the
+// start on and got no clear answer back), and when the request may have
+// reached the API but no answer of the API's own came back: no answer at all,
+// or a server-side error from in front of the API (a proxy's error page or a
+// gateway timeout, with no code). Call StartSession again with the same
+// IdempotentKey: it returns the session if it started (was_existing true),
+// and starts it otherwise.
 func (e *AISessionStartError) OutcomeUnknown() bool {
-	return e.Code == "" && e.HTTPStatus >= 500
+	if e.outcomeUnknown {
+		return true
+	}
+	return e.Code == "" && (e.HTTPStatus == 0 || e.HTTPStatus >= 500)
 }
 
 // maxStartErrorMessage caps the text kept from an answer that is not the
@@ -133,18 +160,22 @@ func (e *AISessionStartError) OutcomeUnknown() bool {
 const maxStartErrorMessage = 512
 
 // newAISessionStartError reads a refusal from the API's answer:
-// {"error": "<message>", "code": "<code>", "upstream_code"?: "<code>"}.
-func newAISessionStartError(restErr RESTError) *AISessionStartError {
-	e := &AISessionStartError{HTTPStatus: restErr.StatusCode(), err: restErr}
+// {"error": "<message>", "code": "<code>", "upstream_code"?: "<code>",
+// "outcome_unknown"?: true}. sentKey is the idempotent key the request
+// carried (the API's answer echoes the same key).
+func newAISessionStartError(restErr RESTError, sentKey string) *AISessionStartError {
+	e := &AISessionStartError{HTTPStatus: restErr.StatusCode(), IdempotentKey: sentKey, err: restErr}
 	var body struct {
-		Error        string `json:"error"`
-		Code         string `json:"code"`
-		UpstreamCode string `json:"upstream_code"`
+		Error          string `json:"error"`
+		Code           string `json:"code"`
+		UpstreamCode   string `json:"upstream_code"`
+		OutcomeUnknown bool   `json:"outcome_unknown"`
 	}
 	if err := json.Unmarshal([]byte(restErr.body), &body); err == nil {
 		e.Code = body.Code
 		e.Message = body.Error
 		e.UpstreamCode = body.UpstreamCode
+		e.outcomeUnknown = body.OutcomeUnknown
 		if e.Message != "" {
 			return e
 		}
@@ -421,15 +452,17 @@ func (o *StartSessionOptions) overrides() Dict {
 // needs the ai_agent.exec permission, and ai_agent.set for some overrides.
 //
 // The returned Dict carries "session_id", "was_existing" (an earlier start
-// with the same IdempotentKey is returned) and "was_debounced" (the agent's
+// with the same IdempotentKey is returned), "was_debounced" (the agent's
 // debounce key queued the start behind a running session; session_id is
-// then empty).
+// then empty) and "idempotent_key" (the key the start was sent with).
 //
-// A refusal is an *AISessionStartError carrying the API's code. The start is
-// sent once, plus a resend after a 429 or after a 401 the client cures by
-// refreshing its JWT, always with the same idempotent key. Any other failure
-// is returned: after a lost answer the session may have started, and sending
-// again with the same IdempotentKey tells.
+// Once the start was sent, every failure is an *AISessionStartError carrying
+// the API's code (if any) and the IdempotentKey. The start is sent once, plus
+// a resend after a 429 or after a 401 the client cures by refreshing its
+// JWT, always with the same idempotent key. Any other failure is returned,
+// not resent. When its OutcomeUnknown() is true the session may have started:
+// call StartSession again with StartSessionOptions.IdempotentKey set to the
+// error's IdempotentKey to get that session instead of starting a new one.
 func (a *AISessions) StartSession(ctx context.Context, definitionName string, opts *StartSessionOptions) (Dict, error) {
 	if opts == nil {
 		opts = &StartSessionOptions{}
@@ -466,18 +499,39 @@ func (a *AISessions) StartSession(ctx context.Context, definitionName string, op
 		return nil, fmt.Errorf("failed to marshal start_session body: %w", err)
 	}
 
+	// Get the client's first token here rather than inside the request, so a
+	// failed exchange is reported as nothing sent, not as a start whose
+	// outcome is unknown.
+	client := a.org.client
+	if client.options.JWT == "" && client.options.APIKey != "" {
+		if _, err := client.RefreshJWT(client.options.JWTExpiryTime); err != nil {
+			return nil, fmt.Errorf("ai session start not sent: could not get a token: %w", err)
+		}
+	}
+
 	var resp Dict
 	req := makeDefaultRequest(&resp).
 		withRawBody(bodyBytes, "application/json").
 		withTimeout(startSessionTimeout).
 		withoutAmbiguousRetry()
 	path := fmt.Sprintf("orgs/%s/ui_actions/execute", a.org.GetOID())
-	if err := a.org.client.reliableRequest(ctx, http.MethodPost, path, req); err != nil {
+	if err := client.reliableRequest(ctx, http.MethodPost, path, req); err != nil {
 		var restErr RESTError
 		if errors.As(err, &restErr) && restErr.StatusCode() != 0 {
-			return nil, newAISessionStartError(restErr)
+			return nil, newAISessionStartError(restErr, idempotentKey)
 		}
-		return nil, fmt.Errorf("ai session start failed, the session may have started: %w", err)
+		// No answer could be read: the start may have reached the API.
+		return nil, &AISessionStartError{
+			IdempotentKey: idempotentKey,
+			Message:       "the start was not confirmed: it may have started; retry with the same idempotent key to get that session instead of a new one",
+			err:           err,
+		}
+	}
+	if resp == nil {
+		resp = Dict{}
+	}
+	if key, _ := resp["idempotent_key"].(string); key == "" {
+		resp["idempotent_key"] = idempotentKey
 	}
 	return resp, nil
 }
