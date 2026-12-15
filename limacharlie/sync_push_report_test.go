@@ -52,7 +52,7 @@ func (l *hiveReplyLog) install(ms *MockServer, hives []string, refuse func(metho
 
 // What the API answers for a record the hive refuses: the bridge relays the
 // hive's non-retriable INVALID as a 400.
-const legacyRefusalBody = `{"error":"lc_error_code:INVALID - investigation_plan/old-check: [legacy_template_format] the template is in the old format (it has facts): rewrite it in the current one","data":null,"retry":false}`
+const codedRefusalBody = `{"error":"lc_error_code:INVALID - cloud_sensor/bad: [old_format] the record is in the old format: rewrite it in the current one","data":null,"retry":false}`
 
 func refusalBody(hive, key string) string {
 	return `{"error":"lc_error_code:INVALID - ` + hive + `/` + key + `: invalid record","data":null,"retry":false}`
@@ -74,23 +74,23 @@ func TestSyncPushContinueAllAppliedIsUnchanged(t *testing.T) {
 			"a": {Data: Dict{"n": "a"}, UsrMtd: UsrMtd{Enabled: true}},
 			"b": {Data: Dict{"n": "b"}, UsrMtd: UsrMtd{Enabled: true}},
 		},
-		"investigation_plan": SyncHiveConfigData{
-			"a-alert": planRecord(alertSource("a-alert", "z-check")),
-			"z-check": planRecord(checkSource("z-check")),
+		"external_adapter": SyncHiveConfigData{
+			"a": {Data: Dict{"src": "hive://cloudsec_query/a"}, UsrMtd: UsrMtd{Enabled: true}},
+			"z": {Data: Dict{"n": "z"}, UsrMtd: UsrMtd{Enabled: true}},
 		},
 	}}
 	run := func(opts SyncOptions) ([]string, []OrgSyncOperation, SyncPushReport) {
 		ms, org := setupMock(t)
 		log := &hiveReplyLog{}
-		log.install(ms, []string{"cloudsec_query", "investigation_plan"}, nil)
+		log.install(ms, []string{"cloudsec_query", "external_adapter"}, nil)
 		ops, report, err := org.SyncPushWithReport(cfg, opts)
 		require.NoError(t, err)
 		return log.list(), ops, report
 	}
-	strict := continueOpts("cloudsec_query", "investigation_plan")
+	strict := continueOpts("cloudsec_query", "external_adapter")
 	strict.ContinuePastRefusedRecords = false
 	wantWrites, wantOps, strictReport := run(strict)
-	gotWrites, gotOps, report := run(continueOpts("cloudsec_query", "investigation_plan"))
+	gotWrites, gotOps, report := run(continueOpts("cloudsec_query", "external_adapter"))
 	require.Equal(t, wantWrites, gotWrites)
 	require.Equal(t, wantOps, gotOps)
 	require.False(t, report.IsPartial())
@@ -99,7 +99,7 @@ func TestSyncPushContinueAllAppliedIsUnchanged(t *testing.T) {
 	require.False(t, strictReport.IsPartial())
 
 	_, org := setupMock(t)
-	_, err := org.SyncPush(cfg, continueOpts("cloudsec_query", "investigation_plan"))
+	_, err := org.SyncPush(cfg, continueOpts("cloudsec_query", "external_adapter"))
 	require.NoError(t, err, "SyncPush of a push with nothing refused succeeds")
 }
 
@@ -168,84 +168,68 @@ func TestSyncPushContinuePastOneRefusedRecord(t *testing.T) {
 	require.False(t, report.IsPartial())
 }
 
-// A check refused for its old format holds back what calls it, directly or
-// through another check, and a template using a refused pack; everything else
-// is applied.
-func TestSyncPushContinueSkipsInvestigationDependents(t *testing.T) {
+// A refused record holds back what uses it, directly or through another record;
+// everything else is applied, and the hive's own reason code is reported.
+func TestSyncPushContinueSkipsTransitiveDependents(t *testing.T) {
+	uses := func(ref string) SyncHiveData {
+		return SyncHiveData{Data: Dict{"src": "hive://" + ref}, UsrMtd: UsrMtd{Enabled: true}}
+	}
 	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
-		"investigation_pack": SyncHiveConfigData{
-			"bad_pack":  {Data: Dict{"yaml": "name: bad_pack\n"}, UsrMtd: UsrMtd{Enabled: true}},
-			"good_pack": {Data: Dict{"yaml": "name: good_pack\n"}, UsrMtd: UsrMtd{Enabled: true}},
+		"cloud_sensor": SyncHiveConfigData{
+			"bad":  {Data: Dict{"n": "bad"}, UsrMtd: UsrMtd{Enabled: true}},
+			"good": {Data: Dict{"n": "good"}, UsrMtd: UsrMtd{Enabled: true}},
 		},
-		"investigation_plan": SyncHiveConfigData{
-			"old-check":   planRecord(checkSource("old-check")),
-			"outer-check": planRecord(checkSource("outer-check", "old-check")),
-			"ok-check":    planRecord(checkSource("ok-check")),
-			"a-alert":     planRecord(alertSource("a-alert", "outer-check")),
-			"b-alert":     planRecord(alertSource("b-alert", "ok-check")),
-			"c-alert":     planRecord("kind: alert\nname: c-alert\ngather:\n  s:\n    use: bad_pack\n"),
-			"d-alert":     planRecord("kind: alert\nname: d-alert\ngather:\n  s:\n    use: good_pack\n"),
-			"e-alert": planRecord("kind: alert\nname: e-alert\ngather:\n  s:\n    op: x\n" +
-				"on_lease_end:\n  check: template:old-check\n"),
+		"external_adapter": SyncHiveConfigData{
+			"a": uses("cloud_sensor/bad"),
+			"b": uses("external_adapter/a"),
+			"c": uses("cloud_sensor/good"),
 		},
 	}}
-	hives := []string{"investigation_pack", "investigation_plan"}
+	hives := []string{"cloud_sensor", "external_adapter"}
 	ms, org := setupMock(t)
 	log := &hiveReplyLog{}
 	log.install(ms, hives, func(method, hive, key string) (int, string) {
-		switch hive + "/" + key {
-		case "investigation_plan/old-check":
-			return http.StatusBadRequest, legacyRefusalBody
-		case "investigation_pack/bad_pack":
-			return http.StatusBadRequest, `{"error":"lc_error_code:INVALID - investigation_pack/bad_pack: [pack_version_not_raised] raise version","retry":false}`
+		if hive == "cloud_sensor" && key == "bad" {
+			return http.StatusBadRequest, codedRefusalBody
 		}
 		return 0, ""
 	})
 	_, report, err := org.SyncPushWithReport(cfg, continueOpts(hives...))
 	require.NoError(t, err)
-	require.Equal(t, []string{
-		"POST investigation_pack/good_pack",
-		"POST investigation_plan/ok-check",
-		"POST investigation_plan/b-alert",
-		"POST investigation_plan/d-alert",
-	}, log.list())
+	require.Equal(t, []string{"POST cloud_sensor/good", "POST external_adapter/c"}, log.list())
 	require.Equal(t, []SyncRefusedRecord{
-		{Hive: "investigation_pack", Key: "bad_pack", Operation: SyncRecordAdd, Code: "pack_version_not_raised",
-			Error: "lc_error_code:INVALID - investigation_pack/bad_pack: [pack_version_not_raised] raise version"},
-		{Hive: "investigation_plan", Key: "old-check", Operation: SyncRecordAdd, Code: "legacy_template_format",
-			Error: "lc_error_code:INVALID - investigation_plan/old-check: [legacy_template_format] the template is in the old format (it has facts): rewrite it in the current one"},
+		{Hive: "cloud_sensor", Key: "bad", Operation: SyncRecordAdd, Code: "old_format",
+			Error: "lc_error_code:INVALID - cloud_sensor/bad: [old_format] the record is in the old format: rewrite it in the current one"},
 	}, report.Refused)
 	require.Equal(t, []SyncSkippedRecord{
-		{Hive: "investigation_plan", Key: "outer-check", Operation: SyncRecordAdd, DependsOn: []string{"investigation_plan/old-check"}},
-		{Hive: "investigation_plan", Key: "a-alert", Operation: SyncRecordAdd, DependsOn: []string{"investigation_plan/outer-check"}},
-		{Hive: "investigation_plan", Key: "c-alert", Operation: SyncRecordAdd, DependsOn: []string{"investigation_pack/bad_pack"}},
-		{Hive: "investigation_plan", Key: "e-alert", Operation: SyncRecordAdd, DependsOn: []string{"investigation_plan/old-check"}},
+		{Hive: "external_adapter", Key: "a", Operation: SyncRecordAdd, DependsOn: []string{"cloud_sensor/bad"}},
+		{Hive: "external_adapter", Key: "b", Operation: SyncRecordAdd, DependsOn: []string{"external_adapter/a"}},
 	}, report.Skipped)
 }
 
 // An update that waits on a refused record is skipped as an update.
 func TestSyncPushContinueSkipsDependentUpdate(t *testing.T) {
 	ms, org := setupMock(t)
-	ms.HiveStore["investigation_plan/"+testOID] = map[string]HiveData{
-		"a-alert": {Data: Dict{"yaml": "kind: alert\nname: a-alert\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-a"}},
+	ms.HiveStore["external_adapter/"+testOID] = map[string]HiveData{
+		"a": {Data: Dict{"src": "none"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	log := &hiveReplyLog{}
-	log.install(ms, []string{"investigation_plan"}, func(method, hive, key string) (int, string) {
-		if key == "old-check" {
-			return http.StatusBadRequest, legacyRefusalBody
+	log.install(ms, []string{"cloud_sensor", "external_adapter"}, func(method, hive, key string) (int, string) {
+		if hive == "cloud_sensor" && key == "bad" {
+			return http.StatusBadRequest, codedRefusalBody
 		}
 		return 0, ""
 	})
-	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"investigation_plan": SyncHiveConfigData{
-		"old-check": planRecord(checkSource("old-check")),
-		"a-alert":   planRecord(alertSource("a-alert", "old-check")),
-	}}}
-	_, report, err := org.SyncPushWithReport(cfg, continueOpts("investigation_plan"))
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"cloud_sensor":     SyncHiveConfigData{"bad": {Data: Dict{"n": "bad"}, UsrMtd: UsrMtd{Enabled: true}}},
+		"external_adapter": SyncHiveConfigData{"a": {Data: Dict{"src": "hive://cloud_sensor/bad"}, UsrMtd: UsrMtd{Enabled: true}}},
+	}}
+	_, report, err := org.SyncPushWithReport(cfg, continueOpts("cloud_sensor", "external_adapter"))
 	require.NoError(t, err)
 	require.Empty(t, log.list())
-	require.Equal(t, []SyncSkippedRecord{{Hive: "investigation_plan", Key: "a-alert", Operation: SyncRecordUpdate,
-		DependsOn: []string{"investigation_plan/old-check"}}}, report.Skipped)
-	require.Equal(t, "kind: alert\nname: a-alert\n", ms.HiveStore["investigation_plan/"+testOID]["a-alert"].Data["yaml"], "the stored version is left as it was")
+	require.Equal(t, []SyncSkippedRecord{{Hive: "external_adapter", Key: "a", Operation: SyncRecordUpdate,
+		DependsOn: []string{"cloud_sensor/bad"}}}, report.Skipped)
+	require.Equal(t, "none", ms.HiveStore["external_adapter/"+testOID]["a"].Data["src"], "the stored version is left as it was")
 }
 
 // A failure that is not a verdict on the record still stops the push.
@@ -501,11 +485,11 @@ func TestSyncPushReportSummaryIsBounded(t *testing.T) {
 	r := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{{Hive: "h", Key: "s", DependsOn: []string{"h/0"}}}}
 	many := SyncSkippedRecord{Hive: "h", Key: "pack"}
 	for i := 0; i < 3000; i++ {
-		many.DependsOn = append(many.DependsOn, fmt.Sprintf("investigation_plan/t%04d", i))
+		many.DependsOn = append(many.DependsOn, fmt.Sprintf("lookup/t%04d", i))
 	}
 	one := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{many}}
-	require.Equal(t, "0 record(s) refused and 1 skipped: h/pack skipped (depends on investigation_plan/t0000, investigation_plan/t0001, "+
-		"investigation_plan/t0002, investigation_plan/t0003, investigation_plan/t0004, +2995 more)", one.Summary())
+	require.Equal(t, "0 record(s) refused and 1 skipped: h/pack skipped (depends on lookup/t0000, lookup/t0001, "+
+		"lookup/t0002, lookup/t0003, lookup/t0004, +2995 more)", one.Summary())
 	for i := 0; i < maxSummaryRecords+5; i++ {
 		r.Refused = append(r.Refused, SyncRefusedRecord{Hive: "h", Key: fmt.Sprint(i), Code: "INVALID", Error: "bad"})
 	}
@@ -541,21 +525,21 @@ func TestSyncPushRefusalThenFailureNamesBoth(t *testing.T) {
 	require.Contains(t, err.Error(), "cloudsec_query/a refused (INVALID)")
 }
 
-// A forced push keeps a record that a held record still calls, reports a
+// A forced push keeps a record that a held record still uses, reports a
 // refused removal, and removes the rest.
 func TestSyncPushContinueForcedRemovals(t *testing.T) {
 	ms, org := setupMock(t)
-	ms.HiveStore["investigation_plan/"+testOID] = map[string]HiveData{
-		// a-alert stays (its update is refused) and its stored version calls y-check.
-		"a-alert":  {Data: Dict{"yaml": alertSource("a-alert", "y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-a"}},
-		"y-check":  {Data: Dict{"yaml": checkSource("y-check")}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-y"}},
-		"stuck":    {Data: Dict{"yaml": "kind: alert\nname: stuck\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-s"}},
-		"gone":     {Data: Dict{"yaml": "kind: alert\nname: gone\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-g"}},
-		"vanished": {Data: Dict{"yaml": "kind: alert\nname: vanished\n"}, UsrMtd: UsrMtd{Enabled: true}, SysMtd: SysMtd{Etag: "e-v"}},
+	ms.HiveStore["cloud_sensor/"+testOID] = map[string]HiveData{
+		// a-user stays (its update is refused) and its stored version uses y-used.
+		"a-user":   {Data: Dict{"src": "hive://cloud_sensor/y-used"}, UsrMtd: UsrMtd{Enabled: true}},
+		"y-used":   {Data: Dict{"n": "y"}, UsrMtd: UsrMtd{Enabled: true}},
+		"stuck":    {Data: Dict{"n": "stuck"}, UsrMtd: UsrMtd{Enabled: true}},
+		"gone":     {Data: Dict{"n": "gone"}, UsrMtd: UsrMtd{Enabled: true}},
+		"vanished": {Data: Dict{"n": "vanished"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	log := &hiveReplyLog{}
-	log.install(ms, []string{"investigation_plan"}, func(method, hive, key string) (int, string) {
-		if (method == http.MethodPost && key == "a-alert") || (method == http.MethodDelete && key == "stuck") {
+	log.install(ms, []string{"cloud_sensor"}, func(method, hive, key string) (int, string) {
+		if (method == http.MethodPost && key == "a-user") || (method == http.MethodDelete && key == "stuck") {
 			return http.StatusBadRequest, refusalBody(hive, key)
 		}
 		if method == http.MethodDelete && key == "vanished" {
@@ -564,36 +548,36 @@ func TestSyncPushContinueForcedRemovals(t *testing.T) {
 		}
 		return 0, ""
 	})
-	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"investigation_plan": SyncHiveConfigData{
-		"a-alert": planRecord("kind: alert\nname: a-alert\n"),
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"cloud_sensor": SyncHiveConfigData{
+		"a-user": {Data: Dict{"src": "none"}, UsrMtd: UsrMtd{Enabled: true}},
 	}}}
-	opts := continueOpts("investigation_plan")
+	opts := continueOpts("cloud_sensor")
 	opts.IsForce = true
 	ops, report, err := org.SyncPushWithReport(cfg, opts)
 	require.NoError(t, err)
-	require.Equal(t, []string{"DELETE investigation_plan/gone"}, log.list())
-	require.Contains(t, opNames(ops), "investigation_plan/vanished add=false rm=true", "a record already gone counts as removed")
+	require.Equal(t, []string{"DELETE cloud_sensor/gone"}, log.list())
+	require.Contains(t, opNames(ops), "cloud_sensor/vanished add=false rm=true", "a record already gone counts as removed")
 	require.Equal(t, []SyncRefusedRecord{
-		{Hive: "investigation_plan", Key: "a-alert", Operation: SyncRecordUpdate, Code: "INVALID", Error: "lc_error_code:INVALID - investigation_plan/a-alert: invalid record"},
-		{Hive: "investigation_plan", Key: "stuck", Operation: SyncRecordRemove, Code: "INVALID", Error: "lc_error_code:INVALID - investigation_plan/stuck: invalid record"},
+		{Hive: "cloud_sensor", Key: "a-user", Operation: SyncRecordUpdate, Code: "INVALID", Error: "lc_error_code:INVALID - cloud_sensor/a-user: invalid record"},
+		{Hive: "cloud_sensor", Key: "stuck", Operation: SyncRecordRemove, Code: "INVALID", Error: "lc_error_code:INVALID - cloud_sensor/stuck: invalid record"},
 	}, report.Refused)
 	require.Equal(t, []SyncSkippedRecord{
-		{Hive: "investigation_plan", Key: "y-check", Operation: SyncRecordRemove, DependsOn: []string{"investigation_plan/a-alert"}},
+		{Hive: "cloud_sensor", Key: "y-used", Operation: SyncRecordRemove, DependsOn: []string{"cloud_sensor/a-user"}},
 	}, report.Skipped)
-	require.Contains(t, ms.HiveStore["investigation_plan/"+testOID], "y-check")
+	require.Contains(t, ms.HiveStore["cloud_sensor/"+testOID], "y-used")
 }
 
 // A dry run writes nothing, so it has nothing to report.
 func TestSyncPushContinueDryRunReportsNothing(t *testing.T) {
 	ms, org := setupMock(t)
-	(&hiveReplyLog{}).install(ms, []string{"investigation_plan"}, func(method, hive, key string) (int, string) {
-		return http.StatusBadRequest, legacyRefusalBody
+	(&hiveReplyLog{}).install(ms, []string{"cloud_sensor"}, func(method, hive, key string) (int, string) {
+		return http.StatusBadRequest, codedRefusalBody
 	})
-	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"investigation_plan": SyncHiveConfigData{
-		"old-check": planRecord(checkSource("old-check")),
-		"a-alert":   planRecord(alertSource("a-alert", "old-check")),
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"cloud_sensor": SyncHiveConfigData{
+		"bad":  {Data: Dict{"n": "bad"}, UsrMtd: UsrMtd{Enabled: true}},
+		"uses": {Data: Dict{"src": "hive://cloud_sensor/bad"}, UsrMtd: UsrMtd{Enabled: true}},
 	}}}
-	opts := continueOpts("investigation_plan")
+	opts := continueOpts("cloud_sensor")
 	opts.IsDryRun = true
 	ops, report, err := org.SyncPushWithReport(cfg, opts)
 	require.NoError(t, err)
@@ -609,15 +593,15 @@ func TestRecordRefusal(t *testing.T) {
 		refused bool
 		code    string
 	}{
-		{"hive reason code", 400, legacyRefusalBody, true, "legacy_template_format"},
+		{"hive reason code", 400, codedRefusalBody, true, "old_format"},
 		{"api code only", 400, `{"error":"lc_error_code:INVALID - dr-general/x: invalid rule","retry":false}`, true, "INVALID"},
 		{"no retry field", 400, `{"error":"lc_error_code:INVALID - x/y: bad"}`, true, "INVALID"},
 		{"policy envelope", 400, `{"error_code":"policy_enum","error":"unsupported field value","path":"/autonomy/x"}`, true, "policy_enum"},
 		{"unprocessable", 422, `{"error":"lc_error_code:INVALID - x/y: bad"}`, true, "INVALID"},
 		{"bracket later in text is not a code", 400, `{"error":"lc_error_code:INVALID - x/y: value [a_b] not allowed"}`, true, "INVALID"},
 		{"bracket after a later colon is not a code", 400, `{"error":"lc_error_code:INVALID - x/y: field foo: [bar] wrong"}`, true, "INVALID"},
-		{"permission at the gateway", 403, `{"error":"lc_error_code:UNAUTHORIZED - access to oid requires investigation_plan.set"}`, false, ""},
-		{"permission in the hive", 400, `{"error":"lc_error_code:UNAUTHORIZED - x/y: needs investigation_plan.activate","retry":false}`, false, ""},
+		{"permission at the gateway", 403, `{"error":"lc_error_code:UNAUTHORIZED - access to oid requires cloudsec.set"}`, false, ""},
+		{"permission in the hive", 400, `{"error":"lc_error_code:UNAUTHORIZED - x/y: needs cloudsec.set","retry":false}`, false, ""},
 		{"concurrent writer", 400, `{"error":"lc_error_code:ETAG_MISMATCH - x/y","retry":false}`, false, ""},
 		{"hive rate limit", 400, `{"error":"lc_error_code:RATE_LIMIT_EXCEEDED","retry":false}`, false, ""},
 		{"unknown hive", 400, `{"error":"lc_error_code:UNKNOWN_HIVE - nope","retry":false}`, false, ""},
@@ -646,19 +630,9 @@ func TestRecordRefusal(t *testing.T) {
 	require.False(t, refused, "only an API answer can refuse a record")
 }
 
-func TestInvestigationRecordRefs(t *testing.T) {
-	checks, packs := investigationRecordRefs(Dict{"yaml": "kind: alert\ngather:\n  a:\n    use: template:c1\n  b:\n    use: p1\n  c:\n    use: p1\n" +
-		"on_lease_end:\n  check: template:c2\n"})
-	require.Equal(t, []string{"c1", "c2"}, checks)
-	require.Equal(t, []string{"p1"}, packs)
-	require.Equal(t, []string{"investigation_pack/p1", "investigation_plan/c1", "investigation_plan/c2", "secret/k"},
-		recordReferences("investigation_plan", "self", Dict{"yaml": "kind: alert\ngather:\n  a:\n    use: template:c1\n  b:\n    use: p1\n" +
-			"  c:\n    use: template:self\n    args: {key: \"hive://secret/k\"}\non_lease_end:\n  check: template:c2\n"}))
+func TestRecordReferences(t *testing.T) {
 	require.Equal(t, []string{"lookup/l", "secret/s"}, recordReferences("dr-general", "r", Dict{
 		"detect": Dict{"resource": "hive://lookup/l"}, "respond": []interface{}{map[string]interface{}{"k": "[[hive://secret/s]]"}},
 		"self": "hive://dr-general/r",
 	}))
-	checks, packs = investigationRecordRefs(Dict{"yaml": ":\n\t- not yaml {"})
-	require.Empty(t, checks)
-	require.Empty(t, packs)
 }

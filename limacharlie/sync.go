@@ -66,8 +66,8 @@ type SyncOptions struct {
 	IncludeLoader         IncludeLoaderCB `json:"-"`
 
 	// ContinuePastRefusedRecords makes SyncPush go on past a hive record the
-	// API refuses (a verdict on that record, such as a template in a format
-	// the hive no longer accepts) instead of stopping there. The records it
+	// API refuses (a verdict on that record, such as data in a format the
+	// hive does not accept) instead of stopping there. The records it
 	// did not apply, refused ones and the ones that depend on them, are
 	// listed by SyncPushWithReport; SyncPush returns a
 	// *SyncRecordsNotAppliedError naming them. Any other failure still stops
@@ -97,12 +97,6 @@ var KnownHives = []string{
 	"sop",
 	"app_control_policy",
 	"app_control_rule",
-	// Investigation Engine, in apply order: the settings record first (a pack
-	// write by an API key needs the tag it carries), then the packs of shared
-	// checks, then the templates that use them. Removals run in reverse.
-	"investigation_policy",
-	"investigation_pack",
-	"investigation_plan",
 	// Cloud Security. Providers come before the records that use them, and
 	// syncHive applies hives in this order.
 	"cloudsec_provider",
@@ -118,8 +112,8 @@ var KnownHives = []string{
 }
 
 // SyncAll selects all supported hives for export/apply. Force deletion still
-// visits only hives explicitly present in the input configuration; omit an
-// investigation hive to leave it untouched, or supply an empty map to clear it.
+// visits only hives explicitly present in the input configuration; omit a
+// hive to leave it untouched, or supply an empty map to clear it.
 func SyncAll() SyncOptions {
 	return SyncOptions{
 		SyncDRRules:          true,
@@ -130,37 +124,34 @@ func SyncAll() SyncOptions {
 		SyncOrgValues:        true,
 		SyncInstallationKeys: true,
 		SyncHives: map[string]bool{
-			"acl":                  true,
-			"dr-general":           true,
-			"dr-managed":           true,
-			"dr-service":           true,
-			"fp":                   true,
-			"cloud_sensor":         true,
-			"extension_config":     true,
-			"yara":                 true,
-			"secret":               true,
-			"lookup":               true,
-			"query":                true,
-			"playbook":             true,
-			"ai_agent":             true,
-			"ai_skill":             true,
-			"ai_memory":            true,
-			"external_adapter":     true,
-			"org_notes":            true,
-			"sop":                  true,
-			"app_control_policy":   true,
-			"app_control_rule":     true,
-			"investigation_policy": true,
-			"investigation_pack":   true,
-			"investigation_plan":   true,
-			"cloudsec_provider":    true,
-			"cloudsec_policy":      true,
-			"cloudsec_query":       true,
-			"cloudsec_code_rule":   true,
-			"mailsec_provider":     true,
-			"mailsec_policy":       true,
-			"dr-mail":              true,
-			"host_posture_rule":    true,
+			"acl":                true,
+			"dr-general":         true,
+			"dr-managed":         true,
+			"dr-service":         true,
+			"fp":                 true,
+			"cloud_sensor":       true,
+			"extension_config":   true,
+			"yara":               true,
+			"secret":             true,
+			"lookup":             true,
+			"query":              true,
+			"playbook":           true,
+			"ai_agent":           true,
+			"ai_skill":           true,
+			"ai_memory":          true,
+			"external_adapter":   true,
+			"org_notes":          true,
+			"sop":                true,
+			"app_control_policy": true,
+			"app_control_rule":   true,
+			"cloudsec_provider":  true,
+			"cloudsec_policy":    true,
+			"cloudsec_query":     true,
+			"cloudsec_code_rule": true,
+			"mailsec_provider":   true,
+			"mailsec_policy":     true,
+			"dr-mail":            true,
+			"host_posture_rule":  true,
 		},
 	}
 }
