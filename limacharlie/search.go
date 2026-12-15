@@ -533,13 +533,25 @@ func (org *Organization) InitiateSearchWithContext(ctx context.Context, req Sear
 	// The failure is reported in the body of a 200, so it has to be checked
 	// here or it reads as a search with no results.
 	if resp.Error != "" {
-		return "", fmt.Errorf("failed to initiate search: %s", resp.Error)
+		return "", &searchReportedError{context: "failed to initiate search: ", msg: resp.Error}
 	}
 	if resp.QueryID == "" {
 		return "", fmt.Errorf("search submission returned no query id")
 	}
 	return resp.QueryID, nil
 }
+
+// searchReportedError is a search failure the Search API reported in the body
+// of a 200 rather than with an error status. Its text is context followed by
+// the server's message, the same text these failures have always had; the
+// type only keeps the message apart, so the LCQL calls can report parser
+// positions in the caller's query (see relocateLCQLSearchError).
+type searchReportedError struct {
+	context string
+	msg     string
+}
+
+func (e *searchReportedError) Error() string { return e.context + e.msg }
 
 // PollSearch asks once for a page of a search and returns whatever the server
 // says, complete or not.
@@ -599,7 +611,7 @@ func (org *Organization) FetchSearchPage(ctx context.Context, queryID, token str
 			return nil, err
 		}
 		if page.Error != "" {
-			return nil, fmt.Errorf("search %s failed: %s", queryID, page.Error)
+			return nil, &searchReportedError{context: fmt.Sprintf("search %s failed: ", queryID), msg: page.Error}
 		}
 		if page.Completed {
 			return page, nil
