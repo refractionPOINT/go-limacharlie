@@ -364,7 +364,7 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 	for request.nRetries > 0 {
 		var statusCode int
 		statusCode, err = c.request(ctx, verb, path, request)
-		if err == nil && statusCode == http.StatusOK {
+		if err == nil && isSuccessStatus(statusCode) {
 			break
 		}
 		request.nRetries--
@@ -430,6 +430,14 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 		}
 	}
 	return err
+}
+
+// isSuccessStatus reports whether an HTTP status means the request succeeded:
+// any 2xx. Services answer a create with 201 Created (the ai-sessions manager
+// does for a new session); reading that as a failure reports an error for work
+// that was done, and the retry loop then repeats it.
+func isSuccessStatus(statusCode int) bool {
+	return statusCode >= 200 && statusCode < 300
 }
 
 func waitForRetry(ctx context.Context, delay time.Duration) error {
@@ -592,7 +600,7 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != 200 {
+	if !isSuccessStatus(resp.StatusCode) {
 		// The API gateway returns error details in the body.
 		errorStr := ""
 		if errorDetails, err := io.ReadAll(resp.Body); err == nil {
