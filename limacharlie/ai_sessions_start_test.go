@@ -462,6 +462,54 @@ func TestAISessions_StartSession_UnauthorizedRefreshResendKeepsKey(t *testing.T)
 	require.Equal(t, sentKey(t, reqs[0]), resp["idempotent_key"])
 }
 
+// A 401 to a token the call fetched itself (the client had none) is a refusal:
+// no second token is fetched and nothing is resent.
+func TestAISessions_StartSession_UnauthorizedAfterFreshTokenIsNotResent(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.jwtAnswer = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jwt":"fresh.jwt.signature"}`))
+	}
+	s.answer = func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"not authorized","code":"unauthorized"}`))
+	}
+	_, err := s.orgWithJWT(t, "00000000-0000-4000-8000-0000000000aa", "").AI().StartSession(context.Background(), "my-agent", nil)
+	require.Error(t, err)
+	var startErr *AISessionStartError
+	require.True(t, errors.As(err, &startErr), "%v", err)
+	require.Equal(t, http.StatusUnauthorized, startErr.HTTPStatus)
+
+	req := s.onlyStart(t)
+	require.Equal(t, "Bearer fresh.jwt.signature", req.auth)
+	require.Equal(t, 1, s.jwtCallCount(), "a token fetched for this call must not be fetched again after a 401")
+}
+
+// A cached token that is refused is refreshed once and resent, and if the new
+// token is refused too, that 401 is returned without a third attempt.
+func TestAISessions_StartSession_UnauthorizedAfterRefreshOfCachedTokenStops(t *testing.T) {
+	s := newStartRouteServer(t)
+	s.jwtAnswer = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"jwt":"fresh.jwt.signature"}`))
+	}
+	s.answer = func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"not authorized","code":"unauthorized"}`))
+	}
+	_, err := s.org(t, "00000000-0000-4000-8000-0000000000aa").AI().StartSession(context.Background(), "my-agent", nil)
+	var startErr *AISessionStartError
+	require.True(t, errors.As(err, &startErr), "%v", err)
+	require.Equal(t, http.StatusUnauthorized, startErr.HTTPStatus)
+
+	reqs := s.requests()
+	require.Len(t, reqs, 2)
+	require.Equal(t, 1, s.jwtCallCount())
+	require.Equal(t, sentKey(t, reqs[0]), sentKey(t, reqs[1]))
+}
+
 // A 429 is resent with the same idempotent key, so the resend can never start
 // a second session.
 func TestAISessions_StartSession_RateLimitResendKeepsKey(t *testing.T) {
