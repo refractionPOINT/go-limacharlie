@@ -265,11 +265,11 @@ func TestSyncFetchSkipsUnknownHiveWithAndWithoutOption(t *testing.T) {
 		t.Run(fmt.Sprintf("skip_unauthorized=%v", skipUnauthorized), func(t *testing.T) {
 			r := require.New(t)
 			org := newHiveFetchOrg(t, map[string]hiveReply{
-				"investigation_policy": {http.StatusBadRequest, unknownHiveBody},
-				"investigation_plan":   {http.StatusBadRequest, unknownHiveBody},
+				"mailsec_provider": {http.StatusBadRequest, unknownHiveBody},
+				"mailsec_policy":   {http.StatusBadRequest, unknownHiveBody},
 			})
 			opts := SyncOptions{
-				SyncHives:             map[string]bool{"yara": true, "investigation_policy": true, "investigation_plan": true, "lookup": true},
+				SyncHives:             map[string]bool{"yara": true, "mailsec_provider": true, "mailsec_policy": true, "lookup": true},
 				SkipUnauthorizedHives: skipUnauthorized,
 			}
 
@@ -278,10 +278,10 @@ func TestSyncFetchSkipsUnknownHiveWithAndWithoutOption(t *testing.T) {
 			r.Len(cfg.Hives, 2)
 			r.Contains(cfg.Hives, "yara")
 			r.Contains(cfg.Hives, "lookup")
-			r.NotContains(cfg.Hives, "investigation_policy")
+			r.NotContains(cfg.Hives, "mailsec_provider")
 			r.Len(report.SkippedHives, 2)
-			r.Equal("investigation_plan", report.SkippedHives[0].Hive, "sorted by hive name")
-			r.Equal("investigation_policy", report.SkippedHives[1].Hive)
+			r.Equal("mailsec_policy", report.SkippedHives[0].Hive, "sorted by hive name")
+			r.Equal("mailsec_provider", report.SkippedHives[1].Hive)
 			for _, s := range report.SkippedHives {
 				r.Equal(SyncSkipReasonUnknownHive, s.Reason)
 				r.Empty(s.Permission)
@@ -300,10 +300,10 @@ func TestSyncFetchSkipsUnknownHiveWithAndWithoutOption(t *testing.T) {
 func TestSyncFetchUnauthorizedStrictAndReasonsMixed(t *testing.T) {
 	r := require.New(t)
 	org := newHiveFetchOrg(t, map[string]hiveReply{
-		"host_posture_rule":    {http.StatusBadRequest, hostPostureDenied},
-		"investigation_policy": {http.StatusBadRequest, unknownHiveBody},
+		"host_posture_rule": {http.StatusBadRequest, hostPostureDenied},
+		"mailsec_policy":    {http.StatusBadRequest, unknownHiveBody},
 	})
-	hives := map[string]bool{"yara": true, "host_posture_rule": true, "investigation_policy": true}
+	hives := map[string]bool{"yara": true, "host_posture_rule": true, "mailsec_policy": true}
 
 	_, report, err := org.SyncFetchWithReport(SyncOptions{SyncHives: hives})
 	r.Error(err, "unauthorized stays fatal without the option")
@@ -317,7 +317,7 @@ func TestSyncFetchUnauthorizedStrictAndReasonsMixed(t *testing.T) {
 	r.Equal("host_posture_rule", report.SkippedHives[0].Hive)
 	r.Equal(SyncSkipReasonUnauthorized, report.SkippedHives[0].Reason)
 	r.Equal("host_posture.get", report.SkippedHives[0].Permission)
-	r.Equal("investigation_policy", report.SkippedHives[1].Hive)
+	r.Equal("mailsec_policy", report.SkippedHives[1].Hive)
 	r.Equal(SyncSkipReasonUnknownHive, report.SkippedHives[1].Reason)
 }
 
@@ -351,13 +351,13 @@ func TestSyncFetchUnknownHiveOnlyOnStructuredCode(t *testing.T) {
 func TestSyncPushUnknownHiveWithRecordsStillFails(t *testing.T) {
 	r := require.New(t)
 	org := newHiveFetchOrg(t, map[string]hiveReply{
-		"investigation_policy": {http.StatusBadRequest, unknownHiveBody},
+		"mailsec_policy": {http.StatusBadRequest, unknownHiveBody},
 	})
 	_, err := org.syncHive(orgSyncHives{
-		"investigation_policy": {
+		"mailsec_policy": {
 			"rec": {Data: map[string]interface{}{"a": "b"}, UsrMtd: UsrMtd{Enabled: true}},
 		},
-	}, SyncOptions{SyncHives: map[string]bool{"investigation_policy": true}, SkipUnauthorizedHives: true}, nil)
+	}, SyncOptions{SyncHives: map[string]bool{"mailsec_policy": true}, SkipUnauthorizedHives: true}, nil)
 	r.Error(err)
 	r.Contains(err.Error(), "UNKNOWN_HIVE")
 }

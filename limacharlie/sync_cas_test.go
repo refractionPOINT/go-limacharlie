@@ -3,69 +3,18 @@ package limacharlie
 import (
 	"bytes"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestInvestigationSyncFixture(t *testing.T) {
-	raw, err := os.ReadFile("testdata/investigation/policy-plan.yaml")
-	require.NoError(t, err)
-	var cfg OrgConfig
-	require.NoError(t, yaml.Unmarshal(raw, &cfg))
-	cfg.Version = OrgConfigLatestVersion
-	for _, h := range investigationSyncHives {
-		require.Contains(t, KnownHives, h)
-		require.True(t, SyncAll().SyncHives[h])
-	}
-	// Exercise opaque fields and all user metadata, including a disabled record.
-	rec := cfg.Hives["investigation_policy"]["default"]
-	rec.Data["future_field"] = Dict{"identity": "fictional", "triggers": []string{"fictional"}}
-	rec.UsrMtd.Expiry = 1900000000
-	rec.UsrMtd.Comment = "fictional IaC"
-	rec.UsrMtd.Enabled = false
-	cfg.Hives["investigation_policy"]["default"] = rec
-	ms, org := setupMock(t)
-	opts := SyncOptions{SyncHives: map[string]bool{"investigation_policy": true, "investigation_pack": true, "investigation_plan": true}}
-	_, err = org.SyncPush(cfg, opts)
-	require.NoError(t, err)
-	// Change an existing record, exercising the native version read/write path.
-	rec.Data["future_field"] = "updated"
-	cfg.Hives["investigation_policy"]["default"] = rec
-	_, err = org.SyncPush(cfg, opts)
-	require.NoError(t, err)
-	got, err := org.SyncFetch(opts)
-	require.NoError(t, err)
-	a, err := yaml.Marshal(cfg.Hives)
-	require.NoError(t, err)
-	b, err := yaml.Marshal(got.Hives)
-	require.NoError(t, err)
-	require.Equal(t, string(a), string(b))
-	require.False(t, strings.Contains(string(b), "sys_mtd"))
-	require.False(t, strings.Contains(string(b), "etag"))
-	// Force deletion is limited to the selected hive and selected tags.
-	ms.HiveStore["investigation_policy/"+testOID]["keep"] = HiveData{Data: Dict{"x": true}, UsrMtd: UsrMtd{Tags: []string{"other"}}}
-	opts.IsForce = true
-	opts.Tags = []string{"fictional-iac"}
-	opts.SyncHives["investigation_plan"] = false
-	cfg.Hives["investigation_policy"] = map[string]SyncHiveData{}
-	cfg.Hives["investigation_plan"] = map[string]SyncHiveData{}
-	_, err = org.SyncPush(cfg, opts)
-	require.NoError(t, err)
-	require.NotContains(t, ms.HiveStore["investigation_policy/"+testOID], "default")
-	require.Contains(t, ms.HiveStore["investigation_policy/"+testOID], "keep")
-	require.Contains(t, ms.HiveStore["investigation_plan/"+testOID], "fictional-triage")
-}
-
 // The listing is the diff baseline, not a later Get of the changed record.
-func TestInvestigationSyncNativeCASConflict(t *testing.T) {
-	for _, hive := range investigationSyncHives {
+func TestSyncNativeCASConflict(t *testing.T) {
+	for _, hive := range OptInSyncHives {
 		t.Run(hive, func(t *testing.T) {
 			ms, org := setupMock(t)
 			key := hive + "/" + testOID
@@ -101,44 +50,23 @@ func TestInvestigationSyncNativeCASConflict(t *testing.T) {
 	}
 }
 
-func TestInvestigationSyncNativeCreateAndMetadataOnly(t *testing.T) {
+func TestSyncNativeCASCreateAndUpdate(t *testing.T) {
 	ms, org := setupMock(t)
-	for _, hive := range investigationSyncHives {
+	for _, hive := range OptInSyncHives {
 		ha := HiveArgs{HiveName: hive, PartitionKey: testOID, Key: "default"}
-		// Missing-record create follows native semantics, with an empty ETag.
 		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "original"}}, ""))
-		cfg := OrgConfig{Version: 3, Hives: orgSyncHives{hive: {"default": {UsrMtd: UsrMtd{Enabled: true, Comment: "metadata only"}}}}}
-		_, err := org.SyncPush(cfg, SyncOptions{SyncHives: map[string]bool{hive: true}})
-		require.NoError(t, err)
+		// A second create does not overwrite the record.
+		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, ""), "ETAG_MISMATCH")
 		record := ms.HiveStore[hive+"/"+testOID]["default"]
 		require.Equal(t, "original", record.Data["keep"])
-		require.Equal(t, "metadata only", record.UsrMtd.Comment)
 		// A stale version fails; the current one succeeds.
 		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, "stale"), "ETAG_MISMATCH")
 		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}}, record.SysMtd.Etag))
 	}
 }
 
-func TestInvestigationSyncAllForceOmittedHivesUntouched(t *testing.T) {
-	ms, org := setupMock(t)
-	for _, h := range investigationSyncHives {
-		ms.HiveStore[h+"/"+testOID] = map[string]HiveData{"default": {Data: Dict{"keep": true}}}
-	}
-	// SyncAll selects exports, but force deletion only visits config-present hives.
-	opts := SyncAll()
-	opts.IsForce = true
-	_, err := org.SyncPush(OrgConfig{Version: 3, Hives: orgSyncHives{"fp": {}}}, opts)
-	require.NoError(t, err)
-	for _, h := range investigationSyncHives {
-		require.Contains(t, ms.HiveStore[h+"/"+testOID], "default")
-	}
-}
-
-func TestInvestigationSyncOtherHiveWriteProtocolUnchanged(t *testing.T) {
+func TestSyncNonCASHiveWriteProtocol(t *testing.T) {
 	for _, hive := range KnownHives {
-		if isInvestigationSyncHive(hive) {
-			continue
-		}
 		t.Run(hive, func(t *testing.T) {
 			ms, org := setupMock(t)
 			posts := make(chan url.Values, 3)
@@ -195,8 +123,8 @@ func TestInvestigationSyncOtherHiveWriteProtocolUnchanged(t *testing.T) {
 
 // A timeout can hide a committed write. Replaying its old ETag must not
 // report a conflict unless the desired state differs or cannot be verified.
-func TestInvestigationSyncTimeoutReadback(t *testing.T) {
-	for _, hive := range investigationSyncHives {
+func TestSyncCASTimeoutReadback(t *testing.T) {
+	for _, hive := range OptInSyncHives {
 		for _, scenario := range []string{"committed", "data changed", "metadata changed", "read denied"} {
 			t.Run(hive+"/"+scenario, func(t *testing.T) {
 				t.Parallel()

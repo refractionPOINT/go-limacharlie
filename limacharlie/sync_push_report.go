@@ -27,14 +27,14 @@ import (
 // A record that depends on a record refused or skipped earlier in the push is
 // not written either, and is reported as skipped. The dependencies sync knows
 // are:
-//   - an investigation_plan record calls checks (`use: template:<name>`,
-//     `check: template:<name>`) and uses packs (any other `use: <name>`);
+//   - a workflow_policy record names records by plain slug (see
+//     workflowPolicyReferences);
 //   - any hive record names another one with a `hive://<hive>/<key>` string.
 //
 // Hives are applied in KnownHives order, which puts the records that others
 // use first, so the record used is usually reached before the one using it;
-// a reference to a record of a hive applied later, or between checks that
-// call each other, is not caught, and the hive judges it. The
+// a reference to a record applied later (of a later hive, or later by name in
+// the same hive) is not caught, and the hive judges it. The
 // secret, yara and lookup records are the exception: the sections before the
 // hives (extensions, D&R rules, outputs and so on) use them too, and sync
 // cannot tell which, so a refused write of one of those still stops the push,
@@ -61,7 +61,7 @@ type SyncRefusedRecord struct {
 	// Operation is SyncRecordAdd, SyncRecordUpdate or SyncRecordRemove.
 	Operation string `json:"operation"`
 	// Code is the most specific code the API gave: the hive's own code when
-	// the message starts with one (`[legacy_template_format] ...`) or the
+	// the message starts with one (`[some_reason] ...`) or the
 	// validation envelope names one (`policy_enum`), else the API error code
 	// (`INVALID`).
 	Code string `json:"code"`
@@ -304,24 +304,14 @@ func workflowPolicyReferences(key string, data map[string]interface{}) []string 
 }
 
 // recordReferences returns, as "<hive>/<key>" sorted and without duplicates,
-// the records that record hive/key uses: the checks an investigation_plan
-// record calls and the packs it uses, what a workflow_policy record names by
-// plain slug (workflowPolicyReferences), and every hive://<hive>/<key> its
+// the records that record hive/key uses: what a workflow_policy record names
+// by plain slug (workflowPolicyReferences), and every hive://<hive>/<key> its
 // data names. A record never depends on itself.
 func recordReferences(hive, key string, data map[string]interface{}) []string {
 	seen := map[string]bool{}
 	add := func(ref string) {
 		if ref != hive+"/"+key {
 			seen[ref] = true
-		}
-	}
-	if hive == investigationPlanHive {
-		checks, packs := investigationRecordRefs(data)
-		for _, c := range checks {
-			add(investigationPlanHive + "/" + c)
-		}
-		for _, p := range packs {
-			add(investigationPackHive + "/" + p)
 		}
 	}
 	if hive == WorkflowPolicyHive {
@@ -369,7 +359,7 @@ var lcErrorCodeRe = regexp.MustCompile(`^lc_error_code:([A-Za-z0-9_]+)(?:\s+-\s+
 
 // hiveReasonCodeRe reads the hive's own code at the start of the message
 // after the API code, or right after its "<hive>/<key>: " prefix:
-// "investigation_plan/x: [legacy_template_format] ...".
+// "cloudsec_query/x: [some_reason] ...".
 var hiveReasonCodeRe = regexp.MustCompile(`^(?:[^:]*: )?\[([a-z][a-z0-9_]*)\]`)
 
 // verdictCodes are the API error codes that judge a record's content. Every
