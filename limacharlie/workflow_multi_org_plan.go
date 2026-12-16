@@ -2,8 +2,10 @@ package limacharlie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -60,7 +62,7 @@ type WorkflowOrgTargetPlan struct {
 	Issues      []WorkflowIssue `json:"issues"`
 }
 
-// WorkflowOrgBudget compares a for_each_org step's units with the
+// WorkflowOrgBudget compares the proposed run's units with the
 // controller's monthly run limits.
 type WorkflowOrgBudget struct {
 	OrganizationLimit int64 `json:"organization_limit"`
@@ -104,9 +106,8 @@ type WorkflowOrgDispatchPlan struct {
 	// nil when the step needs remote_workflows instead, or when they could
 	// not be read (see Unknowns).
 	RequiredGrants []string `json:"required_grants,omitempty"`
-	// MaxUnits is the most run units the step can count: one per target a
-	// for_each_org step starts. Other targeted steps are part of the run
-	// that holds them (0).
+	// MaxUnits includes the controller start for an ordinary run (one unit).
+	// A fleet coordinator instead counts one unit per target it starts.
 	MaxUnits int64 `json:"max_units"`
 	// Budget is nil when MaxUnits is 0 or the usage could not be read.
 	Budget  *WorkflowOrgBudget      `json:"budget,omitempty"`
@@ -316,8 +317,10 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 		if p.TargetsResolved {
 			p.MaxUnits = int64(len(p.OIDs))
 		}
-		p.planBudget(ctx, org)
+	} else {
+		p.MaxUnits = 1
 	}
+	p.planBudget(ctx, org)
 	p.planTargets(ctx, req, ts)
 	return p, nil
 }
@@ -328,11 +331,38 @@ func (p *WorkflowOrgDispatchPlan) resolveTargets(ts *WorkflowTargetedStep, input
 	path := "steps." + p.Step + ".organization.oid"
 	fromInput := func(ref string) (any, bool) {
 		name, ok := strings.CutPrefix(ref, "$input.")
-		if !ok || strings.Contains(name, ".") {
+		if !ok {
 			return nil, false
 		}
-		v, ok := inputs[name]
-		return v, ok
+		root, path, nested := strings.Cut(name, ".")
+		v, exists := inputs[root]
+		if !exists || !nested {
+			return v, exists
+		}
+		// Walk the wire representation so typed slices, Dict and structs
+		// resolve like the corresponding JSON in a real start request.
+		encoded, err := json.Marshal(v)
+		if err != nil || json.Unmarshal(encoded, &v) != nil {
+			return nil, true
+		}
+		for _, key := range strings.Split(path, ".") {
+			switch value := v.(type) {
+			case map[string]any:
+				v, exists = value[key]
+				if !exists {
+					return nil, true
+				}
+			case []any:
+				i, err := strconv.Atoi(key)
+				if err != nil || i < 0 || i >= len(value) || strconv.Itoa(i) != key {
+					return nil, true
+				}
+				v = value[i]
+			default:
+				return nil, true
+			}
+		}
+		return v, true
 	}
 	unresolved := func(ref string) {
 		p.unknown(path, "targets_unresolved", "the targets come from "+ref+", known only when the run gets there; they are frozen when the step is approved")

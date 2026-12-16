@@ -137,16 +137,29 @@ func ParseWorkflowForEachOrgOutput(raw json.RawMessage) (*WorkflowForEachOrgOutp
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("the for_each_org output is not an object of the expected shape")
 	}
-	if out.Count < 0 || out.Completed < 0 || out.Failed < 0 || out.Skipped < 0 ||
-		out.Completed+out.Failed+out.Skipped != out.Count || len(out.Items) != out.Count {
-		return nil, fmt.Errorf("the for_each_org output's counts do not match its items")
+	if out.Count < 1 || out.Count > WorkflowMaxFleetOrgs || len(out.Items) != out.Count {
+		return nil, fmt.Errorf("invalid for_each_org item count")
 	}
+	completed, failed, skipped := 0, 0, 0
 	seen := make(map[string]bool, len(out.Items))
 	for i, it := range out.Items {
 		if !ValidWorkflowOID(it.OID) || seen[it.OID] || it.State == "" {
 			return nil, fmt.Errorf("the for_each_org output's item %d is invalid", i)
 		}
 		seen[it.OID] = true
+		switch it.State {
+		case "completed":
+			completed++
+		case "skipped":
+			skipped++
+		case "failed", "blocked", "unknown", "cancelled", "expired", "denied":
+			failed++
+		default:
+			return nil, fmt.Errorf("the for_each_org output's item %d has no terminal state", i)
+		}
+	}
+	if out.Completed != completed || out.Failed != failed || out.Skipped != skipped {
+		return nil, fmt.Errorf("the for_each_org output's counts do not match its items")
 	}
 	return &out, nil
 }

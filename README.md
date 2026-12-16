@@ -343,7 +343,7 @@ plan, err := ctl.WorkflowPlanOrgDispatch(ctx, limacharlie.WorkflowOrgDispatchReq
 ```
 
 Both hives use the `workflow_policy.*` permissions (plus `secret.get` on a
-delegation's identity). Sync them with
+delegation's identity). Remote grants also require access to the enabled target policies and their secrets, including shared connections. Write the policies before their grants. Sync them with
 `WithWorkflowOrgSync(opts, fleets, delegations)`; they never join
 `SyncAll()`. `CheckWorkflowSyncConfigFor(oid, conf)` also checks them
 offline, and `WorkflowPreflight` reports a policy's missing, disabled or

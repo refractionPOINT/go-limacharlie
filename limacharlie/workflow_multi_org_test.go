@@ -245,8 +245,10 @@ func TestWorkflowOrgSyncIsOptIn(t *testing.T) {
 
 	refs := recordReferences(WorkflowPolicyHive, "hunt", map[string]interface{}{"sha256": "x", "fleets": map[string]interface{}{"customers": []interface{}{"r"}}})
 	require.Contains(t, refs, WorkflowFleetHive+"/customers")
-	refs = recordReferences(WorkflowDelegationHive, "investigate", map[string]interface{}{"identity": "hive://secret/target-key", "remote_workflows": map[string]interface{}{"respond": strings.Repeat("c", 64)}})
-	require.ElementsMatch(t, []string{"secret/target-key", WorkflowHive + "/respond"}, refs)
+	for _, remote := range []any{Dict{"respond": childSHA}, map[string]string{"respond": childSHA}, map[any]any{"respond": childSHA}, map[string]any{"respond": childSHA}} {
+		refs = recordReferences(WorkflowDelegationHive, "investigate", map[string]interface{}{"identity": "hive://secret/target-key", "remote_workflows": remote})
+		require.ElementsMatch(t, []string{"secret/target-key", WorkflowHive + "/respond", WorkflowPolicyHive + "/respond"}, refs)
+	}
 }
 
 func TestWorkflowOrgSyncConfig(t *testing.T) {
@@ -453,14 +455,17 @@ func TestParseWorkflowForEachOrgOutput(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, out.Count)
 	for name, raw := range map[string]string{
-		"counts":    `{"count":2,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `","state":"completed"}]}`,
-		"items":     `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[]}`,
-		"repeated":  `{"count":2,"completed":2,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `","state":"completed"},{"oid":"` + orgA + `","state":"completed"}]}`,
-		"bad oid":   `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"x","state":"completed"}]}`,
-		"no state":  `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `"}]}`,
-		"negative":  `{"count":0,"completed":1,"failed":-1,"skipped":0,"items":[]}`,
-		"not json":  `[`,
-		"not shape": `{"count":"1"}`,
+		"overflow":      `{"count":0,"completed":9223372036854775807,"failed":9223372036854775807,"skipped":2,"items":[]}`,
+		"wrong buckets": `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `","state":"unknown"}]}`,
+		"pending":       `{"count":1,"failed":1,"items":[{"oid":"` + orgA + `","state":"pending"}]}`,
+		"counts":        `{"count":2,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `","state":"completed"}]}`,
+		"items":         `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[]}`,
+		"repeated":      `{"count":2,"completed":2,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `","state":"completed"},{"oid":"` + orgA + `","state":"completed"}]}`,
+		"bad oid":       `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"x","state":"completed"}]}`,
+		"no state":      `{"count":1,"completed":1,"failed":0,"skipped":0,"items":[{"oid":"` + orgA + `"}]}`,
+		"negative":      `{"count":0,"completed":1,"failed":-1,"skipped":0,"items":[]}`,
+		"not json":      `[`,
+		"not shape":     `{"count":"1"}`,
 	} {
 		_, err := ParseWorkflowForEachOrgOutput(json.RawMessage(raw))
 		require.Error(t, err, name)
@@ -650,7 +655,7 @@ func TestWorkflowPlanOrgDispatchDirectStep(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"fleet_not_granted", "fleet_missing"}, issueCodes(p.Issues))
 	require.Equal(t, []string{"lc.entity.search"}, p.RequiredGrants)
-	require.Equal(t, int64(0), p.MaxUnits, "a direct targeted step is part of the root run")
+	require.Equal(t, int64(1), p.MaxUnits, "a direct targeted step includes the root run")
 	require.Equal(t, map[string]string{orgA: WorkflowOrgBlocked}, eligibility(p))
 	require.Equal(t, []string{"delegation_missing"}, issueCodes(p.Targets[0].Issues))
 
@@ -670,4 +675,51 @@ func TestWorkflowPlanOrgDispatchDirectStep(t *testing.T) {
 	require.Equal(t, []string{orgB}, p.OIDs)
 	require.Contains(t, issueCodes(p.Unknowns), "draft")
 	require.Equal(t, map[string]string{orgB: WorkflowOrgUnknown}, eligibility(p))
+}
+
+func TestWorkflowOrgNestedTargets(t *testing.T) {
+	inputs := map[string]any{"customer": Dict{"targets": []string{orgA, orgB}}}
+	var step WorkflowTargetedStep
+	step.Use = "lc"
+	step.Organization.OID = "$input.customer.targets.1"
+	p := new(WorkflowOrgDispatchPlan)
+	p.resolveTargets(&step, inputs, nil)
+	require.Equal(t, []string{orgB}, p.OIDs)
+	require.Empty(t, p.Issues)
+	step.Use = WorkflowUseForEachOrg
+	step.OIDsRef = "$input.customer.targets"
+	p = new(WorkflowOrgDispatchPlan)
+	p.resolveTargets(&step, inputs, nil)
+	require.Equal(t, []string{orgA, orgB}, p.OIDs)
+	require.Empty(t, p.Issues)
+	step.Use = "lc"
+	for _, key := range []string{"-1", "01", "2", "unknown"} {
+		p = new(WorkflowOrgDispatchPlan)
+		step.Organization.OID = "$input.customer.targets." + key
+		p.resolveTargets(&step, inputs, nil)
+		require.Equal(t, []string{"input_invalid"}, issueCodes(p.Issues))
+	}
+}
+func TestWorkflowOrgPlanRefusals(t *testing.T) {
+	_, ctl := setupMock(t)
+	src := []byte(`{"schema":1,"inputs":{},"steps":[{"id":"s","use":"http.get","url":"https://example.com"}]}`)
+	digest := WorkflowSourceSHA256(src)
+	require.NoError(t, ctl.WorkflowPutSource("child", src, "", nil))
+	require.NoError(t, ctl.WorkflowPutPolicy("child", WorkflowPolicy{SHA256: digest, MaxActive: 1}, "", nil))
+	p := new(WorkflowOrgDispatchPlan)
+	step := &WorkflowTargetedStep{Workflow: "child", SHA256: childSHA}
+	p.planDelegatedChild(ctl, step)
+	require.ElementsMatch(t, []string{"child_not_subflow", "child_digest_not_approved", "child_digest_missing", "child_admission"}, issueCodes(p.Issues))
+	p = new(WorkflowOrgDispatchPlan)
+	step.SHA256 = digest
+	p.planDelegatedChild(ctl, step)
+	require.Contains(t, issueCodes(p.Issues), "child_not_delegable")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	p = &WorkflowOrgDispatchPlan{TargetsResolved: true, OIDs: []string{orgA, orgB}}
+	p.planTargets(ctx, WorkflowOrgDispatchRequest{Target: targetsOf(nil)}, step)
+	for _, target := range p.Targets {
+		require.Equal(t, WorkflowOrgUnknown, target.Eligibility)
+		require.Equal(t, []string{"cancelled"}, issueCodes(target.Issues))
+	}
 }

@@ -234,6 +234,31 @@ func (s *syncPushState) heldUsers(hive, key string) []string {
 // hive://<hive>/<key>.
 var hiveRefRe = regexp.MustCompile(`hive://([A-Za-z0-9_.-]+)/([^\s"'\x60/\[\]{}(),]+)`)
 
+// eachEntry calls fn for each key/value of a mapping, whatever form the
+// configuration decoded it to (JSON, YAML or Dict).
+func eachEntry(v interface{}, fn func(k string, v interface{})) {
+	switch m := v.(type) {
+	case map[string]interface{}:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case Dict:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case map[string]string:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case map[interface{}]interface{}:
+		for k, e := range m {
+			if s, ok := k.(string); ok {
+				fn(s, e)
+			}
+		}
+	}
+}
+
 // workflowPolicyReferences returns the records a workflow_policy record uses
 // by plain name rather than hive://: the workflow source it approves (same
 // key), its shared connections, tables and fleets, the tests record when it requires
@@ -247,30 +272,6 @@ func workflowPolicyReferences(key string, data map[string]interface{}) []string 
 	field := func(name string) (interface{}, bool) {
 		v, ok := data[name]
 		return v, ok && v != nil
-	}
-	// eachEntry calls fn for each key/value of a mapping, whatever form the
-	// configuration decoded it to (JSON, YAML or Dict).
-	eachEntry := func(v interface{}, fn func(k string, v interface{})) {
-		switch m := v.(type) {
-		case map[string]interface{}:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case Dict:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case map[string]string:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case map[interface{}]interface{}:
-			for k, e := range m {
-				if s, ok := k.(string); ok {
-					fn(s, e)
-				}
-			}
-		}
 	}
 	slugRef := func(hive string, v interface{}) {
 		if s, ok := v.(string); ok && ValidWorkflowName(s) {
@@ -325,13 +326,12 @@ func recordReferences(hive, key string, data map[string]interface{}) []string {
 	if hive == WorkflowDelegationHive {
 		// A delegation lets other organizations start the local workflows
 		// it names.
-		if m, ok := data["remote_workflows"].(map[string]interface{}); ok {
-			for name := range m {
-				if ValidWorkflowName(name) {
-					add(WorkflowHive + "/" + name)
-				}
+		eachEntry(data["remote_workflows"], func(name string, _ any) {
+			if ValidWorkflowName(name) {
+				add(WorkflowHive + "/" + name)
+				add(WorkflowPolicyHive + "/" + name)
 			}
-		}
+		})
 	}
 	var walk func(v interface{})
 	walk = func(v interface{}) {
