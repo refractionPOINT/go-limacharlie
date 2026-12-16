@@ -567,26 +567,36 @@ func (org *Organization) PollSearch(queryID, token string) (*SearchPoll, error) 
 // PollSearchWithContext is PollSearch with a context for cancellation and
 // deadlines.
 func (org *Organization) PollSearchWithContext(ctx context.Context, queryID, token string) (*SearchPoll, error) {
+	path, restReq, err := org.searchPollRequest(queryID, token)
+	if err != nil {
+		return nil, err
+	}
+	resp := SearchPoll{}
+	restReq.response = &resp
+	if err := org.client.reliableRequest(ctx, http.MethodGet, path, restReq); err != nil {
+		return nil, fmt.Errorf("failed to poll search %s: %w", queryID, err)
+	}
+	return &resp, nil
+}
+
+// searchPollRequest builds the request that polls a page of a search, without
+// a target for the response.
+func (org *Organization) searchPollRequest(queryID, token string) (string, restRequest, error) {
 	path, err := searchQueryPath(queryID)
 	if err != nil {
-		return nil, fmt.Errorf("cannot poll search: %w", err)
+		return "", restRequest{}, fmt.Errorf("cannot poll search: %w", err)
 	}
 	root, err := org.getServiceRoot("search")
 	if err != nil {
-		return nil, fmt.Errorf("failed to resolve search service root: %w", err)
+		return "", restRequest{}, fmt.Errorf("failed to resolve search service root: %w", err)
 	}
-
-	resp := SearchPoll{}
-	restReq := makeDefaultRequest(&resp).withURLRoot(root).withTimeout(searchRequestTimeout)
+	restReq := makeDefaultRequest(nil).withURLRoot(root).withTimeout(searchRequestTimeout)
 	// A continuation carries the token and nothing else. The criteria are the
 	// ones submitted with the search and are never restated.
 	if token != "" {
 		restReq = restReq.withQueryData(Dict{"token": token})
 	}
-	if err := org.client.reliableRequest(ctx, http.MethodGet, path, restReq); err != nil {
-		return nil, fmt.Errorf("failed to poll search %s: %w", queryID, err)
-	}
-	return &resp, nil
+	return path, restReq, nil
 }
 
 // FetchSearchPage fetches one page of a search and returns it once the server
@@ -600,13 +610,21 @@ func (org *Organization) PollSearchWithContext(ctx context.Context, queryID, tok
 // ran. When ctx ends first, the returned error satisfies errors.Is(err,
 // ctx.Err()).
 func (org *Organization) FetchSearchPage(ctx context.Context, queryID, token string, opts SearchExecuteOptions) (*SearchPoll, error) {
+	return org.pollUntilComplete(ctx, queryID, opts, func() (*SearchPoll, error) {
+		return org.PollSearchWithContext(ctx, queryID, token)
+	})
+}
+
+// pollUntilComplete calls poll, which asks once for a page of search queryID,
+// until it answers with a completed page. See FetchSearchPage for the errors.
+func (org *Organization) pollUntilComplete(ctx context.Context, queryID string, opts SearchExecuteOptions, poll func() (*SearchPoll, error)) (*SearchPoll, error) {
 	opts = opts.withDefaults()
 
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		page, err := org.PollSearchWithContext(ctx, queryID, token)
+		page, err := poll()
 		if err != nil {
 			return nil, err
 		}
