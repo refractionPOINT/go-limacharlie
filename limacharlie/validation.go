@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -396,10 +395,16 @@ func (org *Organization) ValidateDRRuleWithLookups(ctx context.Context, rule Dic
 	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
+	respData, err := org.client.readResponse(httpResp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
+		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
+	respBody := respData.Bytes()
+	decoded, err := org.client.beforeDecode(httpReq.Context(), len(respBody))
+	if err != nil {
+		return nil, err
+	}
+	defer decoded()
 
 	// Parse the response
 	var response ValidationResponse
@@ -554,10 +559,16 @@ func (org *Organization) ValidateUSPMappingWithContext(ctx context.Context, req 
 	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
+	respData, err := org.client.readResponse(httpResp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
+		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
+	respBody := respData.Bytes()
+	decoded, err := org.client.beforeDecode(httpReq.Context(), len(respBody))
+	if err != nil {
+		return nil, err
+	}
+	defer decoded()
 
 	// Parse the response
 	var response USPMappingValidationResponse

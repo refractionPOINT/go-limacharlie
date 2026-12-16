@@ -171,6 +171,39 @@ func TestLimitedPollStopsReading(t *testing.T) {
 		}
 	}
 
+	// The same holds after a page whose rows were all kept, for whatever
+	// follows them.
+	kept := `{"completed":true,"results":[{"rows":[{"n":1},{"n":2}],"nextToken":"t-2"}`
+	for name, rest := range map[string]string{
+		"facets after the rows":         `,{"facets":[` + small + `]}]}`,
+		"one large field":               `],"unknown":` + large + `}`,
+		"white space inside the page":   `,` + strings.Repeat(" ", 8000) + `{}]}`,
+		"white space after the page":    `]}` + strings.Repeat("\n", 8000),
+		"white space before the tokens": strings.Repeat("\t", 8000) + `]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := strings.NewReader(kept + rest + strings.Repeat(" ", 1<<20))
+			got := &limitedPoll{}
+			require.NoError(t, got.read(iotest.OneByteReader(r), PageLimits{MaxBytes: 1 << 10}, 4000))
+			require.Equal(t, []string{`{"n":1}`, `{"n":2}`}, rawRows(got.page.Rows))
+			require.True(t, got.page.RestUnread)
+			require.True(t, got.page.RowsOmitted)
+			require.Less(t, int(r.Size())-r.Len(), len(kept)+4100)
+
+			whole, err := readLimited(kept+rest, PageLimits{MaxBytes: 1 << 10}, 1<<20)
+			require.NoError(t, err)
+			require.False(t, whole.page.RestUnread)
+			require.False(t, whole.page.RowsOmitted)
+			require.Equal(t, "t-2", whole.nextToken)
+		})
+	}
+	t.Run("a row that is kept never counts", func(t *testing.T) {
+		got, err := readLimited(`{"completed":true,"results":[{"rows":[{"n":1},`+large+`,`+large+`]}]}`, PageLimits{MaxBytes: 1 << 20}, 100)
+		require.NoError(t, err)
+		require.Len(t, got.page.Rows, 3)
+		require.False(t, got.page.RestUnread)
+	})
+
 	t.Run("not knowing whether the page is complete is an error", func(t *testing.T) {
 		_, err := readLimited(`{"results":[{"rows":[{"n":1},`+small+`]}],"completed":false}`, PageLimits{MaxRows: 1}, 100)
 		require.ErrorContains(t, err, "complete")
@@ -251,6 +284,25 @@ func TestNextLimitedIterates(t *testing.T) {
 }
 
 func TestNextLimitedErrors(t *testing.T) {
+	// One that cannot be read would be no different the second time, and may
+	// have taken a long time to read.
+	for name, body := range map[string]string{
+		"not JSON":         `<html>`,
+		"a broken row":     `{"completed":true,"results":[{"rows":[{"a":b}]}]}`,
+		"a huge field":     `{"completed":true,"error":"` + strings.Repeat("x", maxSearchFieldBytes+1) + `"}`,
+		"the wrong fields": `{"completed":"yes"}`,
+	} {
+		t.Run("an unusable page is requested once: "+name, func(t *testing.T) {
+			lo := newLCQLTestOrg(t)
+			lo.sr.on(http.MethodPost, "/v1/search", jsonOK(`{"queryId":"q-1"}`))
+			lo.sr.on(http.MethodGet, "/v1/search/q-1", jsonOK(body))
+			it, err := lo.org.QueryAll(QueryRequest{Query: "-1h | * | * | *"})
+			require.NoError(t, err)
+			_, err = it.NextLimited(PageLimits{})
+			require.ErrorContains(t, err, "error reading response")
+			require.Len(t, lo.sr.callsFor(http.MethodGet), 1)
+		})
+	}
 	t.Run("a search that failed", func(t *testing.T) {
 		lo := newLCQLTestOrg(t)
 		lo.sr.on(http.MethodPost, "/v1/search", jsonOK(`{"queryId":"q-1"}`))

@@ -19,6 +19,28 @@ type GetAuditLogsOptions struct {
 	EventType string
 	// SID restricts the results to a single sensor ID.
 	SID string
+	// Cursor is the page to start from: the NextCursor of a LimitedRecords, or
+	// empty for the first page.
+	Cursor string
+}
+
+// query returns the query string of the request for the page at cursor.
+func (opts GetAuditLogsOptions) query(cursor string) Dict {
+	query := Dict{
+		"start":  fmt.Sprintf("%d", opts.Start),
+		"end":    fmt.Sprintf("%d", opts.End),
+		"cursor": cursor,
+	}
+	if opts.Limit != 0 {
+		query["limit"] = fmt.Sprintf("%d", opts.Limit)
+	}
+	if opts.EventType != "" {
+		query["event_type"] = opts.EventType
+	}
+	if opts.SID != "" {
+		query["sid"] = opts.SID
+	}
+	return query
 }
 
 // auditLogsResponse mirrors the paginated envelope of GET insight/{oid}/audit.
@@ -36,26 +58,11 @@ type auditLogsResponse struct {
 // once that many entries have been collected.
 func (org *Organization) GetAuditLogs(opts GetAuditLogsOptions) ([]Dict, error) {
 	results := []Dict{}
-	cursor := "-"
+	cursor := firstPageCursor(opts.Cursor)
 
 	for cursor != "" {
-		query := Dict{
-			"start":  fmt.Sprintf("%d", opts.Start),
-			"end":    fmt.Sprintf("%d", opts.End),
-			"cursor": cursor,
-		}
-		if opts.Limit != 0 {
-			query["limit"] = fmt.Sprintf("%d", opts.Limit)
-		}
-		if opts.EventType != "" {
-			query["event_type"] = opts.EventType
-		}
-		if opts.SID != "" {
-			query["sid"] = opts.SID
-		}
-
 		resp := auditLogsResponse{}
-		if err := org.GenericGETRequest(fmt.Sprintf("insight/%s/audit", org.GetOID()), query, &resp); err != nil {
+		if err := org.GenericGETRequest(fmt.Sprintf("insight/%s/audit", org.GetOID()), opts.query(cursor), &resp); err != nil {
 			return nil, fmt.Errorf("failed to get audit logs: %w", err)
 		}
 

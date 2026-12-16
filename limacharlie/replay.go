@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"time"
 )
@@ -272,10 +271,16 @@ func (org *Organization) ReplayDRRuleWithContext(ctx context.Context, req Replay
 	defer func() { _ = httpResp.Body.Close() }()
 
 	// Read the response body
-	respBody, err := io.ReadAll(httpResp.Body)
+	respData, err := org.client.readResponse(httpResp)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %v", err)
+		return nil, fmt.Errorf("failed to read response body: %w", err)
 	}
+	respBody := respData.Bytes()
+	decoded, err := org.client.beforeDecode(httpReq.Context(), len(respBody))
+	if err != nil {
+		return nil, err
+	}
+	defer decoded()
 
 	// Parse the response
 	var response ReplayDRRuleResponse

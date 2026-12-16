@@ -29,7 +29,7 @@ type jsonStream struct {
 	read int64
 	// budget is how many bytes may be read after a value was too large to keep
 	// or stopAfterBudget was called, and stopAt is where that ends (0: not
-	// started).
+	// started, or lifted by noStop).
 	budget, stopAt int64
 	// buf holds the value being kept, reused from one value to the next.
 	buf []byte
@@ -40,12 +40,19 @@ func newJSONStream(r io.Reader, budget int64) *jsonStream {
 }
 
 // stopAfterBudget lets the stream read budget more bytes, then fail with
-// errJSONStreamStopped. Only the first call counts.
+// errJSONStreamStopped. Only the first call since noStop counts.
 func (s *jsonStream) stopAfterBudget() {
 	if s.stopAt == 0 {
 		s.stopAt = s.read + s.budget
 	}
 }
+
+// noStop undoes stopAfterBudget, for a caller that goes on to keep another
+// value.
+func (s *jsonStream) noStop() { s.stopAt = 0 }
+
+// stopped is true once the budget is spent.
+func (s *jsonStream) stopped() bool { return s.stopAt > 0 && s.read >= s.stopAt }
 
 // next returns the next byte that is not white space, without consuming it. It
 // returns io.EOF at the end of the input.
@@ -57,6 +64,9 @@ func (s *jsonStream) next() (byte, error) {
 		}
 		if !isJSONSpace(b[0]) {
 			return b[0], nil
+		}
+		if s.stopped() {
+			return 0, errJSONStreamStopped
 		}
 		s.discard(1)
 	}
@@ -180,7 +190,7 @@ func (s *jsonStream) skip() error {
 // Otherwise it returns false and has read past the value, holding at most keep
 // bytes of it on the way.
 func (s *jsonStream) value(keep int) ([]byte, bool, error) {
-	if s.stopAt > 0 && s.read >= s.stopAt {
+	if s.stopped() {
 		return nil, false, errJSONStreamStopped
 	}
 	c, err := s.next()
@@ -216,7 +226,7 @@ func (s *jsonStream) value(keep int) ([]byte, bool, error) {
 		if done {
 			return s.buf, keeping, nil
 		}
-		if s.stopAt > 0 && s.read >= s.stopAt {
+		if s.stopped() {
 			return nil, false, errJSONStreamStopped
 		}
 	}
