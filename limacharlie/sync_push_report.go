@@ -234,9 +234,34 @@ func (s *syncPushState) heldUsers(hive, key string) []string {
 // hive://<hive>/<key>.
 var hiveRefRe = regexp.MustCompile(`hive://([A-Za-z0-9_.-]+)/([^\s"'\x60/\[\]{}(),]+)`)
 
+// eachEntry calls fn for each key/value of a mapping, whatever form the
+// configuration decoded it to (JSON, YAML or Dict).
+func eachEntry(v interface{}, fn func(k string, v interface{})) {
+	switch m := v.(type) {
+	case map[string]interface{}:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case Dict:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case map[string]string:
+		for k, e := range m {
+			fn(k, e)
+		}
+	case map[interface{}]interface{}:
+		for k, e := range m {
+			if s, ok := k.(string); ok {
+				fn(s, e)
+			}
+		}
+	}
+}
+
 // workflowPolicyReferences returns the records a workflow_policy record uses
 // by plain name rather than hive://: the workflow source it approves (same
-// key), its shared connections and tables, the tests record when it requires
+// key), its shared connections, tables and fleets, the tests record when it requires
 // tests (same key), and its AI agents. Fields of the wrong shape are ignored:
 // the hive refuses such a policy anyway.
 func workflowPolicyReferences(key string, data map[string]interface{}) []string {
@@ -248,30 +273,6 @@ func workflowPolicyReferences(key string, data map[string]interface{}) []string 
 		v, ok := data[name]
 		return v, ok && v != nil
 	}
-	// eachEntry calls fn for each key/value of a mapping, whatever form the
-	// configuration decoded it to (JSON, YAML or Dict).
-	eachEntry := func(v interface{}, fn func(k string, v interface{})) {
-		switch m := v.(type) {
-		case map[string]interface{}:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case Dict:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case map[string]string:
-			for k, e := range m {
-				fn(k, e)
-			}
-		case map[interface{}]interface{}:
-			for k, e := range m {
-				if s, ok := k.(string); ok {
-					fn(s, e)
-				}
-			}
-		}
-	}
 	slugRef := func(hive string, v interface{}) {
 		if s, ok := v.(string); ok && ValidWorkflowName(s) {
 			out = append(out, hive+"/"+s)
@@ -282,6 +283,9 @@ func workflowPolicyReferences(key string, data map[string]interface{}) []string 
 	}
 	if v, ok := field("tables"); ok {
 		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowTableHive, slug) })
+	}
+	if v, ok := field("fleets"); ok {
+		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowFleetHive, slug) })
 	}
 	if v, ok := field("require_tests"); ok {
 		if b, isBool := v.(bool); isBool && b && ValidWorkflowName(key) {
@@ -318,6 +322,16 @@ func recordReferences(hive, key string, data map[string]interface{}) []string {
 		for _, ref := range workflowPolicyReferences(key, data) {
 			add(ref)
 		}
+	}
+	if hive == WorkflowDelegationHive {
+		// A delegation lets other organizations start the local workflows
+		// it names.
+		eachEntry(data["remote_workflows"], func(name string, _ any) {
+			if ValidWorkflowName(name) {
+				add(WorkflowHive + "/" + name)
+				add(WorkflowPolicyHive + "/" + name)
+			}
+		})
 	}
 	var walk func(v interface{})
 	walk = func(v interface{}) {
