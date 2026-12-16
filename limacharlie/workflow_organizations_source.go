@@ -8,82 +8,39 @@ import (
 	"strings"
 )
 
-// The multi-organization source language (experimental, catalog capability
-// WorkflowCapabilityMultiOrg). A source stays schema 1. Without any
-// `organization` field, remote_workflow or for_each_org step, a workflow
-// behaves exactly as before.
-//
-//   - A top-level lc, sensor.get, sensor.verify, sensor.isolate or
-//     extension step may carry "organization": {"fleet", "role", "oid"}: it
-//     then runs in that organization, under the role the target granted. A
-//     targeted write needs an unconditional approval step right before it.
-//   - remote_workflow starts one workflow local to the target and waits for
-//     it; its output is {oid, run_id, state, reason}, never the child's
-//     contents.
-//   - for_each_org runs one approved workflow once per fleet member (or per
-//     member of an explicit subset) and returns metadata only
-//     (WorkflowForEachOrgOutput).
-//
-// fleet and role are always literals; oid, and a for_each_org step's oids,
-// may be a $ reference to an input or an earlier output. The service checks
-// every rule again; CheckWorkflowMultiOrgSource reports, locally, what can
-// be seen from the source alone.
-
-// WorkflowOrganizationTarget is a step's "organization" field.
+// WorkflowOrganizationTarget pairs a destination with a controller-local Secret.
+// APIKey is a literal hive://secret/name reference, never the key value.
+// OID may be a $ reference on a direct step; bulk targets require literal OIDs.
 type WorkflowOrganizationTarget struct {
-	// Fleet is a workflow_fleet record of the controller (a literal).
-	Fleet string `json:"fleet"`
-	// Role is the role the target granted (a literal).
-	Role string `json:"role"`
-	// OID is the target: a canonical OID, or a $ reference to an input or
-	// an earlier output. Absent on for_each_org.
-	OID string `json:"oid,omitempty"`
+	OID    string `json:"oid"`
+	APIKey string `json:"api_key"`
 }
 
-// WorkflowTargetedStep is one organization-targeted top-level step of a
-// source.
+// WorkflowTargetedStep is a parsed top-level destination or bounded bulk call.
 type WorkflowTargetedStep struct {
-	// Step is the step id and Use its use.
-	Step string `json:"step"`
-	Use  string `json:"use"`
-	// Action is the step's action (lc and extension steps).
-	Action string `json:"action,omitempty"`
-	// Grant is the delegation action the target must grant (WorkflowStepGrant);
-	// empty for remote_workflow and for_each_org, which need
-	// remote_workflows or the child's grants instead.
-	Grant        string                     `json:"grant,omitempty"`
-	Organization WorkflowOrganizationTarget `json:"organization"`
-	// Workflow and SHA256 are the workflow a remote_workflow or
-	// for_each_org step runs, pinned by digest.
-	Workflow string `json:"workflow,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
-	// Mode, OIDs, OIDsRef, MaxOrganizations, Concurrency and
-	// StopAfterFailures are a for_each_org step's settings, defaults
-	// applied. OIDs is the literal subset, OIDsRef a $ reference to one;
-	// both empty select every fleet member.
-	Mode              string   `json:"mode,omitempty"`
-	OIDs              []string `json:"oids,omitempty"`
-	OIDsRef           string   `json:"oids_ref,omitempty"`
-	MaxOrganizations  int      `json:"max_organizations,omitempty"`
-	Concurrency       int      `json:"concurrency,omitempty"`
-	StopAfterFailures int      `json:"stop_after_failures,omitempty"`
-	// Conditional is true when the step has a `when`.
-	Conditional bool `json:"conditional,omitempty"`
+	Step              string                       `json:"step"`
+	Use               string                       `json:"use"`
+	Action            string                       `json:"action,omitempty"`
+	Organization      WorkflowOrganizationTarget   `json:"organization,omitempty"`
+	Targets           []WorkflowOrganizationTarget `json:"targets,omitempty"`
+	Workflow          string                       `json:"workflow,omitempty"`
+	SHA256            string                       `json:"sha256,omitempty"`
+	OIDs              []string                     `json:"oids,omitempty"`
+	OIDsRef           string                       `json:"oids_ref,omitempty"`
+	MaxOrganizations  int                          `json:"max_organizations,omitempty"`
+	Concurrency       int                          `json:"concurrency,omitempty"`
+	StopAfterFailures int                          `json:"stop_after_failures,omitempty"`
+	Conditional       bool                         `json:"conditional,omitempty"`
 }
 
-// WorkflowOrganizationScope is what a pending approval of an
-// organization-targeted step covers (WorkflowRun.OrganizationScope).
+// WorkflowOrganizationScope freezes the exact destination/Secret pairs an approval covers.
 type WorkflowOrganizationScope struct {
-	Step  string   `json:"step"`
-	Fleet string   `json:"fleet"`
-	Role  string   `json:"role"`
-	OIDs  []string `json:"oids"`
+	Step    string                       `json:"step"`
+	Targets []WorkflowOrganizationTarget `json:"targets"`
 }
 
-// WorkflowOrganizationRun is one target's status or receipt
-// (WorkflowRun.OrganizationRuns). State is a run state or one of the
-// WorkflowOrgState* values. RunID, when set, is the run in the target: it
-// can be read there by whoever holds the target's run permissions.
+// WorkflowOrganizationRun describes a destination. RunID belongs to the controller,
+// not OID; use the controller organization when reading the child run.
 type WorkflowOrganizationRun struct {
 	Step   string `json:"step"`
 	OID    string `json:"oid"`
@@ -92,23 +49,13 @@ type WorkflowOrganizationRun struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// WorkflowDelegatedFrom identifies, on a target's run, the source run and
-// step that started it (WorkflowRun.DelegatedFrom).
-type WorkflowDelegatedFrom struct {
+// WorkflowOrganizationParent links a controller-owned child to its controller-owned parent.
+// OID is the destination of the child, not the organization in which the parent is stored.
+type WorkflowOrganizationParent struct {
 	OID      string `json:"oid"`
 	RunID    string `json:"run_id"`
 	Workflow string `json:"workflow"`
 	Step     string `json:"step"`
-	Role     string `json:"role"`
-}
-
-// WorkflowRemoteWorkflowOutput is a remote_workflow step's output: the
-// target's run, never its contents.
-type WorkflowRemoteWorkflowOutput struct {
-	OID    string `json:"oid"`
-	RunID  string `json:"run_id"`
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
 }
 
 // WorkflowForEachOrgItem is one target of a for_each_org step.
@@ -133,11 +80,14 @@ type WorkflowForEachOrgOutput struct {
 // output: every count accounted for, one item per selected organization,
 // each OID once.
 func ParseWorkflowForEachOrgOutput(raw json.RawMessage) (*WorkflowForEachOrgOutput, error) {
+	if workflowDuplicateKey(raw) {
+		return nil, fmt.Errorf("the for_each_org output repeats a field")
+	}
 	var out WorkflowForEachOrgOutput
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("the for_each_org output is not an object of the expected shape")
 	}
-	if out.Count < 1 || out.Count > WorkflowMaxFleetOrgs || len(out.Items) != out.Count {
+	if out.Count < 1 || out.Count > WorkflowMaxOrganizationTargets || len(out.Items) != out.Count {
 		return nil, fmt.Errorf("invalid for_each_org item count")
 	}
 	completed, failed, skipped := 0, 0, 0
@@ -167,7 +117,6 @@ func ParseWorkflowForEachOrgOutput(raw json.RawMessage) (*WorkflowForEachOrgOutp
 // workflowTargetableUses can carry "organization".
 var workflowTargetableUses = map[string]bool{
 	"lc": true, "sensor.get": true, "sensor.verify": true, "sensor.isolate": true, "extension": true,
-	WorkflowUseRemoteWorkflow: true, WorkflowUseForEachOrg: true,
 }
 
 // workflowTargetedWrite reports whether a targeted step of this use needs an
@@ -176,7 +125,7 @@ var workflowTargetableUses = map[string]bool{
 // service checks those.
 func workflowTargetedWrite(use string) bool {
 	switch use {
-	case "extension", "sensor.isolate", WorkflowUseRemoteWorkflow, WorkflowUseForEachOrg:
+	case "extension", "sensor.isolate", WorkflowUseForEachOrg:
 		return true
 	}
 	return false
@@ -245,8 +194,8 @@ func WorkflowTargetedSteps(source string) ([]WorkflowTargetedStep, []WorkflowIss
 	var top struct {
 		Steps []json.RawMessage `json:"steps"`
 	}
-	if err := json.Unmarshal([]byte(source), &top); err != nil {
-		add("source", "source_invalid", "the source is not a JSON object with a steps array")
+	if ValidateWorkflowSource([]byte(source)) != nil || workflowStrictDecode([]byte(source), &map[string]json.RawMessage{}) != nil || json.Unmarshal([]byte(source), &top) != nil {
+		add("source", "source_invalid", "the source must be valid schema 1 JSON with inputs and steps, within the source size limit and without duplicate keys")
 		return nil, issues
 	}
 	steps := make([]workflowRawStep, 0, len(top.Steps))
@@ -279,24 +228,37 @@ func WorkflowTargetedSteps(source string) ([]WorkflowTargetedStep, []WorkflowIss
 			}
 		}
 		orgRaw, targeted := s.raw["organization"]
-		isNewUse := s.use == WorkflowUseRemoteWorkflow || s.use == WorkflowUseForEachOrg
-		if !targeted {
-			if isNewUse {
-				add(s.path("organization"), "organization_required", s.use+" needs an organization: {fleet, role"+map[bool]string{true: "", false: ", oid"}[s.use == WorkflowUseForEachOrg]+"}")
-			}
+		bulk := s.use == WorkflowUseForEachOrg
+		if s.use == "remote_workflow" {
+			add(s.path("use"), "retired_syntax", "remote_workflow is no longer supported; use an explicit organization and API-key Secret")
 			continue
 		}
-		if !workflowTargetableUses[s.use] {
-			add(s.path("organization"), "organization_not_allowed", "only lc, sensor.get, sensor.verify, sensor.isolate, extension, remote_workflow and for_each_org steps can target another organization")
+		if !targeted && !bulk {
+			continue
+		}
+		if !bulk && !workflowTargetableUses[s.use] {
+			add(s.path("organization"), "organization_not_allowed", "only top-level lc, sensor and extension actions support organization")
 			continue
 		}
 		ts := WorkflowTargetedStep{Step: s.id, Use: s.use, Action: s.str("action"), Conditional: s.has("when")}
-		ts.Grant = WorkflowStepGrant(s.use, ts.Action)
-		if !workflowCheckTarget(s, orgRaw, &ts.Organization, add) {
-			continue
+		if !ValidWorkflowName(s.id) {
+			add(s.path("id"), "step_invalid", "a targeted step needs a valid id")
 		}
-		if isNewUse {
+		if bulk {
 			workflowCheckChildStep(s, &ts, add)
+		} else {
+			if !workflowCheckTarget(s, orgRaw, &ts.Organization, add) {
+				continue
+			}
+			if s.use == "lc" && (len(ts.Action) > 96 || !workflowNativeActionRe.MatchString(ts.Action)) {
+				add(s.path("action"), "action_invalid", "a targeted lc step needs a valid bare action name")
+			}
+			if s.use == "extension" {
+				ext, action, ok := strings.Cut(ts.Action, "/")
+				if !ok || !ValidWorkflowName(ext) || !ValidWorkflowName(action) {
+					add(s.path("action"), "action_invalid", "a targeted extension step needs extension/action")
+				}
+			}
 		}
 		if s.use == WorkflowUseForEachOrg {
 			if coordinator >= 0 {
@@ -323,7 +285,7 @@ func WorkflowTargetedSteps(source string) ([]WorkflowTargetedStep, []WorkflowIss
 				continue
 			}
 			if targetedAt[i] {
-				add(s.path("organization"), "fleet_coordinator_targeted", "a workflow with a for_each_org step holds no other organization-targeted step")
+				add(s.path("organization"), "coordinator_targeted", "a workflow with a for_each_org step holds no other organization-targeted step")
 			}
 			// Before the approval that covers for_each_org, only
 			// transform, map and filter steps.
@@ -360,7 +322,7 @@ func WorkflowTargetedSteps(source string) ([]WorkflowTargetedStep, []WorkflowIss
 
 // CheckWorkflowMultiOrgSource reports, locally, the multi-organization
 // rules a source breaks that can be seen from the source alone: a targeted
-// step's organization field, remote_workflow and for_each_org settings,
+// step's organization field and for_each_org settings,
 // the approval before a targeted write, nested targets, one for_each_org
 // per workflow with only transform, map and filter before its approval
 // and no other targeted step, and the same target for an isolation and its
@@ -372,46 +334,29 @@ func CheckWorkflowMultiOrgSource(source string) []WorkflowIssue {
 	return issues
 }
 
-// workflowCheckTarget checks a step's organization field.
+// workflowCheckTarget checks a direct step's organization pair.
 func workflowCheckTarget(s workflowRawStep, raw json.RawMessage, out *WorkflowOrganizationTarget, add func(path, code, msg string)) bool {
 	path := s.path("organization")
-	if err := workflowExactDecode(raw, out, "fleet", "role", "oid"); err != nil {
-		add(path, "organization_invalid", "organization "+err.Error()+": it holds fleet, role and, except on for_each_org, oid")
+	if workflowExactDecode(raw, out, "oid", "api_key") != nil {
+		add(path, "organization_invalid", "organization must contain only oid and api_key")
 		return false
 	}
-	ok := true
-	if !workflowNameRe.MatchString(out.Fleet) {
-		add(path+".fleet", "organization_invalid", "fleet must be a literal workflow_fleet name")
-		ok = false
+	if !ValidWorkflowOID(out.OID) && !workflowRef(out.OID) {
+		add(path+".oid", "organization_invalid", "oid must be a canonical organization id or $ reference")
+		return false
 	}
-	if !workflowNameRe.MatchString(out.Role) {
-		add(path+".role", "organization_invalid", "role must be a literal role slug")
-		ok = false
+	if workflowSecretRef("api_key", out.APIKey) != nil {
+		add(path+".api_key", "organization_invalid", "api_key must be a literal controller Secret reference: hive://secret/name")
+		return false
 	}
-	switch {
-	case s.use == WorkflowUseForEachOrg:
-		var keys map[string]json.RawMessage
-		_ = json.Unmarshal(raw, &keys)
-		if _, hasOID := keys["oid"]; hasOID {
-			add(path+".oid", "organization_invalid", "for_each_org selects its targets with the fleet and the step's oids, not organization.oid")
-			ok = false
-		}
-	case out.OID == "":
-		add(path+".oid", "organization_invalid", "oid is required: an organization id or a $ reference to one")
-		ok = false
-	case !ValidWorkflowOID(out.OID) && !workflowRef(out.OID):
-		add(path+".oid", "organization_invalid", "oid must be a canonical lowercase organization id or a $ reference")
-		ok = false
-	}
-	return ok
+	return true
 }
 
-// workflowCheckChildStep checks the fields of remote_workflow and
-// for_each_org steps.
+// workflowCheckChildStep checks explicit bulk destinations and limits.
 func workflowCheckChildStep(s workflowRawStep, ts *WorkflowTargetedStep, add func(path, code, msg string)) {
-	allowed := map[string]bool{"id": true, "use": true, "organization": true, "workflow": true, "sha256": true, "with": true}
+	allowed := map[string]bool{"id": true, "use": true, "targets": true, "workflow": true, "sha256": true, "with": true}
 	if s.use == WorkflowUseForEachOrg {
-		for _, k := range []string{"max_organizations", "concurrency", "stop_after_failures", "mode", "oids"} {
+		for _, k := range []string{"max_organizations", "concurrency", "stop_after_failures", "oids"} {
 			allowed[k] = true
 		}
 	}
@@ -430,14 +375,20 @@ func workflowCheckChildStep(s workflowRawStep, ts *WorkflowTargetedStep, add fun
 	if raw, ok := s.raw["with"]; ok && workflowJSONKind(raw) != '{' {
 		add(s.path("with"), "with_invalid", "with must be an object")
 	}
-	if s.use != WorkflowUseForEachOrg {
-		return
-	}
-	ts.Mode = WorkflowForEachOrgDelegated
-	if raw, ok := s.raw["mode"]; ok {
-		ts.Mode = s.str("mode")
-		if workflowJSONKind(raw) != '"' || (ts.Mode != WorkflowForEachOrgDelegated && ts.Mode != WorkflowForEachOrgRemote) {
-			add(s.path("mode"), "mode_invalid", "mode must be delegated or remote")
+	var targetRaw []json.RawMessage
+	if json.Unmarshal(s.raw["targets"], &targetRaw) != nil || len(targetRaw) < 1 || len(targetRaw) > WorkflowMaxOrganizationTargets {
+		add(s.path("targets"), "targets_invalid", "targets must contain 1 to 2000 explicit organization/Secret pairs")
+	} else {
+		seen := map[string]bool{}
+		for i, raw := range targetRaw {
+			var target WorkflowOrganizationTarget
+			path := fmt.Sprintf("%s[%d]", s.path("targets"), i)
+			if workflowExactDecode(raw, &target, "oid", "api_key") != nil || !ValidWorkflowOID(target.OID) || workflowSecretRef("api_key", target.APIKey) != nil || seen[target.OID] {
+				add(path, "target_invalid", "each target needs a distinct literal organization id and a literal Secret reference")
+			} else {
+				seen[target.OID] = true
+				ts.Targets = append(ts.Targets, target)
+			}
 		}
 	}
 	bounded := func(field string, lo, hi, def int, required bool) int {
@@ -455,9 +406,9 @@ func workflowCheckChildStep(s workflowRawStep, ts *WorkflowTargetedStep, add fun
 		}
 		return n
 	}
-	ts.MaxOrganizations = bounded("max_organizations", 1, WorkflowMaxFleetOrgs, 0, true)
+	ts.MaxOrganizations = bounded("max_organizations", 1, WorkflowMaxOrganizationTargets, 0, true)
 	ts.Concurrency = bounded("concurrency", 1, WorkflowMaxForEachOrgConcurrency, WorkflowDefaultForEachOrgConcurrency, false)
-	ts.StopAfterFailures = bounded("stop_after_failures", 1, WorkflowMaxFleetOrgs, WorkflowDefaultStopAfterFailures, false)
+	ts.StopAfterFailures = bounded("stop_after_failures", 1, WorkflowMaxOrganizationTargets, WorkflowDefaultStopAfterFailures, false)
 	raw, ok := s.raw["oids"]
 	if !ok {
 		return
@@ -472,8 +423,8 @@ func workflowCheckChildStep(s workflowRawStep, ts *WorkflowTargetedStep, add fun
 		ts.OIDsRef = ref
 	case '[':
 		var list []string
-		if json.Unmarshal(raw, &list) != nil || len(list) == 0 || len(list) > WorkflowMaxFleetOrgs {
-			add(s.path("oids"), "oids_invalid", fmt.Sprintf("oids must hold 1 to %d organization ids", WorkflowMaxFleetOrgs))
+		if json.Unmarshal(raw, &list) != nil || len(list) == 0 || len(list) > WorkflowMaxOrganizationTargets {
+			add(s.path("oids"), "oids_invalid", fmt.Sprintf("oids must hold 1 to %d organization ids", WorkflowMaxOrganizationTargets))
 			return
 		}
 		seen := map[string]bool{}
@@ -520,7 +471,7 @@ func workflowNestedTargets(raw json.RawMessage, depth int) bool {
 		}
 		var use string
 		_ = json.Unmarshal(m["use"], &use)
-		if use == WorkflowUseRemoteWorkflow || use == WorkflowUseForEachOrg {
+		if use == "remote_workflow" || use == WorkflowUseForEachOrg {
 			return true
 		}
 		for _, field := range []string{"do", "branches"} {
@@ -550,16 +501,16 @@ func workflowSameTarget(a, b workflowRawStep) bool {
 	return ta == tb
 }
 
-// WorkflowSourceGrants returns, sorted and once each, the delegation
-// actions a workflow run in another organization needs (WorkflowStepGrant of
+// WorkflowSourceActions returns the catalog action names used by a reusable
+// workflow (workflowStepAction of
 // every lc, extension and sensor step, nested ones included), and whether
-// the source can run delegated at all: a workflow a for_each_org step runs
+// the source can run for each organization: a workflow a for_each_org step runs
 // never targets another organization itself (no delegation chains).
-func WorkflowSourceGrants(source string) (grants []string, delegable bool) {
+func WorkflowSourceActions(source string) (grants []string, delegable bool) {
 	var top struct {
 		Steps []json.RawMessage `json:"steps"`
 	}
-	if json.Unmarshal([]byte(source), &top) != nil {
+	if ValidateWorkflowSource([]byte(source)) != nil || workflowDuplicateKey([]byte(source)) || json.Unmarshal([]byte(source), &top) != nil {
 		return nil, false
 	}
 	set := map[string]bool{}
@@ -586,10 +537,10 @@ func WorkflowSourceGrants(source string) (grants []string, delegable bool) {
 			var use, action string
 			_ = json.Unmarshal(m["use"], &use)
 			_ = json.Unmarshal(m["action"], &action)
-			if _, ok := m["organization"]; ok || use == WorkflowUseRemoteWorkflow || use == WorkflowUseForEachOrg {
+			if _, ok := m["organization"]; ok || use == "remote_workflow" || use == WorkflowUseForEachOrg {
 				delegable = false
 			}
-			if g := WorkflowStepGrant(use, action); g != "" {
+			if g := workflowStepAction(use, action); g != "" {
 				set[g] = true
 			} else {
 				switch use {

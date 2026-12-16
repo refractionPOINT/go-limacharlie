@@ -261,7 +261,7 @@ func eachEntry(v interface{}, fn func(k string, v interface{})) {
 
 // workflowPolicyReferences returns the records a workflow_policy record uses
 // by plain name rather than hive://: the workflow source it approves (same
-// key), its shared connections, tables and fleets, the tests record when it requires
+// key), its shared connections, tables, the tests record when it requires
 // tests (same key), and its AI agents. Fields of the wrong shape are ignored:
 // the hive refuses such a policy anyway.
 func workflowPolicyReferences(key string, data map[string]interface{}) []string {
@@ -283,9 +283,6 @@ func workflowPolicyReferences(key string, data map[string]interface{}) []string 
 	}
 	if v, ok := field("tables"); ok {
 		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowTableHive, slug) })
-	}
-	if v, ok := field("fleets"); ok {
-		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowFleetHive, slug) })
 	}
 	if v, ok := field("require_tests"); ok {
 		if b, isBool := v.(bool); isBool && b && ValidWorkflowName(key) {
@@ -322,16 +319,6 @@ func recordReferences(hive, key string, data map[string]interface{}) []string {
 		for _, ref := range workflowPolicyReferences(key, data) {
 			add(ref)
 		}
-	}
-	if hive == WorkflowDelegationHive {
-		// A delegation lets other organizations start the local workflows
-		// it names.
-		eachEntry(data["remote_workflows"], func(name string, _ any) {
-			if ValidWorkflowName(name) {
-				add(WorkflowHive + "/" + name)
-				add(WorkflowPolicyHive + "/" + name)
-			}
-		})
 	}
 	var walk func(v interface{})
 	walk = func(v interface{}) {

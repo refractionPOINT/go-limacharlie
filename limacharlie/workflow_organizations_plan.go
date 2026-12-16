@@ -3,8 +3,6 @@ package limacharlie
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -22,42 +20,29 @@ func workflowRecordExpired(m UsrMtd) bool {
 // cannot read is reported as unknown. The service checks effective
 // authority again each time it dispatches a step.
 
-// The eligibility of one target in a WorkflowOrgDispatchPlan.
+// Target eligibility is unknown until the actual API key is used, or blocked
+// when a known configuration or budget issue prevents execution.
 const (
-	// WorkflowOrgEligible: every grant the step needs was read and is in
-	// place. The service still checks them at dispatch.
-	WorkflowOrgEligible = "eligible"
-	// WorkflowOrgBlocked: something read refuses the step there.
 	WorkflowOrgBlocked = "blocked"
-	// WorkflowOrgUnknown: the caller could not read what decides it.
 	WorkflowOrgUnknown = "unknown"
 )
 
-// WorkflowOrgDispatchRequest selects the step WorkflowPlanOrgDispatch plans.
+// WorkflowOrgDispatchRequest selects a direct or bulk step to preview.
+// Inputs resolve $input references; references to earlier outputs remain unknown.
+// This API reads only controller configuration and usage, never Secret values or target APIs.
 type WorkflowOrgDispatchRequest struct {
-	// Workflow is the controller workflow and Step the id of its
-	// organization-targeted step (an lc, sensor or extension step with an
-	// organization, a remote_workflow or a for_each_org step).
 	Workflow string
 	Step     string
-	// Source, when set, is planned instead of the source the policy
-	// approves (to plan a draft).
-	Source string
-	// Inputs resolve $input references to the target (oid or oids).
-	// References to earlier outputs are resolved only when the run gets
-	// there: the plan then reports the targets as unresolved.
-	Inputs map[string]any
-	// Target returns a client for a target organization, used only to read
-	// its workflow_delegation record (and, for a remote workflow, its
-	// policy). nil, or an error, leaves that target's eligibility unknown.
-	Target func(ctx context.Context, oid string) (*Organization, error)
-	// Concurrency bounds the targets read at once (8 when < 1).
-	Concurrency int
+	Source   string
+	Inputs   map[string]any
 }
 
-// WorkflowOrgTargetPlan is one target's eligibility.
+// WorkflowOrgTargetPlan is an exact destination and Secret reference. Eligibility
+// is always unknown unless a known configuration issue blocks it. The API key is
+// never fetched to test permissions, validity or product availability.
 type WorkflowOrgTargetPlan struct {
 	OID         string          `json:"oid"`
+	APIKey      string          `json:"api_key"`
 	Eligibility string          `json:"eligibility"`
 	Issues      []WorkflowIssue `json:"issues"`
 }
@@ -86,12 +71,7 @@ type WorkflowOrgDispatchPlan struct {
 	SHA256 string `json:"sha256"`
 	Step   string `json:"step"`
 	Use    string `json:"use"`
-	// Mode is a for_each_org step's mode.
-	Mode  string `json:"mode,omitempty"`
-	Fleet string `json:"fleet"`
-	Role  string `json:"role"`
-	// ChildWorkflow and ChildSHA256 are the workflow a remote_workflow or
-	// for_each_org step runs.
+	// ChildWorkflow and ChildSHA256 name a controller-owned reusable workflow.
 	ChildWorkflow string `json:"child_workflow,omitempty"`
 	ChildSHA256   string `json:"child_sha256,omitempty"`
 	// OIDs are the exact targets, in order, when TargetsResolved.
@@ -102,12 +82,10 @@ type WorkflowOrgDispatchPlan struct {
 	MaxOrganizations  int `json:"max_organizations,omitempty"`
 	Concurrency       int `json:"concurrency,omitempty"`
 	StopAfterFailures int `json:"stop_after_failures,omitempty"`
-	// RequiredGrants are the delegation actions each target must grant;
-	// nil when the step needs remote_workflows instead, or when they could
-	// not be read (see Unknowns).
-	RequiredGrants []string `json:"required_grants,omitempty"`
+	// RequiredActions names catalog actions; it does not assert key permissions.
+	RequiredActions []string `json:"required_actions,omitempty"`
 	// MaxUnits includes the controller start for an ordinary run (one unit).
-	// A fleet coordinator instead counts one unit per target it starts.
+	// A bulk coordinator instead counts one unit per target it starts.
 	MaxUnits int64 `json:"max_units"`
 	// Budget is nil when MaxUnits is 0 or the usage could not be read.
 	Budget  *WorkflowOrgBudget      `json:"budget,omitempty"`
@@ -168,23 +146,13 @@ func classifyWorkflowRead(err error) (workflowReadOutcome, string) {
 		}
 		return workflowReadUnauthorized, msg
 	}
-	if errors.Is(err, errWorkflowStoredInvalid) {
-		return workflowReadInvalid, err.Error()
-	}
 	return workflowReadFailed, "the record could not be read"
 }
 
-// WorkflowPlanOrgDispatch is the client-side dry run of one
-// organization-targeted step of a workflow in this (controller)
-// organization: the exact targets, role, fleet, digest, concurrency and
-// failure stop, the units it may count against the current monthly limits,
-// and, for each target the caller can read, whether its delegation grants
-// what the step needs. It reads only: the controller's source, policy,
-// fleet and usage (workflow.get, workflow_policy.get, workflow.run.get),
-// and each target's workflow_delegation (and policy, for a remote
-// workflow) through req.Target. Whatever could not be read is reported
-// in Unknowns, never assumed. Errors are only for an invalid request or a
-// source that cannot be read at all.
+// WorkflowPlanOrgDispatch previews source destinations, approved Secret references,
+// reusable workflow settings and controller monthly usage. It reads only controller
+// source, policy and usage records. Secret values, target credentials and target APIs
+// are never read. Unknown key access never counts as verified eligibility.
 func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req WorkflowOrgDispatchRequest) (*WorkflowOrgDispatchPlan, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -198,14 +166,14 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 	p := &WorkflowOrgDispatchPlan{OID: org.GetOID(), Workflow: req.Workflow, Step: req.Step, OIDs: []string{}, Targets: []WorkflowOrgTargetPlan{}, Issues: []WorkflowIssue{}, Unknowns: []WorkflowIssue{}}
 	srcPath, polPath := WorkflowHive+"/"+req.Workflow, WorkflowPolicyHive+"/"+req.Workflow
 
-	// The controller's policy: what it approves and the fleets it uses.
+	// The controller policy approves source bytes and Secret references.
 	var policy *WorkflowPolicy
 	pol, perr := org.WorkflowGetPolicy(req.Workflow)
 	switch outcome, msg := classifyWorkflowRead(perr); outcome {
 	case workflowReadOK:
 		policy = &pol.Policy
-		if !pol.UsrMtd.Enabled || workflowRecordExpired(pol.UsrMtd) {
-			p.issue(polPath, "policy_disabled", "the policy record is disabled")
+		if !pol.UsrMtd.Enabled || workflowRecordExpired(pol.UsrMtd) || pol.Policy.Paused {
+			p.issue(polPath, "policy_disabled", "the policy record is disabled, expired or paused")
 		}
 	case workflowReadMissing:
 		p.issue(polPath, "policy_missing", "there is no policy record: the workflow is a draft")
@@ -222,6 +190,9 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 		if err != nil {
 			return nil, err
 		}
+		if !rec.UsrMtd.Enabled || workflowRecordExpired(rec.UsrMtd) {
+			p.issue(srcPath, "source_disabled", "the stored source is disabled or expired")
+		}
 		source = rec.Source
 		if policy != nil {
 			if runs, ok := workflowResolve(rec.Source, rec.Revisions, policy.SHA256); ok {
@@ -231,7 +202,7 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 			}
 		}
 	} else if policy != nil && WorkflowSourceSHA256([]byte(source)) != policy.SHA256 {
-		p.unknown(srcPath, "draft", "the source planned is not the one the policy approves: it runs only once approved")
+		p.issue(srcPath, "draft", "the source planned is not the one the policy approves: it runs only once approved")
 	}
 	p.SHA256 = WorkflowSourceSHA256([]byte(source))
 
@@ -248,70 +219,64 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 		p.issue("steps."+req.Step, "step_not_targeted", "the source has no valid organization-targeted top-level step with that id")
 		return p, nil
 	}
-	p.Use, p.Mode, p.Fleet, p.Role = ts.Use, ts.Mode, ts.Organization.Fleet, ts.Organization.Role
+	p.Use = ts.Use
 	p.ChildWorkflow, p.ChildSHA256 = ts.Workflow, ts.SHA256
 	p.MaxOrganizations, p.Concurrency, p.StopAfterFailures = ts.MaxOrganizations, ts.Concurrency, ts.StopAfterFailures
-
+	refs := map[string]string{}
+	members := []string{}
+	if ts.Use == WorkflowUseForEachOrg {
+		for _, target := range ts.Targets {
+			refs[target.OID] = target.APIKey
+			members = append(members, target.OID)
+		}
+	}
+	p.resolveTargets(ts, req.Inputs, members)
+	if ts.Use == WorkflowUseForEachOrg && p.TargetsResolved && len(p.OIDs) > p.MaxOrganizations {
+		p.issue("steps."+p.Step+".max_organizations", "max_organizations_exceeded", "the selection exceeds max_organizations; no destinations are truncated")
+	}
+	granted := map[string]bool{}
 	if policy != nil {
-		roles, ok := policy.Fleets[p.Fleet]
-		granted := false
-		for _, r := range roles {
-			granted = granted || r == p.Role
+		if err := policy.validate(); err != nil {
+			p.issue(polPath, "policy_invalid", "the controller policy is invalid")
 		}
-		if !ok || !granted {
-			p.issue(polPath+".fleets."+p.Fleet, "fleet_not_granted", "the policy does not let this workflow use that role through that fleet")
+		for _, ref := range policy.OrganizationKeys {
+			granted[ref] = true
 		}
 	}
-
-	// The fleet and the exact targets.
-	fleetPath := WorkflowFleetHive + "/" + p.Fleet
-	var members map[string]bool
-	var memberList []string
-	fl, ferr := org.WorkflowGetOrgFleet(p.Fleet)
-	switch outcome, msg := classifyWorkflowRead(ferr); outcome {
-	case workflowReadOK:
-		if !fl.UsrMtd.Enabled {
-			p.issue(fleetPath, "fleet_disabled", "the fleet is disabled")
+	// Even unresolved destinations require approval of the static Secret reference.
+	usedRefs := []string{ts.Organization.APIKey}
+	if ts.Use == WorkflowUseForEachOrg {
+		usedRefs = nil
+		for _, target := range ts.Targets {
+			usedRefs = append(usedRefs, target.APIKey)
 		}
-		if workflowRecordExpired(fl.UsrMtd) {
-			p.issue(fleetPath, "fleet_expired", "the fleet has expired")
-		}
-		memberList = fl.Data.OIDs
-		members = make(map[string]bool, len(memberList))
-		for _, oid := range memberList {
-			members[oid] = true
-		}
-	case workflowReadMissing:
-		p.issue(fleetPath, "fleet_missing", "the fleet does not exist")
-	case workflowReadUnsupported:
-		p.issue(fleetPath, "unsupported_feature", "the region does not serve the workflow_fleet hive yet")
-	case workflowReadInvalid:
-		p.issue(fleetPath, "fleet_invalid", msg)
-	default:
-		p.unknown(fleetPath, "fleet_unreadable", msg)
 	}
-	p.resolveTargets(ts, req.Inputs, memberList)
-	if p.TargetsResolved && members != nil {
-		for _, oid := range p.OIDs {
-			if !members[oid] {
-				p.issue("steps."+p.Step+".organization", "not_in_fleet", "a selected organization ("+oid+") is not a member of the fleet: nothing is dropped, the step is refused")
+	for _, ref := range usedRefs {
+		if policy != nil && !granted[ref] {
+			p.issue(polPath+".organization_keys", "key_not_granted", "the policy does not authorize a required API-key Secret reference")
+			break
+		}
+	}
+	for _, oid := range p.OIDs {
+		ref := ts.Organization.APIKey
+		if ts.Use == WorkflowUseForEachOrg {
+			var ok bool
+			ref, ok = refs[oid]
+			if !ok {
+				p.issue("steps."+p.Step+".oids", "target_not_declared", "the subset names an organization absent from targets; nothing is silently dropped")
 			}
 		}
+		if oid == p.OID {
+			p.issue("steps."+p.Step, "controller_target", "use the current organization default for controller actions")
+		}
+		p.Targets = append(p.Targets, WorkflowOrgTargetPlan{OID: oid, APIKey: ref, Eligibility: WorkflowOrgUnknown, Issues: []WorkflowIssue{}})
 	}
-	if ts.Use == WorkflowUseForEachOrg && p.TargetsResolved && p.MaxOrganizations > 0 && len(p.OIDs) > p.MaxOrganizations {
-		p.issue("steps."+p.Step+".max_organizations", "max_organizations_exceeded", "more organizations are selected than max_organizations: nothing is truncated, the step is refused")
+	if ts.Use == WorkflowUseForEachOrg {
+		p.planReusableChild(org, ts)
+	} else {
+		p.RequiredActions = []string{workflowStepAction(ts.Use, ts.Action)}
 	}
-
-	// What each target must grant.
-	switch {
-	case ts.Use == WorkflowUseForEachOrg && ts.Mode == WorkflowForEachOrgDelegated:
-		p.planDelegatedChild(org, ts)
-	case ts.Use == WorkflowUseForEachOrg || ts.Use == WorkflowUseRemoteWorkflow:
-		// The target's own workflow: remote_workflows and its local policy.
-	default:
-		p.RequiredGrants = []string{ts.Grant}
-	}
-
+	p.unknown("targets", "key_access_unverified", "API-key validity, target permissions and product availability are checked only during execution; this plan reads no Secret values or target APIs")
 	if ts.Use == WorkflowUseForEachOrg {
 		p.MaxUnits = int64(p.MaxOrganizations)
 		if p.TargetsResolved {
@@ -321,12 +286,16 @@ func (org *Organization) WorkflowPlanOrgDispatch(ctx context.Context, req Workfl
 		p.MaxUnits = 1
 	}
 	p.planBudget(ctx, org)
-	p.planTargets(ctx, req, ts)
+	if p.Blocked() {
+		for i := range p.Targets {
+			p.Targets[i].Eligibility = WorkflowOrgBlocked
+		}
+	}
 	return p, nil
 }
 
 // resolveTargets fills OIDs from the step's literal target, its inputs, or
-// (for for_each_org without oids) every fleet member.
+// (for for_each_org without oids) every explicitly declared destination.
 func (p *WorkflowOrgDispatchPlan) resolveTargets(ts *WorkflowTargetedStep, inputs map[string]any, members []string) {
 	path := "steps." + p.Step + ".organization.oid"
 	fromInput := func(ref string) (any, bool) {
@@ -409,7 +378,7 @@ func (p *WorkflowOrgDispatchPlan) resolveTargets(ts *WorkflowTargetedStep, input
 		}
 		list := workflowStrings(v)
 		raw, isList := v.([]any)
-		if _, isStrs := v.([]string); !isList && !isStrs || isList && len(list) != len(raw) || len(list) == 0 || len(list) > WorkflowMaxFleetOrgs {
+		if _, isStrs := v.([]string); !isList && !isStrs || isList && len(list) != len(raw) || len(list) == 0 || len(list) > WorkflowMaxOrganizationTargets {
 			p.issue(path, "input_invalid", "the input "+ts.OIDsRef+" must be a list of 1 to 2000 organization ids")
 			return
 		}
@@ -425,13 +394,13 @@ func (p *WorkflowOrgDispatchPlan) resolveTargets(ts *WorkflowTargetedStep, input
 	case members != nil:
 		p.OIDs, p.TargetsResolved = append([]string{}, members...), true
 	default:
-		p.unknown(path, "targets_unresolved", "the step targets every fleet member, and the fleet could not be read")
+		p.unknown(path, "targets_unresolved", "the step targets every explicitly declared destination, and the targets are unavailable")
 	}
 }
 
-// planDelegatedChild checks the controller workflow a delegated
+// planReusableChild checks the controller workflow a delegated
 // for_each_org step runs and collects the grants it needs.
-func (p *WorkflowOrgDispatchPlan) planDelegatedChild(org *Organization, ts *WorkflowTargetedStep) {
+func (p *WorkflowOrgDispatchPlan) planReusableChild(org *Organization, ts *WorkflowTargetedStep) {
 	if !ValidWorkflowName(ts.Workflow) || !workflowSHA256Re.MatchString(ts.SHA256) {
 		return
 	}
@@ -468,13 +437,13 @@ func (p *WorkflowOrgDispatchPlan) planDelegatedChild(org *Organization, ts *Work
 			p.issue(srcPath, "child_digest_missing", "the workflow run per organization keeps no source with the pinned digest")
 			return
 		}
-		grants, delegable := WorkflowSourceGrants(child)
+		grants, delegable := WorkflowSourceActions(child)
 		if !delegable {
-			p.issue(srcPath, "child_not_delegable", "the workflow targets other organizations or uses a step unavailable in delegated mode")
+			p.issue(srcPath, "child_not_reusable", "the workflow targets other organizations or uses a step unavailable in a targeted reusable workflow")
 		}
-		p.RequiredGrants = grants
-		if p.RequiredGrants == nil {
-			p.RequiredGrants = []string{}
+		p.RequiredActions = grants
+		if p.RequiredActions == nil {
+			p.RequiredActions = []string{}
 		}
 	case workflowReadMissing:
 		p.issue(srcPath, "child_source_missing", "the workflow run per organization does not exist")
@@ -506,138 +475,4 @@ func (p *WorkflowOrgDispatchPlan) planBudget(ctx context.Context, org *Organizat
 	}
 	b.Fits = b.Remaining == WorkflowUnlimitedRuns || p.MaxUnits <= b.Remaining
 	p.Budget = b
-}
-
-// planTargets reads each target's grant.
-func (p *WorkflowOrgDispatchPlan) planTargets(ctx context.Context, req WorkflowOrgDispatchRequest, ts *WorkflowTargetedStep) {
-	if !p.TargetsResolved {
-		return
-	}
-	p.Targets = make([]WorkflowOrgTargetPlan, len(p.OIDs))
-	for i, oid := range p.OIDs {
-		p.Targets[i] = WorkflowOrgTargetPlan{OID: oid, Eligibility: WorkflowOrgUnknown, Issues: []WorkflowIssue{}}
-	}
-	if req.Target == nil {
-		p.unknown("targets", "targets_not_inspected", "no target access was given: each target's grant is unknown")
-		return
-	}
-	conc := req.Concurrency
-	if conc < 1 {
-		conc = 8
-	}
-	remote := ts.Use == WorkflowUseRemoteWorkflow || ts.Use == WorkflowUseForEachOrg && ts.Mode == WorkflowForEachOrgRemote
-	workflowFleetEach(ctx, len(p.Targets), conc, func(i int) {
-		t := &p.Targets[i]
-		if ctx.Err() != nil {
-			t.Issues = append(t.Issues, WorkflowIssue{Path: "targets." + t.OID, Code: "cancelled", Message: ctx.Err().Error()})
-			return
-		}
-		target, err := req.Target(ctx, t.OID)
-		if err != nil || target == nil || target.GetOID() != t.OID {
-			t.Issues = append(t.Issues, WorkflowIssue{Path: "targets." + t.OID, Code: "target_unavailable", Message: "no client for this organization"})
-			return
-		}
-		t.Eligibility = planTarget(target, p, ts, remote, &t.Issues)
-	})
-}
-
-// planTarget decides one target's eligibility from its delegation (and,
-// for a remote workflow, its policy).
-func planTarget(target *Organization, p *WorkflowOrgDispatchPlan, ts *WorkflowTargetedStep, remote bool, issues *[]WorkflowIssue) string {
-	add := func(path, code, msg string) {
-		*issues = append(*issues, WorkflowIssue{Path: path, Code: code, Message: msg})
-	}
-	delPath := WorkflowDelegationHive + "/" + p.Role
-	d, err := target.WorkflowGetDelegation(p.Role)
-	switch outcome, msg := classifyWorkflowRead(err); outcome {
-	case workflowReadOK:
-	case workflowReadMissing:
-		add(delPath, "delegation_missing", "the organization has not granted this role")
-		return WorkflowOrgBlocked
-	case workflowReadUnsupported:
-		add(delPath, "unsupported_region", "the organization's region does not serve multi-organization Workflows")
-		return WorkflowOrgBlocked
-	case workflowReadInvalid:
-		add(delPath, "delegation_invalid", msg)
-		return WorkflowOrgBlocked
-	default:
-		add(delPath, "delegation_unreadable", msg)
-		return WorkflowOrgUnknown
-	}
-	verdict := WorkflowOrgEligible
-	block := func(path, code, msg string) {
-		add(path, code, msg)
-		verdict = WorkflowOrgBlocked
-	}
-	if !d.UsrMtd.Enabled {
-		block(delPath, "delegation_disabled", "the role's grant is disabled")
-	}
-	if workflowRecordExpired(d.UsrMtd) {
-		block(delPath, "delegation_expired", "the role's grant has expired")
-	}
-	if d.Data.SourceOID != p.OID {
-		block(delPath+".source_oid", "delegation_other_source", "the role is granted to another organization")
-	}
-	listed := false
-	for _, w := range d.Data.Workflows {
-		listed = listed || w == p.Workflow
-	}
-	if !listed {
-		block(delPath+".workflows", "workflow_not_delegated", "the role is not granted to this workflow")
-	}
-	if remote {
-		if got, ok := d.Data.RemoteWorkflows[ts.Workflow]; !ok || got != ts.SHA256 {
-			block(delPath+".remote_workflows", "remote_workflow_not_granted", "the role does not grant starting this workflow at this digest")
-			return verdict
-		}
-		polPath := WorkflowPolicyHive + "/" + ts.Workflow
-		pol, err := target.WorkflowGetPolicy(ts.Workflow)
-		switch outcome, msg := classifyWorkflowRead(err); outcome {
-		case workflowReadOK:
-			if !pol.UsrMtd.Enabled || workflowRecordExpired(pol.UsrMtd) {
-				block(polPath, "remote_policy_disabled", "the organization's policy for this workflow is disabled")
-			}
-			if !pol.Policy.AllowSubflow {
-				block(polPath, "remote_not_subflow", "the organization's policy for this workflow does not allow_subflow")
-			}
-			if pol.Policy.SHA256 != ts.SHA256 {
-				block(polPath, "remote_digest_not_approved", "the organization's policy approves another digest")
-			}
-			if pol.Policy.Paused {
-				block(polPath, "remote_paused", "the organization's policy for this workflow is paused")
-			}
-		case workflowReadMissing:
-			block(polPath, "remote_policy_missing", "the organization has no policy for this workflow")
-		default:
-			add(polPath, "remote_policy_unreadable", msg)
-			if verdict == WorkflowOrgEligible {
-				verdict = WorkflowOrgUnknown
-			}
-		}
-		return verdict
-	}
-	if p.RequiredGrants == nil {
-		if verdict == WorkflowOrgEligible {
-			verdict = WorkflowOrgUnknown
-		}
-		return verdict
-	}
-	if len(d.Data.Actions) == 0 && len(p.RequiredGrants) == 0 {
-		block(delPath+".actions", "action_not_granted", "the role only permits remote workflows")
-	}
-	granted := make(map[string]bool, len(d.Data.Actions))
-	for _, a := range d.Data.Actions {
-		granted[a] = true
-	}
-	var missing []string
-	for _, g := range p.RequiredGrants {
-		if !granted[g] {
-			missing = append(missing, g)
-		}
-	}
-	if len(missing) > 0 {
-		sort.Strings(missing)
-		block(delPath+".actions", "action_not_granted", "the role does not grant "+strings.Join(missing, ", "))
-	}
-	return verdict
 }

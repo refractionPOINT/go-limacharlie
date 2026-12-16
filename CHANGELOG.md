@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+- **Experimental Workflows organization targeting replaced.** Nodes now carry an OID and controller-local API-key Secret reference, authorized by `WorkflowPolicy.OrganizationKeys`. Bulk calls declare explicit target pairs. Runs, child receipts and usage belong to the controller. New scope/parent fields, strict source checks and controller-only dispatch planning replace fleet/delegation records, remote mode and their sync helpers. Existing experimental configurations must be rewritten; retired syntax is not interpreted as local execution. Ordinary staged rollout helpers remain available.
+- **New permissions:** granting or publishing organization-key references, re-enabling a policy or extending its expiry requires `workflow_policy.set` and read access to every retained controller Secret (`secret.get` with its ACL). Target actions use the target API key's own permissions. Plans use controller `workflow.get`, `workflow_policy.get` and `workflow.run.get`; they never retrieve key values or verify target access.
+
+
 ### Changed (breaking): `AISessions.StartSession` starts saved agents through the API
 
 - **The SDK no longer reads the agent or its secrets.** `StartSession` used to read the `ai_agent` record and its `hive://secret/` references with the caller's key, then send the credentials to the AI Sessions service itself. It now asks the LimaCharlie API to start the agent (`POST /v1/orgs/{oid}/ui_actions/execute` with `source_hive` `ai_agent` and `trigger_source` `api`). The org's own datacenter reads the agent and its credentials and creates the session, as a D&R rule does, so every credential family the agent can use (an Anthropic key, another provider with its credentials, Bedrock, Vertex) now starts. Keys never reach the caller.

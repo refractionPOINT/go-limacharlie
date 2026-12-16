@@ -117,7 +117,7 @@ var workflowPolicyKnownKeys = map[string]bool{
 	"allow_subflow": true, "inspect_seconds": true, "inspect_fields": true, "shared_connections": true,
 	"require_review": true, "require_tests": true, "owner": true, "max_active": true,
 	"max_starts_per_hour": true, "paused": true, "monitor": true, "tables": true, "ai_agents": true,
-	"ai_max_budget_usd": true, "ai_max_steps": true, "private_actions": true, "fleets": true,
+	"ai_max_budget_usd": true, "ai_max_steps": true, "private_actions": true, "organization_keys": true,
 }
 
 // workflowFieldIndexRe is a canonical zero-based array index.
@@ -181,6 +181,9 @@ func workflowDisplayString(field, v string, max int) error {
 // monitoring, table, AI and private-action fields. Errors name the field,
 // never a value.
 func (p WorkflowPolicy) validateGovernance() error {
+	if _, old := p.extra["fleets"]; old {
+		return fmt.Errorf("fleets is no longer supported; replace it with organization_keys")
+	}
 	switch {
 	case p.InspectSeconds < 0:
 		return fmt.Errorf("inspect_seconds must be %d to %d (0 or absent turns inspection off)", WorkflowMinInspectSeconds, WorkflowMaxInspectSeconds)
@@ -278,7 +281,7 @@ func (p WorkflowPolicy) validateGovernance() error {
 			return err
 		}
 	}
-	return validatePolicyFleets(p.Fleets)
+	return validateOrganizationKeys(p.OrganizationKeys)
 }
 
 func (m WorkflowMonitor) validate() error {

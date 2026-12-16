@@ -535,8 +535,7 @@ func (org *Organization) WorkflowPutTable(name string, t WorkflowTable, etag str
 // isWorkflowHive reports whether hive is one of the Workflows hives.
 func isWorkflowHive(hive string) bool {
 	switch hive {
-	case WorkflowHive, WorkflowPolicyHive, WorkflowConnectionHive, WorkflowLibraryHive, WorkflowTableHive,
-		WorkflowFleetHive, WorkflowDelegationHive:
+	case WorkflowHive, WorkflowPolicyHive, WorkflowConnectionHive, WorkflowLibraryHive, WorkflowTableHive:
 		return true
 	}
 	return false
