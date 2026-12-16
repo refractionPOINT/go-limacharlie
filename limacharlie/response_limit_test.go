@@ -100,6 +100,13 @@ func TestMaxResponseBytes(t *testing.T) {
 		require.ErrorAs(t, err, &ResponseTooLargeError{})
 	})
 
+	t.Run("an answer nobody asked for is not refused", func(t *testing.T) {
+		ms, org := setupMock(t)
+		org.client.options.MaxResponseBytes = 1000
+		ms.CustomHandlers[path] = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body(5000)) }
+		require.NoError(t, org.client.reliableRequest(context.Background(), http.MethodPost, "usage/"+testOID, makeDefaultRequest(nil)))
+	})
+
 	t.Run("pages read as a stream are not limited", func(t *testing.T) {
 		ms, org := setupMock(t)
 		org.client.options.MaxResponseBytes = 1000
@@ -147,6 +154,57 @@ func TestBeforeDecode(t *testing.T) {
 	require.Equal(t, 1, calls, "the request is not repeated")
 }
 
+// The calls that do not go through the shared request code honor both limits too.
+func TestLimitsOnOtherCalls(t *testing.T) {
+	sensors, err := json.Marshal(rawSensorListPage{Sensors: gzipBase64(t, `[{"sid":"`+limitTestSID+`"}]`)})
+	require.NoError(t, err)
+	ms, listOrg := setupMock(t)
+	ms.CustomHandlers["/v1/sensors/"+testOID] = func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(sensors) }
+	replayOrg, _ := newReplayCaptureOrg(t)
+	rule := Dict{"detect": Dict{"op": "exists", "path": "/"}, "respond": List{}}
+
+	for name, c := range map[string]struct {
+		org  *Organization
+		call func() error
+		// decodes is how many times one call decodes a body.
+		decodes int
+	}{
+		"list sensors": {listOrg, func() error { _, err := listOrg.ListSensors(); return err }, 2},
+		"replay": {replayOrg, func() error {
+			_, err := replayOrg.ReplayDRRule(ReplayDRRuleRequest{Rule: rule, Events: []Dict{{}}})
+			return err
+		}, 1},
+		"validate": {replayOrg, func() error { _, err := replayOrg.ValidateDRRule(rule); return err }, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			decoded, done := 0, 0
+			c.org.client.options.BeforeDecode = func(context.Context, int) (func(), error) {
+				decoded++
+				return func() { done++ }, nil
+			}
+			require.NoError(t, c.call())
+			require.Equal(t, c.decodes, decoded)
+			require.Equal(t, c.decodes, done)
+
+			full := errors.New("no room")
+			for at := 1; at <= c.decodes; at++ {
+				decoded = 0
+				c.org.client.options.BeforeDecode = func(context.Context, int) (func(), error) {
+					if decoded++; decoded == at {
+						return nil, full
+					}
+					return nil, nil
+				}
+				require.ErrorIs(t, c.call(), full)
+			}
+			c.org.client.options.BeforeDecode = nil
+			c.org.client.options.MaxResponseBytes = 1
+			require.ErrorAs(t, c.call(), &ResponseTooLargeError{})
+			c.org.client.options.MaxResponseBytes = 0
+		})
+	}
+}
+
 // The limits are the program's, so they hold when a loader brings the
 // credentials.
 func TestResponseLimitsSurviveLoader(t *testing.T) {
@@ -182,8 +240,16 @@ func TestHistoricEventsUnreadablePage(t *testing.T) {
 			require.NoError(t, err)
 			defer stop()
 			got := []IteratedEvent{}
-			for e := range ch {
-				got = append(got, e)
+			timeout := time.After(10 * time.Second)
+			for open := true; open; {
+				select {
+				case e, ok := <-ch:
+					if open = ok; ok {
+						got = append(got, e)
+					}
+				case <-timeout:
+					t.Fatal("the events channel was not closed")
+				}
 			}
 			require.Len(t, got, 1)
 			require.Contains(t, got[0].Error, "cannot decompress the events")

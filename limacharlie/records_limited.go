@@ -10,9 +10,15 @@ package limacharlie
 // The calls here read one page as a stream instead, and keep its records, as
 // the JSON received, up to the limits they are given. They stop reading at the
 // first record left out.
+//
+// Records the API compressed (a string: base64 of gzip of a JSON array) are read
+// as a stream too.
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -53,9 +59,9 @@ func (org *Organization) HistoricEventsLimited(ctx context.Context, sensorID str
 		return nil, errors.New("HistoricEventsLimited cannot send events to an output")
 	}
 	req.Cursor = firstPageCursor(req.Cursor)
-	// Compressed events are one string, which cannot be read in part. The
-	// response is still compressed on the wire.
-	req.IsCompressed = false
+	// As GetHistoricEvents does. The API hands a compressed page over as it is,
+	// and decodes any other whole.
+	req.IsCompressed = true
 	return org.fetchLimitedRecords(ctx, fmt.Sprintf("insight/%s/%s", org.GetOID(), sensorID), req, "events", limits)
 }
 
@@ -103,7 +109,10 @@ func (p *LimitedRecords) read(body io.Reader, field string, limits PageLimits) e
 	err := s.object(func(key string) error {
 		switch key {
 		case field:
-			return s.array(func() error { return p.record(s, limits, &recordBytes) })
+			if c, err := s.next(); err == nil && c == '"' {
+				return s.compressed(func(s *jsonStream) error { return p.records(s, limits, &recordBytes) })
+			}
+			return p.records(s, limits, &recordBytes)
 		case "next_cursor":
 			return s.decode(&p.NextCursor, maxSearchFieldBytes)
 		}
@@ -117,6 +126,79 @@ func (p *LimitedRecords) read(body io.Reader, field string, limits PageLimits) e
 		return nil
 	}
 	return err
+}
+
+// records reads the array of records.
+func (p *LimitedRecords) records(s *jsonStream, limits PageLimits, recordBytes *int) error {
+	return s.array(func() error { return p.record(s, limits, recordBytes) })
+}
+
+// compressed reads a string that holds a compressed JSON document. document must
+// read that document from the stream it is given.
+func (s *jsonStream) compressed(document func(*jsonStream) error) error {
+	s.discard(1) // the opening quote
+	text := &jsonStringReader{s: s}
+	z, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, text))
+	if err != nil {
+		if text.err != nil && text.err != io.EOF {
+			return text.err // the body is cut short, or is not base64
+		}
+		return fmt.Errorf("cannot decompress the records: %v", err)
+	}
+	inner := newJSONStream(z, s.budget)
+	if err := document(inner); err != nil {
+		return err
+	}
+	// This reads to the end of the compressed data, and so checks its sum.
+	if err := inner.end(); err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, text)
+	return err
+}
+
+// jsonStringReader reads the rest of a JSON string, through its closing quote.
+// The only escape it takes is that of a slash: base64 needs no other.
+type jsonStringReader struct {
+	s   *jsonStream
+	err error
+}
+
+func (r *jsonStringReader) Read(out []byte) (int, error) {
+	if r.err != nil || len(out) == 0 {
+		return 0, r.err
+	}
+	if _, err := r.s.r.Peek(1); err != nil {
+		r.err = unexpectedEOF(err)
+		return 0, r.err
+	}
+	chunk, _ := r.s.r.Peek(min(len(out), r.s.r.Buffered())) // buffered, so it cannot fail
+	n := bytes.IndexAny(chunk, `"\`)
+	if n < 0 {
+		n = len(chunk)
+	}
+	if n > 0 {
+		copy(out, chunk[:n])
+		r.s.discard(n)
+		return n, nil
+	}
+	if chunk[0] == '"' {
+		r.s.discard(1)
+		r.err = io.EOF
+		return 0, r.err
+	}
+	escape, err := r.s.r.Peek(2)
+	if err != nil {
+		r.err = unexpectedEOF(err)
+		return 0, r.err
+	}
+	if escape[1] != '/' {
+		r.err = r.s.syntaxError(escape[1], "after a \\ in compressed records")
+		return 0, r.err
+	}
+	r.s.discard(2)
+	out[0] = '/'
+	return 1, nil
 }
 
 // record keeps one record, or stops at it once a limit is reached.

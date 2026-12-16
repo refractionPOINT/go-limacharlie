@@ -1,12 +1,17 @@
 package limacharlie
 
 import (
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 
@@ -16,20 +21,22 @@ import (
 const limitTestSID = "22222222-2222-2222-2222-222222222222"
 
 // limitedRecordCalls are the calls that read one page of historic records, with
-// the path they request and the field their records are in.
+// the path they request, the field their records are in, and whether they ask for
+// them compressed.
 var limitedRecordCalls = []struct {
 	name, path, field string
+	compressed        bool
 	call              func(ctx context.Context, org *Organization, cursor string, limits PageLimits) (*LimitedRecords, error)
 }{
-	{"detections", "/v1/insight/" + testOID + "/detections", "detects",
+	{"detections", "/v1/insight/" + testOID + "/detections", "detects", false,
 		func(ctx context.Context, org *Organization, cursor string, limits PageLimits) (*LimitedRecords, error) {
 			return org.HistoricalDetectionsLimited(ctx, HistoricalDetectionsRequest{Start: 1, End: 2, Cursor: cursor}, limits)
 		}},
-	{"events", "/v1/insight/" + testOID + "/" + limitTestSID, "events",
+	{"events", "/v1/insight/" + testOID + "/" + limitTestSID, "events", true,
 		func(ctx context.Context, org *Organization, cursor string, limits PageLimits) (*LimitedRecords, error) {
-			return org.HistoricEventsLimited(ctx, limitTestSID, HistoricEventsRequest{Start: 1, End: 2, Cursor: cursor, IsCompressed: true}, limits)
+			return org.HistoricEventsLimited(ctx, limitTestSID, HistoricEventsRequest{Start: 1, End: 2, Cursor: cursor}, limits)
 		}},
-	{"audit logs", "/v1/insight/" + testOID + "/audit", "events",
+	{"audit logs", "/v1/insight/" + testOID + "/audit", "events", false,
 		func(ctx context.Context, org *Organization, cursor string, limits PageLimits) (*LimitedRecords, error) {
 			return org.AuditLogsLimited(ctx, GetAuditLogsOptions{Start: 1, End: 2, Cursor: cursor}, limits)
 		}},
@@ -39,18 +46,23 @@ func TestLimitedRecords(t *testing.T) {
 	for _, c := range limitedRecordCalls {
 		t.Run(c.name, func(t *testing.T) {
 			ms, org := setupMock(t)
-			cursors := []string{}
+			cursors, queries := []string{}, []url.Values{}
+			records := func(array string) string {
+				if c.compressed {
+					return `"` + gzipBase64(t, array) + `"`
+				}
+				return array
+			}
+			first, second := records(`[{"n":"01"}, {"n":"02"}]`), records(`[{"n":"03"}]`)
 			ms.CustomHandlers[c.path] = func(w http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query()
-				require.Equal(t, "1", q.Get("start"))
-				require.Equal(t, "2", q.Get("end"))
-				require.NotEqual(t, "true", q.Get("is_compressed"))
+				queries = append(queries, q)
 				cursors = append(cursors, q.Get("cursor"))
 				if q.Get("cursor") == "-" {
-					_, _ = fmt.Fprintf(w, `{"%s":[{"n":"01"}, {"n":"02"}],"next_cursor":"c-2","other":{"a":[1]}}`, c.field)
+					_, _ = fmt.Fprintf(w, `{"%s":%s,"next_cursor":"c-2","other":{"a":[1]}}`, c.field, first)
 					return
 				}
-				_, _ = fmt.Fprintf(w, `{"next_cursor":"","%s":[{"n":"03"}]}`, c.field)
+				_, _ = fmt.Fprintf(w, `{"next_cursor":"","%s":%s}`, c.field, second)
 			}
 
 			page, err := c.call(context.Background(), org, "", PageLimits{})
@@ -63,6 +75,11 @@ func TestLimitedRecords(t *testing.T) {
 			require.Equal(t, []string{`{"n":"03"}`}, rawRows(page.Records))
 			require.Empty(t, page.NextCursor)
 			require.Equal(t, []string{"-", "c-2"}, cursors)
+			for _, q := range queries {
+				require.Equal(t, "1", q.Get("start"))
+				require.Equal(t, "2", q.Get("end"))
+				require.Equal(t, c.compressed, q.Get("is_compressed") == "true")
+			}
 
 			for name, l := range map[string]struct {
 				limits  PageLimits
@@ -118,6 +135,50 @@ func TestLimitedRecordsRead(t *testing.T) {
 	}
 }
 
+// Compressed records are read as the plain ones are, wherever the body is cut.
+func TestLimitedRecordsReadCompressed(t *testing.T) {
+	read := func(body string, limits PageLimits) (*LimitedRecords, error) {
+		p := &LimitedRecords{}
+		return p, p.read(iotest.OneByteReader(strings.NewReader(body)), "events", limits)
+	}
+	// The number is there to make base64 with a slash in it.
+	data := ""
+	for i := 0; !strings.Contains(data, "/"); i++ {
+		data = gzipBase64(t, fmt.Sprintf(`[{"a":"b"}, {"c":[1,%d]}]`, i))
+	}
+	whole := `{"events":"` + data + `","next_cursor":"t"}`
+	for _, body := range []string{whole, strings.ReplaceAll(whole, "/", `\/`)} {
+		page, err := read(body, PageLimits{})
+		require.NoError(t, err)
+		require.Len(t, page.Records, 2)
+		require.Equal(t, `{"a":"b"}`, string(page.Records[0]))
+		require.Equal(t, "t", page.NextCursor)
+		page, err = read(body, PageLimits{MaxRows: 1})
+		require.NoError(t, err)
+		require.Len(t, page.Records, 1)
+		require.True(t, page.Omitted)
+		require.Empty(t, page.NextCursor)
+	}
+	for i := 1; i < len(whole); i++ {
+		_, err := read(whole[:i], PageLimits{})
+		require.ErrorIs(t, err, io.ErrUnexpectedEOF, "a body cut at byte %d", i)
+	}
+	for name, events := range map[string]string{
+		"no data": ``, "not base64": `%%%%`, "an escape": `H4\u0073I`,
+		"not compressed":   base64.StdEncoding.EncodeToString([]byte(`[{"a":1}]`)),
+		"not an array":     gzipBase64(t, `{"a":1}`),
+		"two arrays":       gzipBase64(t, `[{"a":1}][{"a":2}]`),
+		"cut":              data[:len(data)/8*4],
+		"a wrong checksum": data[:len(data)-8] + "AAAAAAA=",
+	} {
+		_, err := read(`{"events":"`+events+`"}`, PageLimits{})
+		require.Error(t, err, name)
+	}
+	page, err := read(`{"events":"`+gzipBase64(t, `[]`)+`","next_cursor":""}`, PageLimits{})
+	require.NoError(t, err)
+	require.Equal(t, &LimitedRecords{}, page)
+}
+
 // A failed attempt leaves no records behind, and one that cannot be used is
 // not repeated.
 func TestLimitedRecordsRetry(t *testing.T) {
@@ -161,15 +222,40 @@ func TestLimitedRecordsMemoryIsBounded(t *testing.T) {
 			t.Run(c.name+", "+name, func(t *testing.T) {
 				_, org := setupMock(t)
 				fill := []byte(strings.Repeat(body.fill, (1<<20)/len(body.fill)))
+				served := atomic.Int64{}
 				org.client.httpClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					pr, pw := io.Pipe()
 					go func() {
-						_, err := io.WriteString(pw, `{"`+c.field+`":[`+body.before)
-						for n := 0; n < pageBytes && err == nil; n += len(fill) {
-							_, err = pw.Write(fill)
+						_, err := io.WriteString(pw, `{"`+c.field+`":`)
+						out, done := io.Writer(pw), func() error { return nil }
+						if c.compressed {
+							_, _ = io.WriteString(pw, `"`)
+							b64 := base64.NewEncoder(base64.StdEncoding, pw)
+							// Not compressed further, so that the page is as large here.
+							z, _ := gzip.NewWriterLevel(b64, gzip.NoCompression)
+							out, done = z, func() error {
+								if err := errors.Join(z.Close(), b64.Close()); err != nil {
+									return err
+								}
+								_, err := io.WriteString(pw, `"`)
+								return err
+							}
 						}
 						if err == nil {
-							_, err = io.WriteString(pw, body.after+`],"next_cursor":"c-2"}`)
+							_, err = io.WriteString(out, `[`+body.before)
+						}
+						for n := 0; n < pageBytes && err == nil; n += len(fill) {
+							_, err = out.Write(fill)
+							served.Add(int64(len(fill)))
+						}
+						if err == nil {
+							_, err = io.WriteString(out, body.after+`]`)
+						}
+						if err == nil {
+							err = done()
+						}
+						if err == nil {
+							_, err = io.WriteString(pw, `,"next_cursor":"c-2"}`)
 						}
 						_ = pw.CloseWithError(err)
 					}()
@@ -185,6 +271,7 @@ func TestLimitedRecordsMemoryIsBounded(t *testing.T) {
 				require.Empty(t, page.NextCursor)
 				t.Logf("peak heap growth %d MB for a %d MB page", peak>>20, pageBytes>>20)
 				require.Less(t, peak, uint64(64<<20))
+				require.Less(t, served.Load(), int64(16<<20), "reading stops soon after the limit")
 			})
 		}
 	}
@@ -200,6 +287,9 @@ func TestLimitedRecordsMatchWholePages(t *testing.T) {
 	}
 	ms.CustomHandlers["/v1/insight/"+testOID+"/audit"] = func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"events":[`+detect+`],"next_cursor":""}`)
+	}
+	ms.CustomHandlers["/v1/insight/"+testOID+"/"+limitTestSID] = func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"events":"`+gzipBase64(t, `[`+detect+`]`)+`","next_cursor":""}`)
 	}
 
 	whole, err := org.HistoricalDetections(HistoricalDetectionsRequest{})
@@ -218,4 +308,13 @@ func TestLimitedRecordsMatchWholePages(t *testing.T) {
 	log := Dict{}
 	require.NoError(t, json.Unmarshal(page.Records[0], &log))
 	require.Equal(t, logs, []Dict{log})
+
+	events, stop, err := org.GetHistoricEvents(limitTestSID, HistoricEventsRequest{})
+	require.NoError(t, err)
+	defer stop()
+	page, err = org.HistoricEventsLimited(context.Background(), limitTestSID, HistoricEventsRequest{}, PageLimits{})
+	require.NoError(t, err)
+	event := Event{}
+	require.NoError(t, json.Unmarshal(page.Records[0], &event))
+	require.Equal(t, (<-events).Data, event)
 }

@@ -682,14 +682,15 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 		return resp.StatusCode, nil
 	}
 
-	respData, err := c.readResponse(resp)
-	if err != nil {
+	// If no response target is provided, the answer is not kept, whatever its size
+	if request.response == nil {
+		_, err := io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode, err
 	}
 
-	// If no response target is provided, we're done
-	if request.response == nil {
-		return resp.StatusCode, nil
+	respData, err := c.readResponse(resp)
+	if err != nil {
+		return resp.StatusCode, err
 	}
 
 	// If response body is empty, don't try to unmarshal
