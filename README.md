@@ -293,3 +293,58 @@ Limitations:
   `*Organization` (credentials). Partner or delegated sign-in is out of scope.
 - Running more than one promotion of the same workflow at once is safe (every
   write checks its etag) but one of them will report conflicts.
+
+#### Workflows across organizations
+
+Experimental: check `HasCapability(limacharlie.WorkflowCapabilityMultiOrg)`
+first. A workflow in one organization (the controller) can act in other
+organizations of the same region, only where each of them granted it, and
+never with credentials held centrally. Without the fields below a workflow
+behaves exactly as before.
+
+- **Fleets, in the controller.** `WorkflowPutOrgFleet` stores a named, explicit
+  list of other organizations (`workflow_fleet`; 1 to 2,000 OIDs, never the
+  controller). Being a member grants nothing. `WorkflowOrgFleetFromGroup`
+  takes a one-time snapshot of an Organization Group: later group changes
+  never change the fleet.
+- **Delegations, in each target.** `WorkflowPutDelegation` stores, under a
+  role slug (`workflow_delegation`), which source organization and workflows
+  may act there: exact `Actions` (`lc.<action>`, `sensor.get`,
+  `sensor.verify`, `sensor.isolate`, `extension:<extension>/<action>`) run
+  under a local `Identity` secret, and/or `RemoteWorkflows`, local workflows
+  the source may start at an exact digest. The secret stays in the target.
+  Changing the identity, actions or workflows revokes what was already
+  handed out.
+- **Policies.** `WorkflowPolicy.Fleets` maps a fleet to the roles the
+  workflow may use through it. Nothing is enabled implicitly.
+- **Steps.** A top-level `lc`, `sensor.*` or `extension` step may carry
+  `"organization": {"fleet", "role", "oid"}`; `remote_workflow` starts one
+  target-local workflow and returns `{oid, run_id, state, reason}`;
+  `for_each_org` runs one approved workflow per selected organization and
+  returns counts and states only (`ParseWorkflowForEachOrgOutput`). Every
+  targeted write needs an unconditional approval right before it.
+  `CheckWorkflowMultiOrgSource` reports locally what the source alone breaks;
+  the service checks everything again.
+- **Runs.** `WorkflowGetRun` may return `OrganizationScope` (what a pending
+  approval covers), `OrganizationRuns` (each target's state and run id) and,
+  in a target, `DelegatedFrom`.
+- **Dry run.** `WorkflowPlanOrgDispatch` resolves a targeted step from the
+  caller's own reads: the exact OIDs, role, fleet, digest, concurrency, failure
+  stop, the units a `for_each_org` step may count against the current monthly
+  limits, and, through `Target`, each target's grant. What it cannot read is
+  `unknown`, never assumed; the service checks authority again at dispatch.
+
+```go
+plan, err := ctl.WorkflowPlanOrgDispatch(ctx, limacharlie.WorkflowOrgDispatchRequest{
+	Workflow: "fleet-hunt", Step: "scan",
+	Inputs:   map[string]any{"value": "evil.example.com"},
+	Target:   func(ctx context.Context, oid string) (*limacharlie.Organization, error) { return orgs[oid], nil },
+})
+```
+
+Both hives use the `workflow_policy.*` permissions (plus `secret.get` on a
+delegation's identity). Sync them with
+`WithWorkflowOrgSync(opts, fleets, delegations)`; they never join
+`SyncAll()`. `CheckWorkflowSyncConfigFor(oid, conf)` also checks them
+offline, and `WorkflowPreflight` reports a policy's missing, disabled or
+expired fleets.

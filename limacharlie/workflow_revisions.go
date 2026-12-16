@@ -75,6 +75,9 @@ var workflowPolicySourceKeys = []string{
 	"inspect_seconds", "inspect_fields", "shared_connections", "require_review", "require_tests",
 	"owner", "max_active", "max_starts_per_hour", "paused", "monitor", "tables", "ai_agents",
 	"ai_max_budget_usd", "ai_max_steps", "private_actions",
+	// Multi-organization grants: a policy's fleets, and the fields of a
+	// target's workflow_delegation record.
+	"fleets", "source_oid", "workflows", "actions", "remote_workflows",
 }
 
 // WorkflowConnection is a named credential a policy lets the workflow use

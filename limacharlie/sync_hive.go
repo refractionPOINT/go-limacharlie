@@ -730,7 +730,7 @@ func deferSyncRemovals(hive string, opts SyncOptions) bool {
 	if isWorkflowHive(hive) {
 		return true
 	}
-	if !opts.SyncHives[WorkflowPolicyHive] && !opts.SyncHives[WorkflowConnectionHive] {
+	if !opts.SyncHives[WorkflowPolicyHive] && !opts.SyncHives[WorkflowConnectionHive] && !opts.SyncHives[WorkflowDelegationHive] {
 		return false
 	}
 	return hive == "secret" || hive == "ai_agent"

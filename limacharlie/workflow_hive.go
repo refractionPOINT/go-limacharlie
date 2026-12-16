@@ -37,13 +37,16 @@ const (
 // SyncAll(): they exist only in regions where their product is enabled, and
 // a "sync everything" run must not start reading them on its own. They are
 // applied after every KnownHives hive, in this order: shared connections and
-// tables, sources, the library, then the policies that use them.
+// tables, fleets, sources, the library, the policies that use them, then
+// delegations (multi-organization grants, which other organizations use).
 var OptInSyncHives = []string{
 	WorkflowConnectionHive,
 	WorkflowTableHive,
+	WorkflowFleetHive,
 	WorkflowHive,
 	WorkflowLibraryHive,
 	WorkflowPolicyHive,
+	WorkflowDelegationHive,
 }
 
 // WithWorkflowSync returns a copy of opts that also syncs workflow sources
@@ -146,6 +149,12 @@ type WorkflowPolicy struct {
 	AIMaxSteps     int      `json:"ai_max_steps,omitempty"`
 	// PrivateActions are 1 to 16 private action names the workflow may call.
 	PrivateActions []string `json:"private_actions,omitempty"`
+	// Fleets (experimental, multi-organization) maps a workflow_fleet record
+	// of this organization to the 1 to WorkflowMaxFleetRoles roles the
+	// workflow may use through it (at most WorkflowMaxPolicyFleets fleets).
+	// Each target must still grant the role (WorkflowDelegation). Widening
+	// it requires read access to the enabled fleet records it names.
+	Fleets map[string][]string `json:"fleets,omitempty"`
 
 	// extra holds the fields of a stored policy this SDK does not know, so
 	// that reading a policy and writing it back never drops a grant or a
@@ -641,7 +650,7 @@ type WorkflowPreflight struct {
 	// RecordsReady is true when both records are present and enabled, the
 	// source passes the hive's checks, the policy approves the exact digest of
 	// the source or of one of its revisions, something can start it, the
-	// policy is not paused, the shared connections, tables and tests it
+	// policy is not paused, the shared connections, tables, fleets and tests it
 	// relies on are present and enabled (and, when an expected digest was
 	// given, the stored source is that one).
 	RecordsReady bool            `json:"records_ready"`
@@ -661,7 +670,8 @@ func (p *WorkflowPreflight) issue(path, code, msg string) {
 // shared connections, tables or required tests also has those records
 // read and checked (`connection_missing`, `connection_disabled`,
 // `connection_host_not_allowed`, `table_missing`, `table_disabled`,
-// `tests_missing`, `tests_disabled`, `tests_invalid`, and
+// `tests_missing`, `tests_disabled`, `tests_invalid`, `fleet_missing`,
+// `fleet_disabled`, `fleet_expired`, `fleet_invalid`, and
 // `unsupported_feature` where the region does not serve those hives yet).
 // Requires workflow.get(.mtd) and workflow_policy.get(.mtd).
 func (org *Organization) WorkflowPreflight(name, expectedSHA256 string) (*WorkflowPreflight, error) {
@@ -905,6 +915,49 @@ func (org *Organization) workflowPreflightDeps(ctx context.Context, p *WorkflowP
 			ok = false
 		}
 	}
+	fleets := make([]string, 0, len(policy.Fleets))
+	for f := range policy.Fleets {
+		fleets = append(fleets, f)
+	}
+	sort.Strings(fleets)
+	for _, f := range fleets {
+		path := WorkflowFleetHive + "/" + f
+		if !ValidWorkflowName(f) {
+			p.issue(WorkflowPolicyHive+"/"+name, "policy_invalid", "fleets names a record that is not a slug")
+			ok = false
+			continue
+		}
+		hd, found, err := read(WorkflowFleetHive, f)
+		if err != nil {
+			return false, err
+		}
+		switch {
+		case hd == nil && !found:
+			p.issue(path, "fleet_missing", "the policy uses a fleet that does not exist: its organization-targeted steps are refused")
+			ok = false
+		case hd == nil:
+			ok = false
+		case !hd.UsrMtd.Enabled:
+			p.issue(path, "fleet_disabled", "the policy uses a fleet that is disabled: its organization-targeted steps are refused")
+			ok = false
+		case workflowRecordExpired(hd.UsrMtd):
+			p.issue(path, "fleet_expired", "the policy uses a fleet that has expired: its organization-targeted steps are refused")
+			ok = false
+		default:
+			raw, err := workflowDataJSON(hd.Data)
+			var fl WorkflowOrgFleet
+			if err == nil {
+				fl, err = decodeWorkflowOrgFleet(raw)
+			}
+			if err == nil {
+				err = ValidateWorkflowOrgFleet(org.GetOID(), fl)
+			}
+			if err != nil {
+				p.issue(path, "fleet_invalid", "the stored record is invalid: "+err.Error())
+				ok = false
+			}
+		}
+	}
 	if policy.RequireTests {
 		path := WorkflowLibraryHive + "/" + name
 		hd, found, err := read(WorkflowLibraryHive, name)
@@ -960,6 +1013,7 @@ func workflowPolicyFromData(d Dict) WorkflowPolicy {
 	p.HTTPHosts = workflowStrings(d["http_hosts"])
 	p.SharedConnections = workflowStringMap(d["shared_connections"])
 	p.Tables = workflowStringMap(d["tables"])
+	p.Fleets = workflowFleetsFromData(d["fleets"])
 	return p
 }
 
@@ -1079,8 +1133,16 @@ func WorkflowFleetPreflight(ctx context.Context, orgs []*Organization, name, exp
 // carries. A policy whose workflow is not in the configuration
 // (`source_not_in_config`) and a source without a policy (`policy_missing`, a
 // draft) are reported too; whether they matter is the caller's call. Issues
-// are sorted by path.
+// are sorted by path. Fleet and delegation records are checked too
+// (CheckWorkflowSyncConfigFor also checks them against the organization).
 func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
+	return CheckWorkflowSyncConfigFor("", conf)
+}
+
+// CheckWorkflowSyncConfigFor is CheckWorkflowSyncConfig for the
+// configuration of the organization oid: a workflow_fleet record must not
+// list oid itself, and a workflow_delegation record must not grant it.
+func CheckWorkflowSyncConfigFor(oid string, conf OrgConfig) []WorkflowIssue {
 	issues := []WorkflowIssue{}
 	add := func(path, code, msg string) {
 		issues = append(issues, WorkflowIssue{Path: path, Code: code, Message: msg})
@@ -1158,6 +1220,7 @@ func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
 		workflowTriggerIssues(runs, policy, func(code, msg string) { add(path, code, msg) })
 	}
 	checkWorkflowSharedSyncConfig(conf, add)
+	checkWorkflowOrgSyncConfig(oid, conf, add)
 	if _, inConfig := conf.Hives[WorkflowPolicyHive]; inConfig {
 		for name := range digests {
 			if _, ok := conf.Hives[WorkflowPolicyHive][name]; !ok {

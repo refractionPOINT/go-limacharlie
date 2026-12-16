@@ -230,6 +230,10 @@ const (
 	// caller that only reads usage should not depend on it: call
 	// WorkflowGetUsage, which answers not_found where it is not served.
 	WorkflowCapabilityRunBudgets = "run_budgets"
+	// WorkflowCapabilityMultiOrg is multi-organization Workflows: the
+	// `organization` step field, remote_workflow and for_each_org steps,
+	// and the workflow_fleet and workflow_delegation hives.
+	WorkflowCapabilityMultiOrg = "multi_org"
 )
 
 // HasCapability reports whether the region's service announced a language
@@ -424,6 +428,17 @@ type WorkflowRun struct {
 	Prompt *WorkflowRunPrompt `json:"prompt,omitempty"`
 	// Usage is what the run's AI steps used. Optional.
 	Usage *WorkflowRunUsage `json:"usage,omitempty"`
+	// OrganizationScope is, while the run waits on the approval of an
+	// organization-targeted step, exactly what that approval covers.
+	// Multi-organization only; optional.
+	OrganizationScope *WorkflowOrganizationScope `json:"organization_scope,omitempty"`
+	// OrganizationRuns is the status of each organization a step targeted
+	// (one entry per target of a for_each_org step). Multi-organization
+	// only; optional.
+	OrganizationRuns []WorkflowOrganizationRun `json:"organization_runs,omitempty"`
+	// DelegatedFrom is set on a run in a target organization that another
+	// organization's workflow started. Multi-organization only; optional.
+	DelegatedFrom *WorkflowDelegatedFrom `json:"delegated_from,omitempty"`
 }
 
 // WorkflowReplayRequest replays a stored run offline (WorkflowReplayRun).

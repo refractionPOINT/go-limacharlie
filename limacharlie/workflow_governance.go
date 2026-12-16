@@ -117,7 +117,7 @@ var workflowPolicyKnownKeys = map[string]bool{
 	"allow_subflow": true, "inspect_seconds": true, "inspect_fields": true, "shared_connections": true,
 	"require_review": true, "require_tests": true, "owner": true, "max_active": true,
 	"max_starts_per_hour": true, "paused": true, "monitor": true, "tables": true, "ai_agents": true,
-	"ai_max_budget_usd": true, "ai_max_steps": true, "private_actions": true,
+	"ai_max_budget_usd": true, "ai_max_steps": true, "private_actions": true, "fleets": true,
 }
 
 // workflowFieldIndexRe is a canonical zero-based array index.
@@ -278,7 +278,7 @@ func (p WorkflowPolicy) validateGovernance() error {
 			return err
 		}
 	}
-	return nil
+	return validatePolicyFleets(p.Fleets)
 }
 
 func (m WorkflowMonitor) validate() error {
