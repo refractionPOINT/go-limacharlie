@@ -391,6 +391,11 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowPolicyRecord, 
 		return nil, fmt.Errorf("workflow_policy/%s: the stored record cannot be read: %v", name, err)
 	}
 	for k, v := range all {
+		// Retired experimental authority is not carried into the replacement policy.
+		// Preserve every other unknown field in read-modify-write operations.
+		if k == "fleets" {
+			continue
+		}
 		if !workflowPolicyKnownKeys[k] {
 			if p.extra == nil {
 				p.extra = map[string]json.RawMessage{}

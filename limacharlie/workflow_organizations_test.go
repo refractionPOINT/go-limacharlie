@@ -19,6 +19,77 @@ const (
 	childSHA  = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 )
 
+func workflowOrganizationIssueCodes(issues []WorkflowIssue) []string {
+	codes := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		codes = append(codes, issue.Code)
+	}
+	return codes
+}
+
+func TestWorkflowOrganizationRetiredPolicyCanBePaused(t *testing.T) {
+	ms, org, _ := simplePlanFixture(t, directStep())
+	store := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]
+	record := store["hunt"]
+	record.Data["fleets"] = Dict{"customers": []string{"reader"}}
+	record.Data["future_option"] = Dict{"preserve": true}
+	store["hunt"] = record
+	rec, err := org.WorkflowGetPolicy("hunt")
+	require.NoError(t, err)
+	rec.Policy.Paused = true
+	require.NoError(t, org.WorkflowPutPolicy("hunt", rec.Policy, rec.ETag, &rec.UsrMtd))
+	saved := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["hunt"]
+	require.Equal(t, true, saved.Data["paused"])
+	require.NotContains(t, saved.Data, "fleets")
+	require.Equal(t, map[string]any{"preserve": true}, saved.Data["future_option"])
+}
+
+func TestWorkflowOrganizationSyncChecks(t *testing.T) {
+	for name, want := range map[string]string{
+		"retired hive": "retired_hive", "retired policy": "retired_field",
+		"controller": "controller_target", "missing key": "key_not_granted",
+	} {
+		t.Run(name, func(t *testing.T) {
+			source := targetSource(directStep())
+			if name == "controller" {
+				source = strings.Replace(source, orgA, testOID, 1)
+			}
+			policy := Dict{"sha256": WorkflowSourceSHA256([]byte(source)), "organization_keys": []string{targetKey}}
+			conf := OrgConfig{Hives: orgSyncHives{
+				WorkflowHive:       {"hunt": {Data: Dict{"source": source}}},
+				WorkflowPolicyHive: {"hunt": {Data: policy}},
+			}}
+			switch name {
+			case "retired hive":
+				conf.Hives["workflow_fleet"] = map[HiveKey]SyncHiveData{}
+			case "retired policy":
+				policy["fleets"] = Dict{"old": []string{"reader"}}
+			case "missing key":
+				delete(policy, "organization_keys")
+			}
+			issues := CheckWorkflowSyncConfigFor(testOID, conf)
+			codes := workflowOrganizationIssueCodes(issues)
+			require.Contains(t, codes, want, "%+v", issues)
+			count := 0
+			for _, issue := range issues {
+				if issue.Code == want {
+					count++
+					if want != "retired_hive" {
+						require.Contains(t, issue.Path, ".data.")
+					}
+				}
+			}
+			require.Equal(t, 1, count, "%+v", issues)
+			withoutController := workflowOrganizationIssueCodes(CheckWorkflowSyncConfig(conf))
+			if name == "controller" {
+				require.NotContains(t, withoutController, want)
+			} else {
+				require.Contains(t, withoutController, want)
+			}
+		})
+	}
+}
+
 func targetSource(step string) string {
 	return `{"schema":1,"inputs":{"customer":"string","targets":"array"},"steps":[{"id":"gate","use":"approval"},` + step + `]}`
 }
@@ -128,11 +199,14 @@ func TestWorkflowOrganizationPlanNeverReadsKeysOrTargets(t *testing.T) {
 	}
 }
 func TestWorkflowOrganizationPlanRefusals(t *testing.T) {
-	for _, condition := range []string{"paused", "disabled", "expired", "grant", "budget", "draft", "controller", "outsider", "excess", "malformed"} {
+	for condition, code := range map[string]string{"paused": "policy_disabled", "disabled": "policy_disabled", "expired": "policy_disabled", "grant": "key_not_granted", "budget": "", "draft": "draft", "controller": "controller_target", "outsider": "target_not_declared", "excess": "max_organizations_exceeded", "malformed": "input_invalid"} {
 		t.Run(condition, func(t *testing.T) {
 			step := strings.Replace(bulkStep(), `"with":{}`, `"oids":"$input.targets","with":{}`, 1)
 			ms, org, source := simplePlanFixture(t, step)
 			req := WorkflowOrgDispatchRequest{Workflow: "hunt", Step: "scan", Inputs: map[string]any{"targets": []string{orgA}}}
+			baseline, err := org.WorkflowPlanOrgDispatch(context.Background(), req)
+			require.NoError(t, err)
+			require.False(t, baseline.Blocked(), "%+v", baseline)
 			rec, err := org.WorkflowGetPolicy("hunt")
 			require.NoError(t, err)
 			switch condition {
@@ -152,20 +226,35 @@ func TestWorkflowOrganizationPlanRefusals(t *testing.T) {
 			case "draft":
 				req.Source = source + " "
 			case "controller":
-				req.Source = strings.Replace(source, orgA, testOID, 1)
+				source = strings.Replace(source, orgA, testOID, 1)
 				req.Inputs["targets"] = []string{testOID}
 			case "outsider":
 				req.Inputs["targets"] = []string{orgC}
 			case "excess":
-				req.Source = strings.Replace(source, `"max_organizations":2`, `"max_organizations":1`, 1)
+				source = strings.Replace(source, `"max_organizations":2`, `"max_organizations":1`, 1)
 				req.Inputs["targets"] = []string{orgA, orgB}
 			case "malformed":
 				req.Inputs["targets"] = []any{[]string{orgA}}
+			}
+			if condition == "controller" || condition == "excess" {
+				stored, err := org.WorkflowGetSource("hunt")
+				require.NoError(t, err)
+				require.NoError(t, org.WorkflowPutSource("hunt", []byte(source), stored.ETag, nil))
+				rec.Policy.SHA256 = WorkflowSourceSHA256([]byte(source))
 			}
 			require.NoError(t, org.WorkflowPutPolicy("hunt", rec.Policy, rec.ETag, &rec.UsrMtd))
 			p, err := org.WorkflowPlanOrgDispatch(context.Background(), req)
 			require.NoError(t, err)
 			require.True(t, p.Blocked(), "%+v", p)
+			if condition == "budget" {
+				require.NotNil(t, p.Budget)
+				require.False(t, p.Budget.Fits)
+			} else {
+				require.Contains(t, workflowOrganizationIssueCodes(p.Issues), code)
+			}
+			if condition != "draft" {
+				require.NotContains(t, workflowOrganizationIssueCodes(p.Issues), "draft")
+			}
 		})
 	}
 }

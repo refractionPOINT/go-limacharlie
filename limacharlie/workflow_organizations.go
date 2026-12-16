@@ -118,9 +118,12 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 		if !ok {
 			continue
 		}
-		path := "hives." + WorkflowHive + "." + name
+		path := "hives." + WorkflowHive + "." + name + ".data.source"
 		steps, issues := WorkflowTargetedSteps(source)
 		for _, issue := range issues {
+			if issue.Code == "source_invalid" {
+				continue // Already reported by the general source validator.
+			}
 			add(path+"."+issue.Path, issue.Code, issue.Message)
 		}
 		for _, step := range steps {
@@ -136,7 +139,7 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 		}
 	}
 	for name, rec := range conf.Hives[WorkflowPolicyHive] {
-		path := "hives." + WorkflowPolicyHive + "." + name
+		path := "hives." + WorkflowPolicyHive + "." + name + ".data"
 		if _, ok := rec.Data["fleets"]; ok {
 			add(path+".fleets", "retired_field", "replace fleets with organization_keys")
 		}
@@ -155,6 +158,9 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 			continue
 		}
 		for _, issue := range workflowOrganizationIssues(oid, approved, policy) {
+			if issue.Code != "key_not_granted" {
+				continue // Source structure and destination checks belong to the source.
+			}
 			add(path+"."+issue.Path, issue.Code, issue.Message)
 		}
 	}
