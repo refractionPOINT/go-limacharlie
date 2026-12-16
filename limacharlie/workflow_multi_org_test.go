@@ -723,3 +723,26 @@ func TestWorkflowOrgPlanRefusals(t *testing.T) {
 		require.Equal(t, []string{"cancelled"}, issueCodes(target.Issues))
 	}
 }
+
+func TestWorkflowOrgPlanTypedInputs(t *testing.T) {
+	type oid string
+	type customer struct {
+		ID oid `json:"id"`
+	}
+	obj := &customer{ID: oid(orgA)}
+	inputs := map[string]any{"customer": obj, "id": oid(orgA), "ids": []oid{oid(orgA)}}
+	for _, target := range []string{"$input.customer.id", "$input.id", "$input.ids.0", "$input.ids"} {
+		step := WorkflowTargetedStep{Use: "lc"}
+		if target == "$input.ids" {
+			step.Use = WorkflowUseForEachOrg
+			step.OIDsRef = target
+		} else {
+			step.Organization.OID = target
+		}
+		p := new(WorkflowOrgDispatchPlan)
+		p.resolveTargets(&step, inputs, nil)
+		require.Empty(t, p.Issues, target)
+		require.Equal(t, []string{orgA}, p.OIDs, target)
+	}
+	require.Equal(t, oid(orgA), obj.ID)
+}
