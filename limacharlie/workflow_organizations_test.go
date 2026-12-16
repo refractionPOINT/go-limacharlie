@@ -48,11 +48,18 @@ func TestWorkflowOrganizationSyncChecks(t *testing.T) {
 	for name, want := range map[string]string{
 		"retired hive": "retired_hive", "retired policy": "retired_field",
 		"controller": "controller_target", "missing key": "key_not_granted",
+		"nested duplicate": "source_invalid", "top duplicate": "source_invalid",
 	} {
 		t.Run(name, func(t *testing.T) {
 			source := targetSource(directStep())
 			if name == "controller" {
 				source = strings.Replace(source, orgA, testOID, 1)
+			}
+			if name == "nested duplicate" {
+				source = strings.Replace(source, `"oid":`, `"oid":"`+orgB+`","oid":`, 1)
+			}
+			if name == "top duplicate" {
+				source = strings.Replace(source, `"schema":1`, `"schema":1,"schema":1`, 1)
 			}
 			policy := Dict{"sha256": WorkflowSourceSHA256([]byte(source)), "organization_keys": []string{targetKey}}
 			conf := OrgConfig{Hives: orgSyncHives{
@@ -372,4 +379,38 @@ func TestWorkflowOrganizationPreflightRejectsMissingGrant(t *testing.T) {
 		}
 	}
 	require.True(t, found)
+}
+
+func TestWorkflowOrganizationSyncChecksApprovedRevision(t *testing.T) {
+	for name, want := range map[string]string{"controller": "controller_target", "duplicate": "source_invalid", "grant": "key_not_granted"} {
+		t.Run(name, func(t *testing.T) {
+			current := `{"schema":1,"inputs":{},"steps":[{"id":"prepare","use":"transform","with":{}}]}`
+			approved := targetSource(directStep())
+			if name == "controller" {
+				approved = strings.Replace(approved, orgA, testOID, 1)
+			}
+			if name == "duplicate" {
+				approved = strings.Replace(approved, `"oid":`, `"oid":"`+orgB+`","oid":`, 1)
+			}
+			policy := Dict{"sha256": WorkflowSourceSHA256([]byte(approved)), "organization_keys": []string{targetKey}}
+			if name == "grant" {
+				delete(policy, "organization_keys")
+			}
+			conf := OrgConfig{Hives: orgSyncHives{
+				WorkflowHive:       {"hunt": {Data: Dict{"source": current, "revisions": []string{approved}}}},
+				WorkflowPolicyHive: {"hunt": {Data: policy}},
+			}}
+			issues := CheckWorkflowSyncConfigFor(testOID, conf)
+			count := 0
+			for _, issue := range issues {
+				if issue.Code == want {
+					count++
+					if name != "grant" {
+						require.Contains(t, issue.Path, ".data.revisions.")
+					}
+				}
+			}
+			require.Equal(t, 1, count, "%+v", issues)
+		})
+	}
 }

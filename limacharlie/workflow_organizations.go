@@ -113,18 +113,17 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 			add("hives."+hive, "retired_hive", "use source organization/API-key pairs and workflow_policy.organization_keys")
 		}
 	}
-	for name, rec := range conf.Hives[WorkflowHive] {
-		source, ok := rec.Data["source"].(string)
-		if !ok {
-			continue
-		}
-		path := "hives." + WorkflowHive + "." + name + ".data.source"
+	checkSource := func(source, path string) {
 		steps, issues := WorkflowTargetedSteps(source)
 		for _, issue := range issues {
-			if issue.Code == "source_invalid" {
+			if issue.Code == "source_invalid" && ValidateWorkflowSource([]byte(source)) != nil {
 				continue // Already reported by the general source validator.
 			}
-			add(path+"."+issue.Path, issue.Code, issue.Message)
+			issuePath := path
+			if issue.Path != "source" {
+				issuePath += "." + issue.Path
+			}
+			add(issuePath, issue.Code, issue.Message)
 		}
 		for _, step := range steps {
 			targets := step.Targets
@@ -136,6 +135,11 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 					add(path+".steps."+step.Step, "controller_target", "use the current organization default for controller actions")
 				}
 			}
+		}
+	}
+	for name, rec := range conf.Hives[WorkflowHive] {
+		if source, ok := rec.Data["source"].(string); ok {
+			checkSource(source, "hives."+WorkflowHive+"."+name+".data.source")
 		}
 	}
 	for name, rec := range conf.Hives[WorkflowPolicyHive] {
@@ -156,6 +160,9 @@ func checkWorkflowOrgSyncConfig(oid string, conf OrgConfig, add func(path, code,
 		approved, ok := workflowResolve(source, revisions, policy.SHA256)
 		if !ok {
 			continue
+		}
+		if approved != source {
+			checkSource(approved, "hives."+WorkflowHive+"."+name+".data.revisions."+policy.SHA256)
 		}
 		for _, issue := range workflowOrganizationIssues(oid, approved, policy) {
 			if issue.Code != "key_not_granted" {
