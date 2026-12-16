@@ -232,7 +232,7 @@ const (
 	WorkflowCapabilityRunBudgets = "run_budgets"
 	// WorkflowCapabilityMultiOrg is multi-organization Workflows: the
 	// `organization` step field, remote_workflow and for_each_org steps,
-	// and the workflow_fleet and workflow_delegation hives.
+	// with explicit controller-owned organization credentials.
 	WorkflowCapabilityMultiOrg = "multi_org"
 )
 
@@ -436,9 +436,8 @@ type WorkflowRun struct {
 	// (one entry per target of a for_each_org step). Multi-organization
 	// only; optional.
 	OrganizationRuns []WorkflowOrganizationRun `json:"organization_runs,omitempty"`
-	// DelegatedFrom is set on a run in a target organization that another
-	// organization's workflow started. Multi-organization only; optional.
-	DelegatedFrom *WorkflowDelegatedFrom `json:"delegated_from,omitempty"`
+	// OrganizationParent links a child to its parent in this same controller organization.
+	OrganizationParent *WorkflowOrganizationParent `json:"organization_parent,omitempty"`
 }
 
 // WorkflowReplayRequest replays a stored run offline (WorkflowReplayRun).
