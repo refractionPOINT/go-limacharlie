@@ -318,7 +318,7 @@ func (org *Organization) ListSensors(options ...ListSensorsOptions) (map[string]
 		}
 
 		sensors := []*Sensor{}
-		if err := decompressPayload(page.Sensors, &sensors); err != nil {
+		if err := org.client.decompressPayload(context.Background(), page.Sensors, &sensors); err != nil {
 			return nil, err
 		}
 
@@ -366,7 +366,7 @@ func (org *Organization) ListSensorsFromSelector(selector string) (map[string]*S
 		}
 
 		sensors := []*Sensor{}
-		if err := decompressPayload(page.Sensors, &sensors); err != nil {
+		if err := org.client.decompressPayload(context.Background(), page.Sensors, &sensors); err != nil {
 			return nil, err
 		}
 
@@ -439,7 +439,7 @@ func (org *Organization) ListSensorsFromSelectorIteratively(ctx context.Context,
 	}
 
 	sensors := []*Sensor{}
-	if err := decompressPayload(page.Sensors, &sensors); err != nil {
+	if err := org.client.decompressPayload(ctx, page.Sensors, &sensors); err != nil {
 		return nil, "", err
 	}
 
@@ -616,7 +616,7 @@ func (org *Organization) GetSensorsWithTag(tag string) (map[string][]string, err
 	return data, nil
 }
 
-func decompressPayload(data string, out interface{}) error {
+func (c *Client) decompressPayload(ctx context.Context, data string, out interface{}) error {
 	// We decode the base64 string.
 	b64 := base64.NewDecoder(base64.StdEncoding, bytes.NewReader([]byte(data)))
 	// We decompress the data.
@@ -626,10 +626,19 @@ func decompressPayload(data string, out interface{}) error {
 	}
 	defer z.Close() //nolint:errcheck // a gzip reader holds nothing to flush, its Close error carries no information
 	// We decode the JSON.
-	if err := json.NewDecoder(z).Decode(out); err != nil {
+	if c.options.MaxResponseBytes <= 0 && c.options.BeforeDecode == nil {
+		return json.NewDecoder(z).Decode(out)
+	}
+	raw, err := c.readWithinLimit(z)
+	if err != nil {
 		return err
 	}
-	return nil
+	decoded, err := c.beforeDecode(ctx, raw.Len())
+	if err != nil {
+		return err
+	}
+	defer decoded()
+	return json.NewDecoder(raw).Decode(out)
 }
 
 // SimpleRequest makes a request to the sensor assuming a single response.

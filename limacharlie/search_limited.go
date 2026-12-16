@@ -11,7 +11,9 @@ package limacharlie
 // as the JSON received, up to the limits it is given. It never holds facets,
 // timelines or statistics. Rows past the limits are read and dropped, because
 // what follows them says whether the page is partial and where the next page
-// starts. That reading stops too after maxUnkeptPageBytes.
+// starts. That reading stops too, maxUnkeptPageBytes past the last row kept.
+// What comes before the first row (facets, for one) is read to its end, in
+// time that depends on its size but in no more memory.
 
 import (
 	"context"
@@ -53,7 +55,8 @@ type LimitedPage struct {
 	RowsOmitted bool
 	// RestUnread is true when so much followed the rows kept that the end of
 	// the page was not read. Partial and Cursor are then unknown, and the
-	// iterator cannot go past this page. It implies RowsOmitted.
+	// iterator cannot go past this page. It implies RowsOmitted, although what
+	// was not read may hold no rows.
 	RestUnread bool
 	// Cursor fetches the next page, or is empty when there is none. Rows this
 	// page left out are not on the next one.
@@ -149,20 +152,21 @@ func (p *limitedPoll) read(body io.Reader, limits PageLimits, maxUnkept int64) e
 		return nil
 	}
 	err := s.object(func(key string) error { return p.field(s, key) })
+	if err == nil {
+		err = s.end()
+	}
 	if err == errJSONStreamStopped {
-		if !p.page.RowsOmitted {
+		if !p.page.RowsOmitted && len(p.page.Rows) == 0 {
 			return fmt.Errorf("a field other than the rows is too large to read")
 		}
 		if !p.completed {
 			return fmt.Errorf("the page is too large to read and does not start by saying whether it is complete")
 		}
+		p.page.RowsOmitted = true
 		p.page.RestUnread = true
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	return s.end()
+	return err
 }
 
 // field reads one field of the response.
@@ -222,6 +226,7 @@ func (p *limitedPoll) row(s *jsonStream) error {
 	if p.limits.MaxBytes > 0 {
 		keep = p.limits.MaxBytes - p.rowBytes
 	}
+	s.noStop()
 	raw, whole, err := s.value(keep)
 	if err != nil {
 		if err == errJSONStreamStopped {
@@ -239,5 +244,8 @@ func (p *limitedPoll) row(s *jsonStream) error {
 	}
 	p.page.Rows = append(p.page.Rows, append(json.RawMessage(nil), raw...))
 	p.rowBytes += len(raw)
+	if p.limits.MaxRows > 0 || p.limits.MaxBytes > 0 {
+		s.stopAfterBudget()
+	}
 	return nil
 }

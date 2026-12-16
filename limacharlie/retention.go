@@ -324,8 +324,8 @@ func (org *Organization) GetHistoricEvents(sensorID string, req HistoricEventsRe
 					}
 					z, err := gzip.NewReader(r)
 					if err != nil {
-						eventChan <- IteratedEvent{Error: err.Error()}
-						z.Close()
+						// z is nil here.
+						eventChan <- IteratedEvent{Error: fmt.Sprintf("cannot decompress the events: %v", err)}
 						return
 					}
 					if err := json.NewDecoder(z).Decode(&events); err != nil {

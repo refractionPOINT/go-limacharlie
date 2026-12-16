@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -65,6 +66,19 @@ type ClientOptions struct {
 	// a valid HTTP header value of at most 256 bytes, with no leading or
 	// trailing whitespace; NewClient refuses anything else.
 	UserAgent string
+	// MaxResponseBytes, when positive, is the largest response read into
+	// memory. A larger one fails with a ResponseTooLargeError and is not
+	// requested again. A compressed list of sensors is measured both as
+	// received and decompressed. It does not apply to the calls that read a
+	// response as a stream (QueryIterator.NextLimited, the Limited calls for
+	// historic data, ExportArtifact, PayloadReader). Zero is no limit.
+	MaxResponseBytes int64
+	// BeforeDecode, when set, is called with the size of a response that has
+	// been read and is about to be decoded, and the function it returns is
+	// called once it is. Decoding can take 60 times the size of a response, so
+	// a program that makes many calls at once can use it to decode the large
+	// ones in turn. An error from it ends the call with that error.
+	BeforeDecode func(ctx context.Context, responseBytes int) (done func(), err error)
 }
 
 type jwtResponse struct {
@@ -236,6 +250,8 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 		return nil, err
 	}
 	opt.UserAgent = inOpt.UserAgent
+	opt.MaxResponseBytes = inOpt.MaxResponseBytes
+	opt.BeforeDecode = inOpt.BeforeDecode
 
 	return &Client{
 		options:         opt,
@@ -387,6 +403,11 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 			break
 		}
 		request.nRetries--
+
+		// The response itself is the problem, and would be again.
+		if errors.As(err, new(*unusableResponseError)) {
+			return err
+		}
 
 		// Only what is known to have had no effect may be replayed: an
 		// expired-token 401 (refreshed below) and a 429. Every other failure,
@@ -626,7 +647,11 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	if !isSuccessStatus(resp.StatusCode) {
 		// The API gateway returns error details in the body.
 		errorStr := ""
-		if errorDetails, err := io.ReadAll(resp.Body); err == nil {
+		errorBody := io.Reader(resp.Body)
+		if c.options.MaxResponseBytes > 0 {
+			errorBody = io.LimitReader(errorBody, c.options.MaxResponseBytes)
+		}
+		if errorDetails, err := io.ReadAll(errorBody); err == nil {
 			errorStr = string(errorDetails)
 		}
 		restErr := NewRESTError(fmt.Sprintf("%s: %s", resp.Status, errorStr))
@@ -645,26 +670,39 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	}
 
 	if request.decodeBody != nil {
-		if err := request.decodeBody(resp.Body); err != nil {
-			return resp.StatusCode, fmt.Errorf("error reading response: %w", err)
+		body := &readErrorRecorder{r: resp.Body}
+		if err := request.decodeBody(body); err != nil {
+			err = fmt.Errorf("error reading response: %w", err)
+			if body.err == nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+				// It arrived whole and cannot be used.
+				err = &unusableResponseError{err}
+			}
+			return resp.StatusCode, err
 		}
 		return resp.StatusCode, nil
 	}
 
-	respData := bytes.Buffer{}
-	if _, err := io.Copy(&respData, resp.Body); err != nil {
+	// If no response target is provided, the answer is not kept, whatever its size
+	if request.response == nil {
+		_, err := io.Copy(io.Discard, resp.Body)
 		return resp.StatusCode, err
 	}
 
-	// If no response target is provided, we're done
-	if request.response == nil {
-		return resp.StatusCode, nil
+	respData, err := c.readResponse(resp)
+	if err != nil {
+		return resp.StatusCode, err
 	}
 
 	// If response body is empty, don't try to unmarshal
 	if respData.Len() == 0 {
 		return resp.StatusCode, nil
 	}
+
+	decoded, err := c.beforeDecode(ctx, respData.Len())
+	if err != nil {
+		return resp.StatusCode, &unusableResponseError{err}
+	}
+	defer decoded()
 
 	// If the response is not a well structured
 	// datatype (and is a map[]interface{} instead)
@@ -687,6 +725,59 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 		return resp.StatusCode, fmt.Errorf("error parsing response: %v", err)
 	}
 	return resp.StatusCode, nil
+}
+
+// readResponse reads the body of a response whole, within MaxResponseBytes.
+func (c *Client) readResponse(resp *http.Response) (*bytes.Buffer, error) {
+	if limit := c.options.MaxResponseBytes; limit > 0 && resp.ContentLength > limit {
+		return nil, &unusableResponseError{ResponseTooLargeError{Limit: limit}}
+	}
+	return c.readWithinLimit(resp.Body)
+}
+
+func (c *Client) readWithinLimit(r io.Reader) (*bytes.Buffer, error) {
+	limit := c.options.MaxResponseBytes
+	if limit > 0 {
+		r = io.LimitReader(r, limit+1)
+	}
+	data := &bytes.Buffer{}
+	if _, err := io.Copy(data, r); err != nil {
+		return nil, err
+	}
+	if limit > 0 && int64(data.Len()) > limit {
+		return nil, &unusableResponseError{ResponseTooLargeError{Limit: limit}}
+	}
+	return data, nil
+}
+
+// beforeDecode calls ClientOptions.BeforeDecode. The function it returns is
+// never nil when err is.
+func (c *Client) beforeDecode(ctx context.Context, responseBytes int) (func(), error) {
+	if c.options.BeforeDecode == nil {
+		return func() {}, nil
+	}
+	done, err := c.options.BeforeDecode(ctx, responseBytes)
+	if err != nil {
+		return nil, err
+	}
+	if done == nil {
+		done = func() {}
+	}
+	return done, nil
+}
+
+// readErrorRecorder keeps the error that ended reading r, other than its end.
+type readErrorRecorder struct {
+	r   io.Reader
+	err error
+}
+
+func (r *readErrorRecorder) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if err != nil && err != io.EOF {
+		r.err = err
+	}
+	return n, err
 }
 
 type WhoAmIJsonResponse struct {

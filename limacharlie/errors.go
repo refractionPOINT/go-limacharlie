@@ -134,6 +134,24 @@ func (e RESTError) Error() string {
 	return fmt.Sprintf("api error: %s", e.s)
 }
 
+// ResponseTooLargeError is returned when a response is larger than
+// ClientOptions.MaxResponseBytes. The request was carried out: only its answer
+// was not read.
+type ResponseTooLargeError struct {
+	// Limit is the MaxResponseBytes the response passed.
+	Limit int64
+}
+
+func (e ResponseTooLargeError) Error() string {
+	return fmt.Sprintf("the response is larger than the limit of %d bytes", e.Limit)
+}
+
+// unusableResponseError marks a failure that comes from the response itself, so
+// that requesting it again can only fail the same way.
+type unusableResponseError struct{ error }
+
+func (e *unusableResponseError) Unwrap() error { return e.error }
+
 // ErrorResourceNotFound is returned when querying for a resource that does not exist or that the client does not have the permission to see
 var ErrorResourceNotFound = errors.New("resource not found")
 
