@@ -95,6 +95,9 @@ type QueryIterator struct {
 	// positions in a parse error into query (relocateLCQLSearchError).
 	query string
 	tr    *lcqlTimeRange
+	// restUnread is true once NextLimited stopped inside a page, so where the
+	// next one starts is not known.
+	restUnread bool
 }
 
 // queryCursorPrefix marks a cursor this SDK issued. The rest is the base64url
@@ -323,14 +326,24 @@ func (org *Organization) fetchQueryPage(ctx context.Context, queryID, token stri
 	if next == "" {
 		return resp, "", nil
 	}
-	if next == token {
-		return nil, "", fmt.Errorf("search %s answered with the continuation token it was fetched with; "+
-			"stopping rather than fetching the same page again", queryID)
-	}
-	if resp.Cursor, err = encodeQueryCursor(queryID, next); err != nil {
-		return nil, "", fmt.Errorf("failed to encode query cursor: %v", err)
+	if resp.Cursor, err = nextQueryCursor(queryID, token, next); err != nil {
+		return nil, "", err
 	}
 	return resp, next, nil
+}
+
+// nextQueryCursor returns the cursor for the page next names, after the page
+// fetched with token.
+func nextQueryCursor(queryID, token, next string) (string, error) {
+	if next == token {
+		return "", fmt.Errorf("search %s answered with the continuation token it was fetched with; "+
+			"stopping rather than fetching the same page again", queryID)
+	}
+	cursor, err := encodeQueryCursor(queryID, next)
+	if err != nil {
+		return "", fmt.Errorf("failed to encode query cursor: %v", err)
+	}
+	return cursor, nil
 }
 
 // QueryAll returns an iterator over the pages of an LCQL query. Each Next
@@ -388,12 +401,8 @@ func (qi *QueryIterator) Next() (*QueryResponse, error) {
 	if !qi.hasMore {
 		return nil, nil
 	}
-	if qi.queryID == "" {
-		queryID, err := qi.org.InitiateSearchWithContext(qi.ctx, qi.search)
-		if err != nil {
-			return nil, qi.relocate(err)
-		}
-		qi.queryID = queryID
+	if err := qi.start(); err != nil {
+		return nil, err
 	}
 	resp, next, err := qi.org.fetchQueryPage(qi.ctx, qi.queryID, qi.token)
 	if err != nil {
@@ -404,6 +413,22 @@ func (qi *QueryIterator) Next() (*QueryResponse, error) {
 	}
 	qi.token = next
 	return resp, nil
+}
+
+// start submits the search, the first time it is called.
+func (qi *QueryIterator) start() error {
+	if qi.restUnread {
+		return fmt.Errorf("search %s cannot go on: the last page was too large to read to its end", qi.queryID)
+	}
+	if qi.queryID != "" {
+		return nil
+	}
+	queryID, err := qi.org.InitiateSearchWithContext(qi.ctx, qi.search)
+	if err != nil {
+		return qi.relocate(err)
+	}
+	qi.queryID = queryID
+	return nil
 }
 
 // relocate moves the parser positions in err into the caller's query, when

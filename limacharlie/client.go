@@ -104,6 +104,10 @@ type restRequest struct {
 	// extraHeaders are additional headers set on the request after the default
 	// ones, so they can override defaults (e.g. Authorization for ai-sessions).
 	extraHeaders map[string]string
+	// decodeBody, when set, reads the body of a successful response as it
+	// arrives, in place of response. It is called again when the request is
+	// retried, so it must start over each time.
+	decodeBody func(body io.Reader) error
 }
 
 func makeDefaultRequest(response interface{}) restRequest {
@@ -638,6 +642,13 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 	rateLimitPeriod := resp.Header.Get("X-RateLimit-Period")
 	if rateLimitQuota != "" && rateLimitPeriod != "" {
 		_, _ = fmt.Fprintf(os.Stderr, "Warning: Rate limit hit, quota limit: %s, quota period: %s seconds, see https://docs.limacharlie.io/v2/docs/en/api-keys?highlight=bulk\n", rateLimitQuota, rateLimitPeriod)
+	}
+
+	if request.decodeBody != nil {
+		if err := request.decodeBody(resp.Body); err != nil {
+			return resp.StatusCode, fmt.Errorf("error reading response: %w", err)
+		}
+		return resp.StatusCode, nil
 	}
 
 	respData := bytes.Buffer{}
