@@ -200,6 +200,45 @@ func TestLimitedRecordsRetry(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+// Compressed records that end too early are requested again only when it is the
+// body that was cut.
+func TestLimitedRecordsRetryCompressed(t *testing.T) {
+	data := gzipBase64(t, `[{"n":1},{"n":2}]`)
+	whole := fmt.Sprintf(`{"events":%q,"next_cursor":""}`, data)
+	for name, tc := range map[string]struct {
+		first string
+		calls int
+	}{
+		"the body is cut in the data":         {whole[:len(whole)/2], 2},
+		"the body is cut after the data":      {whole[:len(whole)-3], 2},
+		"the data is cut":                     {fmt.Sprintf(`{"events":%q}`, data[:len(data)/8*4]), 1},
+		"the data is cut before its checksum": {fmt.Sprintf(`{"events":%q}`, data[:len(data)-12]), 1},
+		"the data is cut inside a group of 4": {fmt.Sprintf(`{"events":%q}`, data[:len(data)/8*4+2]), 1},
+		"the records are cut":                 {fmt.Sprintf(`{"events":%q}`, gzipBase64(t, `[{"n":1},{"n":`)), 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ms, org := setupMock(t)
+			calls := 0
+			ms.CustomHandlers["/v1/insight/"+testOID+"/"+limitTestSID] = func(w http.ResponseWriter, _ *http.Request) {
+				body := whole
+				if calls == 0 {
+					body = tc.first
+				}
+				calls++
+				_, _ = io.WriteString(w, body)
+			}
+			page, err := org.HistoricEventsLimited(context.Background(), limitTestSID, HistoricEventsRequest{Start: 1, End: 2}, PageLimits{})
+			require.Equal(t, tc.calls, calls)
+			if tc.calls == 1 {
+				require.ErrorContains(t, err, "the compressed records are cut short")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{`{"n":1}`, `{"n":2}`}, rawRows(page.Records))
+		})
+	}
+}
+
 func TestHistoricEventsLimitedRefusesAnOutput(t *testing.T) {
 	_, org := setupMock(t)
 	_, err := org.HistoricEventsLimited(context.Background(), limitTestSID, HistoricEventsRequest{OutputName: "o"}, PageLimits{})

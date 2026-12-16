@@ -138,6 +138,18 @@ func (p *LimitedRecords) records(s *jsonStream, limits PageLimits, recordBytes *
 func (s *jsonStream) compressed(document func(*jsonStream) error) error {
 	s.discard(1) // the opening quote
 	text := &jsonStringReader{s: s}
+	err := s.decompress(text, document)
+	if text.err == io.EOF && errors.Is(err, io.ErrUnexpectedEOF) {
+		// The string is whole, so what ends too early is the data in it. The
+		// error must not read as that of a body cut on its way, which is
+		// requested again.
+		return fmt.Errorf("the compressed records are cut short: %v", err)
+	}
+	return err
+}
+
+// decompress is compressed for the text of the string.
+func (s *jsonStream) decompress(text *jsonStringReader, document func(*jsonStream) error) error {
 	z, err := gzip.NewReader(base64.NewDecoder(base64.StdEncoding, text))
 	if err != nil {
 		if text.err != nil && text.err != io.EOF {
