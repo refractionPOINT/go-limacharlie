@@ -335,15 +335,19 @@ func (p *WorkflowOrgDispatchPlan) resolveTargets(ts *WorkflowTargetedStep, input
 			return nil, false
 		}
 		root, path, nested := strings.Cut(name, ".")
-		v, exists := inputs[root]
-		if !exists || !nested {
-			return v, exists
+		input, exists := inputs[root]
+		if !exists {
+			return nil, false
 		}
 		// Walk the wire representation so typed slices, Dict and structs
 		// resolve like the corresponding JSON in a real start request.
-		encoded, err := json.Marshal(v)
+		encoded, err := json.Marshal(input)
+		var v any
 		if err != nil || json.Unmarshal(encoded, &v) != nil {
 			return nil, true
+		}
+		if !nested {
+			return v, true
 		}
 		for _, key := range strings.Split(path, ".") {
 			switch value := v.(type) {

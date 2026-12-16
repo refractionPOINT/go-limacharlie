@@ -330,8 +330,9 @@ behaves exactly as before.
   in a target, `DelegatedFrom`.
 - **Dry run.** `WorkflowPlanOrgDispatch` resolves a targeted step from the
   caller's own reads: the exact OIDs, role, fleet, digest, concurrency, failure
-  stop, the units a `for_each_org` step may count against the current monthly
-  limits, and, through `Target`, each target's grant. What it cannot read is
+  stop, and the maximum usage against the current monthly limits. An ordinary
+  controller run counts once. A `for_each_org` run counts once per target started.
+  With `Target`, the plan also checks each target's grant. What it cannot read is
   `unknown`, never assumed; the service checks authority again at dispatch.
 
 ```go
