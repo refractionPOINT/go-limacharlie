@@ -1,6 +1,6 @@
 package limacharlie
 
-// Match the Hive authoring classifier at c7809d526c83bb5fa7eef93d10a685c8d9532cff.
+// Match the Hive authoring classifier at ec202377160259bddac282aa7d68bbb59b55e5f0.
 // These checks are for shared library content and candidate config only.
 // A policy or a connection has a different schema and can bind secret references.
 import (
@@ -40,8 +40,8 @@ func workflowNameIsSensitive(name string) bool {
 }
 
 // Authoring keys describe either credential values or settings about them.
-// Split words instead of treating every substring as a credential. Inspection
-// paths and URL parameters retain their separate conservative checks.
+// Words identify scalar metadata exceptions. They must never weaken the
+// conservative substring check for credential-bearing strings.
 func workflowCredentialNoun(word string) bool {
 	switch word {
 	case "password", "passwords", "passwd", "passphrase", "secret", "secrets", "token", "tokens", "credential", "credentials", "cookie", "cookies", "session", "jwt", "authorization", "auth", "oauth", "signature", "apikey", "privatekey":
@@ -91,29 +91,52 @@ func workflowAuthoringField(name string, value any) (sensitive, credential bool)
 			terminal = noun
 		}
 	}
+	sensitive = sensitive || workflowNameIsSensitive(name)
 	if !sensitive || !workflowNonemptyValue(value) {
 		return sensitive, false
 	}
-	// Plural tokens is the conventional numeric token count, not a token.
-	// Strings and containers under that name still cannot hold credentials.
-	if len(words) > 0 && words[len(words)-1] == "tokens" {
-		switch value.(type) {
-		case float64, json.Number:
-			terminal = false
-		}
+	switch value.(type) {
+	case string:
+		return true, true
+	case float64, json.Number, bool:
+		return true, !workflowAuthoringScalarMetadata(words, value)
 	}
-	// A boolean predicate describes whether authentication is required or used.
-	// A bare credential name (for example password:false) remains invalid.
-	if _, ok := value.(bool); ok && len(words) > 1 {
+	// A compact credential name has no metadata suffix to explain a container.
+	// For descriptive subtrees such as secret_rotation, recursively check all
+	// strings while permitting typed settings inside it.
+	terminal = terminal || len(words) == 1
+	return sensitive, terminal
+}
+
+// Scalar exceptions are explicit and type-specific. Failure to recognize a
+// name must refuse the value, not accidentally classify it as metadata.
+func workflowAuthoringScalarMetadata(words []string, value any) bool {
+	if len(words) == 0 {
+		return false
+	}
+	last := words[len(words)-1]
+	switch value.(type) {
+	case float64, json.Number:
+		switch last {
+		case "tokens", "count", "counts", "limit", "limits", "timeout", "ttl", "length":
+			return true
+		case "in":
+			return len(words) > 1 && words[len(words)-2] == "expires"
+		}
+	case bool:
+		if len(words) < 2 {
+			return false
+		}
+		switch last {
+		case "enabled", "disabled", "required", "consent":
+			return true
+		}
 		switch words[0] {
 		case "is", "has", "requires", "require", "use", "enable", "disable":
-			terminal = false
+			return true
 		}
 	}
-	if _, ok := value.(string); ok {
-		return true, true
-	}
-	return sensitive, terminal
+	return false
 }
 
 func workflowNonemptyValue(value any) bool {
@@ -230,6 +253,7 @@ func workflowReservedConfigKey(name string) bool {
 
 // Decode at the boundary with the strict parser, which bounds nesting.
 // A sensitive ancestor also protects string values under neutral keys.
+// Hive treats an empty enclosing key as the library root, including through arrays.
 func workflowSafeAuthoring(value any, config, sensitive, root bool) bool {
 	switch v := value.(type) {
 	case nil:
@@ -242,13 +266,13 @@ func workflowSafeAuthoring(value any, config, sensitive, root bool) bool {
 		}
 		for name, child := range v {
 			childSensitive, credential := workflowAuthoringField(name, child)
-			if credential || workflowHasCredential(name) || config && workflowReservedConfigKey(name) || !workflowSafeAuthoring(child, config, sensitive || childSensitive, false) {
+			if credential || workflowHasCredential(name) || config && workflowReservedConfigKey(name) || !workflowSafeAuthoring(child, config, sensitive || childSensitive, name == "") {
 				return false
 			}
 		}
 	case []any:
 		for _, child := range v {
-			if !workflowSafeAuthoring(child, config, sensitive, false) {
+			if !workflowSafeAuthoring(child, config, sensitive, root) {
 				return false
 			}
 		}

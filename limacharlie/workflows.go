@@ -355,8 +355,13 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	}
 	switch v := in.(type) {
 	case wf.TestPackageRequest:
-		if len(v.Config) > 0 && !workflowSafeAuthoring(m["config"], true, false, true) {
-			return false
+		// The service validates the test configuration as a single Hive
+		// profile. The profile limit includes the enclosing config field.
+		if config, ok := m["config"]; ok {
+			profile, err := wf.Canonical(wf.Object{"config": config})
+			if err != nil || len(profile) > 64<<10 || !workflowSafeAuthoring(config, true, false, true) {
+				return false
+			}
 		}
 		for alias, digest := range v.Children {
 			if !ValidWorkflowName(alias) || !workflowSHA256Re.MatchString(digest) {
@@ -520,7 +525,17 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return false
 	}
 	if expires, ok := out["expires_at_ms"].(float64); ok && op != "delete_evidence" && op != "close_read_session" && int64(expires) <= time.Now().UnixMilli() {
-		return false
+		// A destination can observe the status of a previously accepted
+		// import even when the local clock has passed the offer deadline.
+		// Never accept an expired offer or use it to authorize a new import.
+		if op != "get_transfer" || out["target_oid"] != oid {
+			return false
+		}
+		switch out["state"] {
+		case "queued", "building", "completed", "failed":
+		default:
+			return false
+		}
 	}
 	if rows, ok := out["items"].([]any); ok {
 		limit, _ := m["limit"].(float64)
@@ -578,6 +593,17 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
 	case *wf.ExportChunk:
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
+	case *wf.Replay:
+		// Both creation and polling can return a terminal result. Revisions
+		// are opaque decimal strings, independent of the comparison state.
+		switch v.State {
+		case "evaluating", "failed", "timed_out":
+			return v.Comparison == nil
+		case "matched", "different", "incomplete", "nondeterministic":
+			return v.Comparison != nil && v.Comparison.State == v.State
+		default:
+			return false
+		}
 	case *wf.Capture:
 		return op != "delete_evidence" || v.State == "deleted" && workflowSuccessor(m["expected_revision"], v.Revision)
 	case *wf.ReadSession:

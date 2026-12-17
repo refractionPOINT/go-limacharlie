@@ -94,6 +94,13 @@ When `lc.IsWorkflowOutcomeUnknown(err)` is true, read the actual state before
 deciding whether to resubmit with the **same** idempotency key and payload.
 A 202 receipt means accepted. Check the job or transfer before using it.
 
+For replay, call `WorkflowCreateReplay` once. While the state is `evaluating`,
+poll `WorkflowGetReplay` using the returned replay ID. Keep revisions as
+decimal strings. A result of `matched`, `different`, `incomplete` or
+`nondeterministic` includes a comparison with the same state. Execution
+failures (`failed` and `timed_out`) and pending evaluations have no comparison.
+An inconsistent create response leaves the outcome unknown.
+
 #### Publish, install and approve
 
 1. Build and test with the pinned portable workflow tool. Decode its package
@@ -111,7 +118,10 @@ A 202 receipt means accepted. Check the job or transfer before using it.
    exact values while the slots remain valid. Only this helper can continue
    past a create-only PUT returning 412. The build service must seal each
    immutable object and verify ownership, expiry, generation, size and hash
-   before queueing. On an ambiguous build response, persist
+   before queueing. The lower-level `UploadWorkflowBlobs` returns
+   `WorkflowErrorCode(err) == "slot_exists"` on 412. The stored bytes remain
+   unverified. Request a fresh upload or use `WorkflowPublishPackage` for
+   publication with server verification. On an ambiguous build response, persist
    `WorkflowError.BuildRequest` for an explicit `WorkflowCreateBuild` retry.
    Check `WorkflowGetBuild`
    and compare the completed artifact with `wf.Digest(bundle.Manifest)`.
@@ -123,8 +133,11 @@ A 202 receipt means accepted. Check the job or transfer before using it.
    explicit byte budget in `WorkflowDownloadEvidence`.
 3. Stage a candidate with `WorkflowPutCandidate`. Use an empty etag for
    create-only or the exact current etag for an update. A candidate has
-   version 2, a package digest and named non-secret profiles. A library
-   tests record references a version 2 artifact and suite by digest.
+   version 2, a package digest and named non-secret profiles. Candidate
+   config reserves policy fields such as `owner`. Library content can include
+   canvas edges with `source` and `target`. Both reject credentials and allow
+   typed settings such as numeric `token_limit` and boolean `oauth_enabled`.
+   A library tests record references a version 2 artifact and suite by digest.
 4. Use `WorkflowPrepareRelease` with the exact proposed grants, profile,
    artifact and current policy etag. Only an explicitly absent policy uses
    `"0"`. When required, a separate reviewer uses `WorkflowAddReview` with
@@ -208,7 +221,10 @@ stages:
   and prepares with current grants. It records offers separately from
   accepted imports. Resume with the same operation and source. Valid
   uncertain imports use a destination lookup and the same request key.
-  Missing packages after offer expiry require a fresh authorized offer.
+  An expired, unused offer needs fresh source authorization. Accepted imports
+  keep their transfer ID through expiry. If the service retires a transfer,
+  staging checks for the exact installed package and otherwise stops. A
+  confirmed `failed` transfer can restart with an authorized source.
   No test, grant or approval is inferred. Review releases separately.
 - `Freeze(ctx, approvals)` reads all targets and seals the expected etags,
   previous and desired pins, proof revisions and rollout configuration.

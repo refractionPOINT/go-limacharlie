@@ -14,6 +14,8 @@ The package and release API replaces all earlier experimental Workflows entries 
 
 Fleet execution requires a stable operation ID and durable per-organization checkpoints. Rollout files with a health gate must specify `min_runs`. Activation and rollback verify the live opaque release before and after delivery. A dry run cannot grant ownership of a policy change. Interrupted package publication supports same-key retries against create-only upload slots.
 
+Candidate config and library content follow Hive’s credential checks, including compact names and typed metadata. Hosted tests enforce the profile size limit. Replay creation and polling reject inconsistent comparisons. Staging retains accepted imports through offer expiry. Direct `UploadWorkflowBlobs` calls report `slot_exists` for HTTP 412. Only `WorkflowPublishPackage` continues to server verification.
+
 ### New permissions for Workflows v2
 
 - Source reads and writes use `workflow.get` and `workflow.set`. Cross-organization export adds `workflow.package.distribute` at the source. Import needs `workflow.package.distribute` and `workflow.set` at the destination.

@@ -20,7 +20,59 @@ func (f *WorkflowFleet) install(j *workflowJournal, c *WorkflowOrgChange, s work
 		_, e := org.WorkflowGetPackage(ctx, wf.GetPackageRequest{ArtifactSHA256: artifact})
 		return e
 	}
-	if c.TransferState == "" || c.TransferState == "completed" || c.TransferID != "" && c.TransferExpiryMS <= uint64(time.Now().UnixMilli()) {
+	// Expiry limits the authority to import. It cannot tell us whether a
+	// request already accepted by the destination has finished.
+	expired := c.TransferID != "" && c.TransferExpiryMS <= uint64(time.Now().UnixMilli())
+	restart := c.TransferState == "offered" && expired
+	permissionErr := workflowPermissions(s.who, c.OID, "workflow.package.distribute", "workflow.set")
+	if c.TransferState == "accepted" || c.TransferState == "importing" {
+		if permissionErr != nil {
+			return false, permissionErr
+		}
+		v, e := org.WorkflowGetTransfer(ctx, wf.GetTransferRequest{TransferID: c.TransferID})
+		if e != nil {
+			code := WorkflowErrorCode(e)
+			switch {
+			case expired && (code == "denied" || code == "not_found"):
+				// The service can retire the transfer at expiry. A successful
+				// package read still proves installation. Otherwise keep the
+				// original receipt and never infer failure from a lost read.
+				if err := get(); err != nil {
+					return false, err
+				}
+				c.Unknown = false
+				c.TransferState = "completed"
+				return true, j.save(c, "installed")
+			case c.TransferState != "importing" || code != "not_found":
+				return false, e
+			}
+			// A still-valid, unacknowledged import can reuse its exact key.
+		} else {
+			if !c.matchesTransfer(v) {
+				return false, ErrWorkflowPlanChanged
+			}
+			c.Unknown = false
+			switch v.State {
+			case "completed":
+				c.TransferState = "completed"
+				if e = j.save(c, "installed"); e != nil {
+					return false, e
+				}
+				return true, get()
+			case "queued", "building":
+				c.TransferState = "accepted"
+				return false, nil
+			case "failed":
+				if source == nil {
+					return false, &WorkflowError{Code: "transfer_failed"}
+				}
+				restart = true
+			default:
+				return false, &WorkflowError{Code: "transfer_failed"}
+			}
+		}
+	}
+	if c.TransferState == "" || c.TransferState == "completed" || restart {
 		e := get()
 		if e == nil {
 			return true, nil
@@ -37,33 +89,8 @@ func (f *WorkflowFleet) install(j *workflowJournal, c *WorkflowOrgChange, s work
 		c.TransferExpiryMS = 0
 		c.TransferState = "exporting"
 	}
-	if e := workflowPermissions(s.who, c.OID, "workflow.package.distribute", "workflow.set"); e != nil {
-		return false, e
-	}
-	if c.TransferState == "accepted" || c.TransferState == "importing" {
-		v, e := org.WorkflowGetTransfer(ctx, wf.GetTransferRequest{TransferID: c.TransferID})
-		if e == nil {
-			if !c.matchesTransfer(v) {
-				return false, ErrWorkflowPlanChanged
-			}
-			c.Unknown = false
-			switch v.State {
-			case "completed":
-				c.TransferState = "completed"
-				if e = j.save(c, "installed"); e != nil {
-					return false, e
-				}
-				return true, get()
-			case "queued", "building":
-				c.TransferState = "accepted"
-				return false, nil
-			default:
-				return false, &WorkflowError{Code: "transfer_failed"}
-			}
-		}
-		if c.TransferState != "importing" || WorkflowErrorCode(e) != "not_found" {
-			return false, e
-		}
+	if permissionErr != nil {
+		return false, permissionErr
 	}
 	if c.TransferState == "exporting" {
 		if source == nil || source.GetOID() != c.SourceOID {

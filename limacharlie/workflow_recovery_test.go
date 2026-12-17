@@ -342,7 +342,7 @@ func TestWorkflowHealthClockAndPages(t *testing.T) {
 }
 
 func TestWorkflowImportAndStageRecovery(t *testing.T) {
-	for _, fault := range []string{"refused", "lost", "expired", "baseline", "source_ack", "source_deny", "target_deny"} {
+	for _, fault := range []string{"refused", "lost", "expired", "accepted_expired", "retired", "failed", "baseline", "source_ack", "source_deny", "target_deny"} {
 		t.Run(fault, func(t *testing.T) {
 			b, e := wf.Decode[wf.Bundle](decisionPackage)
 			require.NoError(t, e)
@@ -352,7 +352,7 @@ func TestWorkflowImportAndStageRecovery(t *testing.T) {
 			s.source.Data["candidate_artifact_sha256"] = oldArtifact
 			s.after = testRelease(testOID, digest)
 			offer := wf.Transfer{SourceOID: srcID, TargetOID: testOID, TransferID: oldArtifact, ArtifactSHA256: digest, State: "offered", ExpiresAtMS: uint64(time.Now().Add(time.Hour).UnixMilli())}
-			var exports, imports int
+			var exports, imports, polls int
 			var keys []string
 			installed := false
 			pkg := wf.Artifact{Manifest: b.Manifest, ArtifactSHA256: digest, ProvenanceSHA256: oldArtifact}
@@ -399,10 +399,21 @@ func TestWorkflowImportAndStageRecovery(t *testing.T) {
 					v.State = "queued"
 					return workflowResponse(202, v)
 				case strings.Contains(r.URL.Path, "/transfers/"):
+					polls++
 					if imports == 1 {
 						return workflowResponse(404, "{}")
 					}
 					v := offer
+					switch {
+					case fault == "accepted_expired" && polls <= 2:
+						v.State = "building"
+						return workflowResponse(200, v)
+					case fault == "retired":
+						return workflowResponse(403, "{}")
+					case fault == "failed" && polls == 1:
+						v.State = "failed"
+						return workflowResponse(200, v)
+					}
 					v.State = "completed"
 					installed = true
 					return workflowResponse(200, v)
@@ -453,7 +464,39 @@ func TestWorkflowImportAndStageRecovery(t *testing.T) {
 				require.Equal(t, 1, exports)
 				require.Equal(t, keys[0], keys[1])
 			}
-			if fault == "source_ack" {
+			switch fault {
+			case "accepted_expired", "retired":
+				c = prior[testOID]
+				require.Equal(t, "accepted", c.TransferState)
+				offer.ExpiresAtMS = 1
+				c.TransferExpiryMS = offer.ExpiresAtMS
+				prior[testOID] = c
+				for _, src := range []*Organization{source, nil} {
+					_, e = f.Stage(t.Context(), "pilot", src, o)
+					if fault == "retired" {
+						require.ErrorIs(t, e, ErrWorkflowStageBlocked)
+					} else {
+						require.ErrorIs(t, e, ErrWorkflowIncomplete)
+					}
+					require.Equal(t, c.TransferKey, prior[testOID].TransferKey)
+					require.Equal(t, c.TransferID, prior[testOID].TransferID)
+					require.Equal(t, "accepted", prior[testOID].TransferState)
+					require.Zero(t, s.writes)
+				}
+				require.Equal(t, 2, polls)
+				require.Equal(t, 1, exports)
+				require.Equal(t, 2, imports)
+				if fault == "retired" {
+					installed = true
+				}
+			case "failed":
+				_, e = f.Stage(t.Context(), "pilot", source, o)
+				require.ErrorIs(t, e, ErrWorkflowIncomplete)
+				require.Equal(t, 2, exports)
+				require.Equal(t, 3, imports)
+				require.NotEqual(t, keys[1], keys[2])
+				require.Equal(t, newArtifact, prior[testOID].TransferID)
+			case "source_ack":
 				s.lose = true
 				_, e = f.Stage(t.Context(), "pilot", nil, o)
 				require.Error(t, e)
@@ -551,5 +594,45 @@ func TestWorkflowFirstPinAndStandalonePrepareRetry(t *testing.T) {
 	err = org.WorkflowPinPolicy(t.Context(), f.rollout.Workflow, s.after.Policy, a, nil)
 	require.NoError(t, err)
 	require.Equal(t, keys[0], keys[1])
+	require.Equal(t, 1, s.writes)
+}
+
+func TestWorkflowHealthMinimumAndMissingReceipt(t *testing.T) {
+	f, stores, approvals := fleetFixture(t, 2)
+	s := stores[workflowTestOID(1)]
+	o := fleetOptions(t, f, approvals)
+	_, err := f.Promote(t.Context(), "pilot", o)
+	require.NoError(t, err)
+	etag := s.policy.SysMtd.Etag
+
+	f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/runs/search") {
+			return workflowResponse(200, wf.RunPage{Items: []wf.Run{}})
+		}
+		return s.handle(r)
+	})
+	h, err := f.CheckHealth(t.Context(), "pilot", o)
+	require.NoError(t, err)
+	require.False(t, h.Passed)
+	require.Equal(t, "health_gate", h.Orgs[0].Error)
+	require.Equal(t, 1, h.Orgs[0].Pages)
+	require.Zero(t, h.Orgs[0].Total)
+
+	f.orgs[s.oid] = workflowTestOrg(s.oid, s.handle)
+	h, err = f.CheckHealth(t.Context(), "pilot", o)
+	require.NoError(t, err)
+	require.True(t, h.Passed)
+	require.Equal(t, s.after.ReleaseSHA256, h.Orgs[0].ReleaseSHA256)
+	require.Equal(t, 2, h.Orgs[0].Pages)
+	require.Equal(t, 1, h.Orgs[0].Total)
+	require.Equal(t, map[string]int{"completed": 1}, h.Orgs[0].States)
+	require.Zero(t, h.Orgs[0].Bad)
+	require.Zero(t, h.Orgs[0].Unknown)
+
+	missing := o
+	missing.Prior = map[string]WorkflowOrgChange{}
+	_, err = f.Rollback(t.Context(), []string{s.oid}, missing)
+	require.ErrorIs(t, err, ErrWorkflowPlanChanged)
+	require.Equal(t, etag, s.policy.SysMtd.Etag)
 	require.Equal(t, 1, s.writes)
 }

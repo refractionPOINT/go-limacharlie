@@ -428,3 +428,86 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 	_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
 	require.Equal(t, "conflict", WorkflowErrorCode(e))
 }
+
+func TestWorkflowReplayResponses(t *testing.T) {
+	const revision = "9007199254740993"
+	for _, state := range []string{"evaluating", "failed", "timed_out", "matched", "different", "incomplete", "nondeterministic", "unknown"} {
+		for _, comparison := range []string{"", "matched", "different", "incomplete", "nondeterministic", "evaluating", "failed", "timed_out", "unknown"} {
+			var want bool
+			switch state {
+			case "evaluating", "failed", "timed_out":
+				want = comparison == ""
+			case "matched", "different", "incomplete", "nondeterministic":
+				want = comparison == state
+			}
+			reply := wf.Replay{ReplayID: newArtifact, Revision: revision, State: state}
+			if comparison != "" {
+				reply.Comparison = &wf.Comparison{State: comparison, Added: []string{}, Removed: []string{}, Changed: []string{}}
+			}
+			t.Run(state+"/"+comparison, func(t *testing.T) {
+				testWorkflowReplayResponse(t, reply, want)
+			})
+		}
+	}
+	for _, suffix := range []string{`"revision":1`, `"revision":"01"`, `"revision":"1","comparison":null`} {
+		testWorkflowReplayResponse(t, fmt.Sprintf(`{"replay_id":%q,"state":"evaluating",%s}`, newArtifact, suffix), false)
+	}
+}
+
+func testWorkflowReplayResponse(t *testing.T, reply any, valid bool) {
+	t.Helper()
+	calls := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method == http.MethodPost {
+			return workflowResponse(http.StatusAccepted, reply)
+		}
+		return workflowResponse(http.StatusOK, reply)
+	})
+	check := func(got *wf.Replay, err error, create bool) {
+		t.Helper()
+		if valid {
+			require.NoError(t, err)
+			require.Equal(t, reply, *got)
+		} else {
+			require.Nil(t, got)
+			require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+			require.Equal(t, create, IsWorkflowOutcomeUnknown(err))
+		}
+	}
+	got, err := org.WorkflowCreateReplay(t.Context(), wf.CreateReplayRequest{RunID: oldArtifact, IdempotencyKey: "replay"})
+	check(got, err, true)
+	require.Equal(t, 1, calls)
+	got, err = org.WorkflowGetReplay(t.Context(), wf.GetReplayRequest{ReplayID: newArtifact})
+	check(got, err, false)
+	require.Equal(t, 2, calls)
+}
+
+func TestUploadWorkflowBlobsExistingSlot(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			// Lose the first response after receiving the object.
+			_, _ = io.Copy(io.Discard, r.Body)
+			panic(http.ErrAbortHandler)
+		}
+		w.WriteHeader(http.StatusPreconditionFailed)
+	}))
+	defer server.Close()
+	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", server.URL)
+	file := wf.UploadFile{SHA256: wf.Hash([]byte("x")), Kind: "project", Size: 1}
+	upload := wf.Upload{UploadID: "upload", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli()), Slots: []wf.Slot{
+		{Slot: "slot", SHA256: file.SHA256, Size: 1, URL: server.URL + "/object"},
+	}}
+	put := func() error {
+		return UploadWorkflowBlobs(t.Context(), []wf.UploadFile{file}, upload, map[string][]byte{file.SHA256: []byte("x")})
+	}
+	require.True(t, IsWorkflowOutcomeUnknown(put()))
+	require.Equal(t, int32(1), calls.Load())
+	var failure *WorkflowError
+	require.ErrorAs(t, put(), &failure)
+	require.Equal(t, "slot_exists", failure.Code)
+	require.Equal(t, http.StatusPreconditionFailed, failure.Status)
+	require.False(t, failure.Unknown)
+	require.Equal(t, int32(2), calls.Load())
+}

@@ -93,6 +93,9 @@ func workflowSlots(files []wf.UploadFile, upload wf.Upload) error {
 
 // UploadWorkflowBlobs validates the entire inventory before sending any
 // bytes. Slots are private capabilities. Use a separate, cookie-free client.
+// A create-only PUT returning 412 yields slot_exists. This does not verify
+// the stored bytes. Request a fresh upload or use WorkflowPublishPackage
+// to resume publication with mandatory server verification.
 func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte) error {
 	return uploadWorkflowBlobs(ctx, files, upload, blobs, false)
 }
@@ -133,7 +136,13 @@ func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 		}
 		resp.Body.Close()
 		stop()
-		if !isSuccessStatus(resp.StatusCode) && !(seal && resp.StatusCode == http.StatusPreconditionFailed) {
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			if seal {
+				continue
+			}
+			return &WorkflowError{Operation: "upload", Code: "slot_exists", Status: resp.StatusCode}
+		}
+		if !isSuccessStatus(resp.StatusCode) {
 			return workflowFailure("upload", resp.StatusCode, nil, true)
 		}
 	}

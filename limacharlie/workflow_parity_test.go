@@ -253,22 +253,35 @@ func TestWorkflowLocalOriginAndInventory(t *testing.T) {
 }
 
 func TestWorkflowBoundTestAndProposedPolicy(t *testing.T) {
+	cases := []struct {
+		key   string
+		tier  bool
+		child string
+	}{{"bound", false, newArtifact}, {"new-config", true, newArtifact}, {"new-child", true, oldArtifact}}
 	calls := 0
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Less(t, calls, len(cases))
+		want := cases[calls]
 		calls++
 		var m wf.Object
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&m))
-		require.True(t, workflowEqual(m["config"], wf.Object{"tier": false}))
-		require.True(t, workflowEqual(m["children"], wf.Object{"child": newArtifact}))
+		require.Equal(t, want.key, m["idempotency_key"])
+		require.True(t, workflowEqual(m["config"], wf.Object{"tier": want.tier}))
+		require.True(t, workflowEqual(m["children"], wf.Object{"child": want.child}))
 		return workflowResponse(202, wf.Build{BuildID: "test", State: "queued", Revision: "1"})
 	})
-	in := wf.TestPackageRequest{ArtifactSHA256: oldArtifact, IdempotencyKey: "bound", Config: wf.Object{"tier": false}, Children: map[string]string{"child": newArtifact}}
-	_, e := org.WorkflowTestPackage(t.Context(), in)
-	require.NoError(t, e)
-	in.Config["password"] = "synthetic"
-	_, e = org.WorkflowTestPackage(t.Context(), in)
+	var in wf.TestPackageRequest
+	for _, tc := range cases {
+		in = wf.TestPackageRequest{ArtifactSHA256: oldArtifact, IdempotencyKey: tc.key, Config: wf.Object{"tier": tc.tier}, Children: map[string]string{"child": tc.child}}
+		_, e := org.WorkflowTestPackage(t.Context(), in)
+		require.NoError(t, e)
+	}
+	for _, config := range []wf.Object{{"password": "synthetic"}, {"password2": "synthetic"}, {"tier": strings.Repeat("x", (64<<10)-12)}} {
+		in.Config = config
+		_, e := org.WorkflowTestPackage(t.Context(), in)
+		require.ErrorIs(t, e, ErrWorkflowRequest)
+	}
+	_, e := org.WorkflowPrepareRelease(t.Context(), wf.PrepareReleaseRequest{Workflow: "triage", ArtifactSHA256: oldArtifact, IdempotencyKey: "prepare", Profile: "default", PolicyEtag: "0", ProposedPolicy: wf.ProposedPolicy{Operations: []string{"invalid*"}}})
 	require.ErrorIs(t, e, ErrWorkflowRequest)
-	_, e = org.WorkflowPrepareRelease(t.Context(), wf.PrepareReleaseRequest{Workflow: "triage", ArtifactSHA256: oldArtifact, IdempotencyKey: "prepare", Profile: "default", PolicyEtag: "0", ProposedPolicy: wf.ProposedPolicy{Operations: []string{"invalid*"}}})
-	require.ErrorIs(t, e, ErrWorkflowRequest)
-	require.Equal(t, 1, calls)
+	require.Equal(t, len(cases), calls)
 }
