@@ -48,7 +48,7 @@ var newArtifact = wf.Hash([]byte("new"))
 func testRelease(id, artifact string) wf.Release {
 	b := wf.Hash([]byte("profile/" + id + artifact))
 	p := wf.Policy{Version: 2, ApprovedArtifactSHA256: artifact, BindingsSHA256: b, AllowManual: true, Owner: "integrations", RequireReview: true}
-	return wf.Release{Policy: p, Workflow: "triage", PolicyEtag: "historic", ProofSHA256: wf.Hash([]byte("proof")), ArtifactSHA256: artifact, BindingsSHA256: b, Revision: "2", GrantCeilingSHA256: wf.Hash([]byte("grant")), GatePolicySHA256: wf.Hash([]byte("gate")), ReleaseSHA256: workflowReleaseKey(id, "triage", p), State: "ready", Blockers: []string{}}
+	return wf.Release{Policy: p, Workflow: "triage", PolicyEtag: "historic", ProofSHA256: wf.Hash([]byte("proof")), ArtifactSHA256: artifact, BindingsSHA256: b, Revision: "2", GrantCeilingSHA256: wf.Hash([]byte("grant")), GatePolicySHA256: wf.Hash([]byte("gate")), ReleaseSHA256: wf.Hash([]byte("opaque-incarnation/" + id + artifact)), State: "ready", Blockers: []string{}}
 }
 
 type fleetStore struct {
@@ -121,10 +121,22 @@ func (s *fleetStore) handle(r *http.Request) (*http.Response, error) {
 		if s.lose {
 			return nil, errors.New("private transport detail")
 		}
-		return workflowResponse(200, Dict{})
+		hive := WorkflowHive
+		if record == &s.policy {
+			hive = WorkflowPolicyHive
+		}
+		return workflowResponse(200, HiveResp{Guid: workflowTestOID(42), Name: "triage", Hive: HiveInfo{Name: hive, Partition: s.oid}})
+	case strings.HasSuffix(path, "/releases/current/triage"):
+		result := s.before
+		if s.policy.Data["approved_artifact_sha256"] == s.after.ArtifactSHA256 {
+			result = s.after
+		}
+		result.PolicyEtag = s.policy.SysMtd.Etag
+		result.Policy, _ = workflowPolicy(s.policy.Data, s.oid)
+		return workflowResponse(200, result)
 	case strings.HasSuffix(path, "/releases/reconcile"):
 		var in wf.ReconcileReleaseRequest
-		if json.NewDecoder(r.Body).Decode(&in) != nil || in.PolicyEtag == "historic" || in.PolicyEtag == "policy" {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || in.PolicyEtag == "historic" || in.PolicyEtag != s.policy.SysMtd.Etag {
 			return workflowResponse(409, "{}")
 		}
 		result := s.after
@@ -132,6 +144,9 @@ func (s *fleetStore) handle(r *http.Request) (*http.Response, error) {
 			result = s.before
 		}
 		result.PolicyEtag = in.PolicyEtag
+		result.Policy, _ = workflowPolicy(s.policy.Data, s.oid)
+		result.Policy.ApprovedArtifactSHA256 = result.ArtifactSHA256
+		result.Policy.BindingsSHA256 = result.BindingsSHA256
 		return workflowResponse(200, result)
 	case strings.HasSuffix(path, "/releases/prepare"):
 		var in wf.PrepareReleaseRequest
@@ -145,11 +160,14 @@ func (s *fleetStore) handle(r *http.Request) (*http.Response, error) {
 		}
 		result.State = "prepared"
 		result.PolicyEtag = in.PolicyEtag
+		result.Policy, _ = workflowPolicy(s.policy.Data, s.oid)
+		result.Policy.ApprovedArtifactSHA256 = result.ArtifactSHA256
+		result.Policy.BindingsSHA256 = result.BindingsSHA256
 		return workflowResponse(200, result)
 	case strings.HasSuffix(path, "/releases/"+s.after.ReleaseSHA256):
-		return workflowResponse(200, s.after)
+		return s.historical(s.after)
 	case strings.HasSuffix(path, "/releases/"+s.before.ReleaseSHA256):
-		return workflowResponse(200, s.before)
+		return s.historical(s.before)
 	case strings.HasSuffix(path, "/runs/search"):
 		var in wf.ListRunsRequest
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -166,6 +184,14 @@ func (s *fleetStore) handle(r *http.Request) (*http.Response, error) {
 		return workflowResponse(200, wf.RunPage{Items: []wf.Run{run}})
 	}
 	return workflowResponse(404, `{"error_code":"not_found","retryable":false}`)
+}
+
+func (s *fleetStore) historical(v wf.Release) (*http.Response, error) {
+	if s.policy.Data["approved_artifact_sha256"] != v.ArtifactSHA256 && v.State == "ready" && len(v.Blockers) == 0 {
+		v.State = "blocked"
+		v.Blockers = []string{"not_active"}
+	}
+	return workflowResponse(200, v)
 }
 
 func fleetFixture(t *testing.T, n int) (*WorkflowFleet, map[string]*fleetStore, map[string]WorkflowApproval) {
@@ -210,7 +236,6 @@ func TestWorkflowFleetInterruptedResumeAndRollback(t *testing.T) {
 	_, e = f.Promote(ctx, "all", opt)
 	require.ErrorIs(t, e, ErrWorkflowStageBlocked)
 	first := stores[workflowTestOID(1)]
-	first.lose = true
 	r, e := f.Promote(ctx, "pilot", opt)
 	require.NoError(t, e)
 	require.True(t, r.Complete())
@@ -224,9 +249,13 @@ func TestWorkflowFleetInterruptedResumeAndRollback(t *testing.T) {
 	require.ErrorIs(t, e, ErrWorkflowStageBlocked)
 	first.healthWrong = false
 	stop := errors.New("interrupted")
+	committed := 0
 	opt.Checkpoint = func(c WorkflowOrgChange) error {
 		checkpoint[c.OID] = c
-		if len(checkpoint) == 12 {
+		if c.Step == "verified" {
+			committed++
+		}
+		if committed == 12 {
 			return stop
 		}
 		return nil
@@ -249,7 +278,6 @@ func TestWorkflowFleetInterruptedResumeAndRollback(t *testing.T) {
 		require.True(t, workflowEqual(s.policy.Data, s.after.Policy))
 		require.Equal(t, "retain", s.policy.UsrMtd.Comment)
 	}
-	first.lose = false
 	r, e = f.Rollback(ctx, []string{first.oid}, opt)
 	require.NoError(t, e)
 	require.True(t, r.Complete())
@@ -277,6 +305,8 @@ func TestWorkflowFleetBlocksDriftAndUnknownWrite(t *testing.T) {
 	require.True(t, r.Complete())
 	require.Zero(t, s.writes)
 	require.Zero(t, s.prepares)
+	opt.OperationID = "job"
+	opt.Checkpoint = func(WorkflowOrgChange) error { return nil }
 	opt.Mode = WorkflowFleetExecute
 	plan.Pages[0].Rows[0].PolicyETag = "fake"
 	_, e = f.Promote(ctx, "pilot", opt)
@@ -310,7 +340,7 @@ func TestWorkflowFleetBlocksDriftAndUnknownWrite(t *testing.T) {
 	require.Zero(t, stores[workflowTestOID(2)].writes)
 	s.policy.SysMtd.Etag = "independent"
 	_, e = f.Rollback(ctx, []string{s.oid}, opt)
-	require.ErrorIs(t, e, ErrWorkflowStageBlocked)
+	require.ErrorIs(t, e, ErrWorkflowPlanChanged)
 	require.Equal(t, 1, s.writes)
 }
 

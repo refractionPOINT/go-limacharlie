@@ -12,9 +12,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 The package and release API replaces all earlier experimental Workflows entries below, including inline sources, revisions and organization-key lists. The new `workflow` subpackage contains the generated models. The SDK supports publishing and transferring packages, explicit preparation and approval, runtime operations, evidence, monthly budgets, shared records and resumable staged delivery. Workflows mutations have a single HTTP attempt. Candidate-only sync clears policy selection. Policy updates need independent review pins and the current etag. Workflows sync refuses pruning and partial writes.
 
+Fleet execution requires a stable operation ID and durable per-organization checkpoints. Rollout files with a health gate must specify `min_runs`. Activation and rollback verify the live opaque release before and after delivery. A dry run cannot grant ownership of a policy change. Interrupted package publication supports same-key retries against create-only upload slots.
+
 ### New permissions for Workflows v2
 
 - Source reads and writes use `workflow.get` and `workflow.set`. Cross-organization export adds `workflow.package.distribute` at the source. Import needs `workflow.package.distribute` and `workflow.set` at the destination.
+- Current release discovery uses `workflow_policy.get`. Hosted package tests require `workflow.get`, `workflow.set` and `workflow_policy.get`.
 - Release preparation requires `workflow.get`, `workflow_policy.get` and `workflow_policy.set`. Review uses `workflow.approve`, `workflow.get` and `workflow_policy.get`. Budget discovery uses `workflow_policy.get` and budget changes use `workflow_policy.set`. Fences require `workflow.revoke`.
 - Execution, approval, cancellation and operational reads use `workflow.exec`, `workflow.approve`, `workflow.cancel` and `workflow.run.get` as specified per method. Inspection adds `workflow_policy.get` and `workflow.evidence.get`. Consented reads require `workflow.get`, `workflow_policy.get`, `workflow.exec` and `workflow.evidence.get`.
 - Evidence access needs `workflow.evidence.get`. Replay also needs `workflow.evidence.replay` and `workflow.get`. Export also needs `workflow.evidence.export`. Deletion requires `workflow.evidence.del`.

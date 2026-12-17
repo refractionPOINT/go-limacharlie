@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/google/uuid"
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
@@ -85,6 +84,9 @@ type WorkflowProfile struct {
 }
 
 type WorkflowApproval struct {
+	// Supply these only for an explicit retry of the same request.
+	PrepareKey    string `json:"prepare_key,omitempty"`
+	ReconcileKey  string `json:"reconcile_key,omitempty"`
 	Profile       string `json:"profile"`
 	ReleaseSHA256 string `json:"release_sha256"`
 	ProofSHA256   string `json:"proof_sha256"`
@@ -210,19 +212,28 @@ func ParseWorkflowPolicy(raw []byte, oid string) (wf.Policy, error) {
 	}
 	m, _ := wf.Parse(raw)
 	obj := m.(wf.Object)
-	if !workflowPolicyRefs(obj, oid) || !workflowEqual(p, obj) {
+	if !workflowEqual(p, obj) || !workflowValidGrants(p, obj, oid) {
 		return wf.Policy{}, ErrWorkflowRequest
+	}
+	return p, nil
+}
+
+// Validate proposals and complete policies using the same Hive constraints.
+// Grant validation never invents or adjusts release pins.
+func workflowValidGrants(p wf.Policy, obj wf.Object, oid string) bool {
+	if !workflowPolicyRefs(obj, oid) {
+		return false
 	}
 	hosts := map[string]bool{}
 	for _, host := range p.HttpHosts {
 		if !workflowPublicHost(host) {
-			return wf.Policy{}, ErrWorkflowRequest
+			return false
 		}
 		hosts[host] = true
 	}
 	for _, c := range p.Connections {
-		if WorkflowConnection(c).validate("connection", hosts) != nil {
-			return wf.Policy{}, ErrWorkflowRequest
+		if (WorkflowConnection{Host: c.Host, Kind: c.Kind, Secret: c.Secret, Header: c.Header, TokenURL: c.TokenURL}).validate("connection", hosts) != nil {
+			return false
 		}
 	}
 	if limits, ok := obj["limits"].(wf.Object); ok {
@@ -231,20 +242,17 @@ func ParseWorkflowPolicy(raw []byte, oid string) (wf.Policy, error) {
 			switch n := v.(type) {
 			case float64:
 				if n <= 0 || n > cap[k] {
-					return wf.Policy{}, ErrWorkflowRequest
+					return false
 				}
 			case string:
 				i, e := strconv.ParseUint(n, 10, 63)
-				if e != nil || i == 0 {
-					return wf.Policy{}, ErrWorkflowRequest
+				if e != nil || i == 0 || strconv.FormatUint(i, 10) != n {
+					return false
 				}
 			}
 		}
 	}
-	if c := p.Capture; c != nil && (len(c.Fields) < 1 || len(c.Fields) > 256 || c.RetentionSeconds < 60 || c.RetentionSeconds > 2592000) {
-		return wf.Policy{}, ErrWorkflowRequest
-	}
-	return p, nil
+	return workflowSettings(p, obj)
 }
 
 func workflowPolicy(data Dict, oid string) (wf.Policy, error) {
@@ -322,6 +330,16 @@ func workflowEnabled(h *HiveData) bool {
 	return h != nil && h.UsrMtd.Enabled && (h.UsrMtd.Expiry == 0 || h.UsrMtd.Expiry > time.Now().UnixMilli())
 }
 
+func workflowMetadata(m UsrMtd) UsrMtd {
+	if len(m.Tags) == 0 {
+		m.Tags = []string{}
+	}
+	return m
+}
+func workflowMetadataEqual(a, b UsrMtd) bool {
+	return workflowEqual(workflowMetadata(a), workflowMetadata(b))
+}
+
 // The direct Hive endpoint accepts a form with JSON data and metadata. The
 // etag always comes from the planned read, never from a retry.
 func (org *Organization) workflowCAS(ctx context.Context, hive, name string, data any, etag string, mtd UsrMtd) error {
@@ -336,7 +354,7 @@ func (org *Organization) workflowCAS(ctx context.Context, hive, name string, dat
 	if e != nil {
 		return ErrWorkflowRequest
 	}
-	m, e := wf.Canonical(mtd)
+	m, e := wf.Canonical(workflowMetadata(mtd))
 	if e != nil {
 		return ErrWorkflowRequest
 	}
@@ -348,8 +366,9 @@ func (org *Organization) workflowCAS(ctx context.Context, hive, name string, dat
 		}
 		return e
 	}
-	if !workflowObject(raw) {
-		return &WorkflowError{Code: "invalid_response", Unknown: true}
+	var ack RecordID
+	if workflowStrictDecode(raw, &ack) != nil || ack.Hive.Name != hive || string(ack.Hive.Partition) != org.GetOID() || string(ack.Name) != name || !ValidWorkflowOID(string(ack.GUID)) {
+		return &WorkflowError{Code: "invalid_response", Status: http.StatusOK, Unknown: true}
 	}
 	return nil
 }
@@ -392,96 +411,6 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 
 func (a WorkflowApproval) matches(r *wf.Release) bool {
 	return r != nil && ValidWorkflowName(a.Profile) && r.ReleaseSHA256 == a.ReleaseSHA256 && r.ProofSHA256 == a.ProofSHA256 && r.Revision == a.Revision && a.PolicyETag != ""
-}
-
-func (org *Organization) workflowPrepare(ctx context.Context, name, profile, artifact, etag string, data wf.Object) (*wf.Release, error) {
-	b, e := wf.Canonical(workflowGrants(data))
-	if e != nil {
-		return nil, ErrWorkflowRequest
-	}
-	proposed, e := wf.Decode[wf.ProposedPolicy](b)
-	if e != nil {
-		return nil, ErrWorkflowRequest
-	}
-	return org.WorkflowPrepareRelease(ctx, wf.PrepareReleaseRequest{Workflow: name, Profile: profile, ArtifactSHA256: artifact, PolicyEtag: etag, ProposedPolicy: proposed, IdempotencyKey: uuid.NewString()})
-}
-
-func (org *Organization) workflowReady(ctx context.Context, name string, a WorkflowApproval, p wf.Policy) error {
-	r, e := org.WorkflowGetRelease(ctx, wf.GetReleaseRequest{ReleaseSHA256: a.ReleaseSHA256})
-	if e != nil {
-		return e
-	}
-	if !a.matches(r) || r.Workflow != name || r.State != "ready" || len(r.Blockers) != 0 || !workflowEqual(p, r.Policy) {
-		return ErrWorkflowRecordChanged
-	}
-	return nil
-}
-
-// WorkflowPinPolicy requires explicit proof and revision pins and a fresh
-// prepare against the requested Hive version. Only "0" allows creation.
-func (org *Organization) WorkflowPinPolicy(ctx context.Context, name string, p wf.Policy, a WorkflowApproval, metadata *UsrMtd) error {
-	var data wf.Object
-	raw, e := wf.Canonical(p)
-	if e != nil || json.Unmarshal(raw, &data) != nil {
-		return ErrWorkflowRequest
-	}
-	if _, e := ParseWorkflowPolicy(raw, org.GetOID()); e != nil || !ValidWorkflowName(a.Profile) || a.PolicyETag == "" {
-		return ErrWorkflowRequest
-	}
-	etag := a.PolicyETag
-	if etag == "0" {
-		etag = ""
-	}
-	candidate, e := org.WorkflowGetCandidate(ctx, name)
-	if e != nil {
-		return e
-	}
-	if _, ok := candidate.Data.Profiles[a.Profile]; !ok || candidate.Data.CandidateArtifactSHA256 != p.ApprovedArtifactSHA256 {
-		return ErrWorkflowRecordChanged
-	}
-	r, e := org.workflowPrepare(ctx, name, a.Profile, p.ApprovedArtifactSHA256, a.PolicyETag, data)
-	if e != nil {
-		return e
-	}
-	if !a.matches(r) || !workflowEqual(p, r.Policy) || len(r.Blockers) > 0 || r.State != "ready" && r.State != "prepared" {
-		return ErrWorkflowRecordChanged
-	}
-	if e := org.workflowReady(ctx, name, a, p); e != nil {
-		return e
-	}
-	current, e := org.WorkflowGetCandidate(ctx, name)
-	if e != nil {
-		return e
-	}
-	if current.ETag != candidate.ETag {
-		return ErrWorkflowRecordChanged
-	}
-	e = org.workflowSave(ctx, WorkflowPolicyHive, name, p, etag, metadata)
-	if e != nil && !IsWorkflowOutcomeUnknown(e) {
-		return e
-	}
-	stored, readErr := org.workflowRead(ctx, WorkflowPolicyHive, name)
-	if readErr != nil || stored.SysMtd.Etag == etag || !workflowEqual(stored.Data, p) || metadata != nil && !workflowEqual(*metadata, stored.UsrMtd) {
-		return &WorkflowError{Code: "outcome_unknown", Unknown: true}
-	}
-	if !workflowEnabled(stored) {
-		return nil
-	}
-	return org.workflowReconcile(ctx, name, a.ReleaseSHA256, stored.SysMtd.Etag, p)
-}
-
-// Reconciliation registers the schedule using the newly committed version.
-// A failure does not undo Hive. The same operation can be resumed explicitly.
-func (org *Organization) workflowReconcile(ctx context.Context, name, release, etag string, p wf.Policy) error {
-	key, _ := wf.Digest([]string{"reconcile", org.GetOID(), name, release, etag})
-	r, e := org.WorkflowReconcileRelease(ctx, wf.ReconcileReleaseRequest{Workflow: name, ReleaseSHA256: release, PolicyEtag: etag, IdempotencyKey: key})
-	if e != nil {
-		return e
-	}
-	if r.State != "ready" || len(r.Blockers) > 0 || !workflowEqual(r.Policy, p) {
-		return ErrWorkflowRecordChanged
-	}
-	return nil
 }
 
 func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
@@ -553,8 +482,28 @@ func (org *Organization) workflowCheckPush(conf OrgConfig, opts SyncOptions) err
 		if e != nil {
 			return e
 		}
-		if e := org.workflowReady(context.Background(), name, a, p); e != nil {
+		gate, e := org.workflowGate(context.Background(), name, a.ReleaseSHA256)
+		if e != nil {
 			return e
+		}
+		if p.Paused || !workflowEnabled(&HiveData{UsrMtd: rec.UsrMtd}) || !a.matches(gate) || gate.ArtifactSHA256 != p.ApprovedArtifactSHA256 || gate.BindingsSHA256 != p.BindingsSHA256 {
+			return ErrWorkflowRecordChanged
+		}
+		if a.PolicyETag != "0" {
+			h, e := org.workflowRead(context.Background(), WorkflowPolicyHive, name)
+			if e != nil {
+				return e
+			}
+			if h.SysMtd.Etag != a.PolicyETag || !workflowEnabled(h) {
+				return ErrWorkflowRecordChanged
+			}
+			current, e := org.workflowCurrent(context.Background(), name, h)
+			if e != nil {
+				return e
+			}
+			if !workflowReady(current) || workflowEqual(h.Data, p) && workflowPin(current) != workflowPin(gate) {
+				return ErrWorkflowRecordChanged
+			}
 		}
 		if rec, included := selected.Hives[WorkflowHive][name]; included {
 			raw, _ := json.Marshal(rec.Data)
@@ -562,7 +511,7 @@ func (org *Organization) workflowCheckPush(conf OrgConfig, opts SyncOptions) err
 			if e != nil {
 				return e
 			}
-			if _, ok := c.Profiles[a.Profile]; !ok {
+			if _, ok := c.Profiles[a.Profile]; !ok || !workflowEnabled(&HiveData{UsrMtd: rec.UsrMtd}) {
 				return ErrWorkflowRecordChanged
 			}
 		} else {
@@ -570,7 +519,7 @@ func (org *Organization) workflowCheckPush(conf OrgConfig, opts SyncOptions) err
 			if e != nil {
 				return e
 			}
-			if _, ok := c.Data.Profiles[a.Profile]; !ok || c.Data.CandidateArtifactSHA256 != p.ApprovedArtifactSHA256 {
+			if _, ok := c.Data.Profiles[a.Profile]; !ok || !workflowEnabled(&HiveData{UsrMtd: c.UsrMtd}) || c.Data.CandidateArtifactSHA256 != p.ApprovedArtifactSHA256 {
 				return ErrWorkflowRecordChanged
 			}
 		}

@@ -65,6 +65,18 @@ type WorkflowTarget struct {
 	ExpectedGrantCeilingSHA256 string `json:"expected_grant_ceiling_sha256,omitempty"`
 }
 
+// UnmarshalJSON requires an explicit quiet-organization decision.
+func (g *WorkflowHealthGate) UnmarshalJSON(raw []byte) error {
+	type wire WorkflowHealthGate
+	var v wire
+	var fields wf.Object
+	if workflowStrictDecode(raw, &v) != nil || json.Unmarshal(raw, &fields) != nil || fields["min_runs"] == nil {
+		return ErrWorkflowRequest
+	}
+	*g = WorkflowHealthGate(v)
+	return nil
+}
+
 type WorkflowHealthGate struct {
 	Window     string `json:"window"`
 	MinRuns    int    `json:"min_runs"`

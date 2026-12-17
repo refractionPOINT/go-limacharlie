@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
 // Shared workflow records (experimental). Three hives hold what several
@@ -123,11 +126,59 @@ type WorkflowSharedRecord[T any] struct {
 	ETag string
 }
 
+// encoding/json also accepts case-folded aliases, including Unicode ones.
+func workflowExactJSON(v any, typ reflect.Type) bool {
+	if v == nil {
+		return false
+	}
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch x := v.(type) {
+	case wf.Object:
+		if typ.Kind() == reflect.Map {
+			for _, item := range x {
+				if !workflowExactJSON(item, typ.Elem()) {
+					return false
+				}
+			}
+			return true
+		}
+		if typ.Kind() != reflect.Struct {
+			return false
+		}
+		fields := reflect.VisibleFields(typ)
+		for k, item := range x {
+			found := false
+			for _, f := range fields {
+				if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name == k && name != "" && name != "-" {
+					found = workflowExactJSON(item, f.Type)
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	case []any:
+		if typ.Kind() != reflect.Slice {
+			return false
+		}
+		for _, item := range x {
+			if !workflowExactJSON(item, typ.Elem()) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // workflowStrictDecode decodes one JSON object into out, refusing unknown
 // fields, duplicate keys and trailing data.
 func workflowStrictDecode(raw []byte, out any) error {
-	if !workflowObject(raw) {
-		return errors.New("must be a JSON object")
+	parsed, err := wf.Parse(raw)
+	if _, ok := parsed.(wf.Object); err != nil || !ok || !workflowExactJSON(parsed, reflect.TypeOf(out)) {
+		return errors.New("must be a JSON object with exact field names and no nulls")
 	}
 
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -158,6 +209,9 @@ func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 		return err
 	}
 	if c.TestSecret != "" {
+		if c.TestSecret == c.Secret {
+			return ErrWorkflowRequest
+		}
 		if err := workflowSecretRef("connection.test_secret", c.TestSecret); err != nil {
 			return err
 		}
@@ -187,36 +241,35 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 	return nil
 }
 
-// workflowRowNumber reports whether v is a number a row may hold: any Go
-// integer or float kind (named types included) that is finite, or a
-// json.Number that is a JSON number literal within float64 range.
 func workflowRowNumber(v any) bool {
+	// encoding/json silently writes an empty json.Number as 0.
 	if n, ok := v.(json.Number); ok {
-		s := string(n)
-		if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) || !json.Valid([]byte(s)) {
+		if n == "" {
 			return false
 		}
-		_, err := n.Float64()
-		return err == nil
+	} else {
+		switch reflect.TypeOf(v).Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		default:
+			return false
+		}
 	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return true
-	case reflect.Float32, reflect.Float64:
-		f := rv.Float()
-		return !math.IsInf(f, 0) && !math.IsNaN(f)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return false
 	}
-	return false
+	n, err := wf.Parse(b)
+	_, ok := n.(float64)
+	return err == nil && ok
 }
 
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
-// every field a column, of the column's type (a timestamp an RFC 3339
-// string; detection, case and run ids non-empty strings). Errors name the
-// column, never the value.
+// all columns are required. Timestamps use RFC 3339, run IDs are SHA-256
+// digests, and detection and case references use the engine ID alphabet.
+// Errors name the column, never the value.
 func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
-	if len(value) == 0 {
+	if b, e := wf.Canonical(value); e != nil || len(b) > 8192 || len(value) != len(t.Columns) || ValidateWorkflowTable(t) != nil {
 		return ErrWorkflowRequest
 	}
 	for col, v := range value {
@@ -224,7 +277,7 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 		if !ok {
 			return fmt.Errorf("value.%s is not a column of the table", col)
 		}
-		if v == nil {
+		if v == nil || workflowProtected.MatchString(col) {
 			return ErrWorkflowRequest
 		}
 		bad := false
@@ -234,20 +287,18 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 		case WorkflowColumnBoolean:
 			_, isBool := v.(bool)
 			bad = !isBool
-		case WorkflowColumnTimestamp:
-			s, isStr := v.(string)
-			if isStr {
-				_, err := time.Parse(time.RFC3339, s)
-				bad = err != nil
-			} else {
-				bad = true
-			}
-		case WorkflowColumnDetection, WorkflowColumnCase, WorkflowColumnRun:
-			s, isStr := v.(string)
-			bad = !isStr || s == ""
 		default:
-			_, isStr := v.(string)
-			bad = !isStr
+			s, ok := v.(string)
+			bad = !ok || !utf8.ValidString(s) || len(s) > 2048 || strings.Contains(s, "://") || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) || workflowProtected.MatchString(s)
+			switch typ {
+			case WorkflowColumnTimestamp:
+				_, err := time.Parse(time.RFC3339Nano, s)
+				bad = bad || err != nil
+			case WorkflowColumnRun:
+				bad = bad || !workflowSHA256Re.MatchString(s)
+			case WorkflowColumnDetection, WorkflowColumnCase:
+				bad = bad || !workflowIDRe.MatchString(s)
+			}
 		}
 		if bad {
 			return fmt.Errorf("value.%s must be a %s", col, typ)
@@ -278,8 +329,8 @@ func ValidateWorkflowLibraryItem(name string, it WorkflowLibraryItem) error {
 	default:
 		return fmt.Errorf("kind must be tests, template or canvas")
 	}
-	if it.Kind == WorkflowLibraryTests && name != it.Workflow {
-		return fmt.Errorf("a tests record must be named after its workflow")
+	if (it.Kind == WorkflowLibraryTests || it.Kind == WorkflowLibraryCanvas) && name != it.Workflow {
+		return fmt.Errorf("a tests or canvas record must be named after its workflow")
 	}
 	if len(it.Content) == 0 || len(it.Content) > WorkflowMaxLibraryBytes || !utf8.ValidString(it.Content) {
 		return fmt.Errorf("content must be a JSON object of 1 to %d bytes", WorkflowMaxLibraryBytes)

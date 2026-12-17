@@ -505,3 +505,23 @@ func DecodeSuccess(b []byte, oid, operation string) (json.RawMessage, error) {
 	}
 	return x.Response, nil
 }
+
+// ScalarLeaf checks a projection against the same closed schema as Validate.
+func ScalarLeaf(name string, parts []string) bool {
+	d := definitions[name]
+	for d != nil {
+		if d.Ref != "" {
+			d = definitions[strings.TrimPrefix(d.Ref, "#/$defs/")]
+			continue
+		}
+		if len(parts) == 0 {
+			return d.Type == "string" || d.Type == "number" || d.Type == "integer" || d.Type == "boolean" || d.Type == "null"
+		}
+		if d.Type != "object" {
+			return false
+		}
+		d = d.Properties[parts[0]]
+		parts = parts[1:]
+	}
+	return false
+}

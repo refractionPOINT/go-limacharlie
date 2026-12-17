@@ -485,10 +485,11 @@ var OrgSyncOperationElementType = struct {
 }
 
 type OrgSyncOperation struct {
-	ElementType string `json:"type"`
-	ElementName string `json:"name"`
-	IsAdded     bool   `json:"is_added"`
-	IsRemoved   bool   `json:"is_removed"`
+	WorkflowPreparationUnverified bool   `json:"workflow_preparation_unverified,omitempty"`
+	ElementType                   string `json:"type"`
+	ElementName                   string `json:"name"`
+	IsAdded                       bool   `json:"is_added"`
+	IsRemoved                     bool   `json:"is_removed"`
 }
 
 func (o OrgSyncOperation) String() string {

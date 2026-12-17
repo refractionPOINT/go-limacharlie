@@ -1620,6 +1620,18 @@
       ],
       "type": "object"
     },
+    "GetCurrentReleaseRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "workflow": {
+          "$ref": "#/$defs/s"
+        }
+      },
+      "required": [
+        "workflow"
+      ],
+      "type": "object"
+    },
     "GetEvidenceRequest": {
       "additionalProperties": false,
       "properties": {
@@ -4747,6 +4759,15 @@
       "properties": {
         "artifact_sha256": {
           "$ref": "#/$defs/hash"
+        },
+        "children": {
+          "additionalProperties": {
+            "$ref": "#/$defs/hash"
+          },
+          "type": "object"
+        },
+        "config": {
+          "$ref": "#/$defs/obj"
         },
         "idempotency_key": {
           "$ref": "#/$defs/key"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -250,10 +251,11 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			// new data needs to be added
 			if _, ok := currentConfigData[hiveKey]; !ok {
 				op := OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.Hives,
-					ElementName: hiveName + "/" + hiveKey,
-					IsAdded:     true,
-					IsRemoved:   false,
+					ElementType:                   OrgSyncOperationElementType.Hives,
+					ElementName:                   hiveName + "/" + hiveKey,
+					WorkflowPreparationUnverified: opts.IsDryRun && hiveName == WorkflowPolicyHive,
+					IsAdded:                       true,
+					IsRemoved:                     false,
 				}
 				if opts.IsDryRun {
 					orgOps = append(orgOps, op)
@@ -281,7 +283,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				curData := currentConfigData[hiveKey]
 				var equals bool
 				if isWorkflowHive(hiveName) {
-					equals = workflowEqual(ncd.Data, curData.Data) && workflowEqual(ncd.UsrMtd, curData.UsrMtd)
+					equals = workflowEqual(ncd.Data, curData.Data) && workflowMetadataEqual(ncd.UsrMtd, curData.UsrMtd)
 				} else {
 					equals, err = ncd.Equals(curData)
 				}
@@ -289,12 +291,19 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					return orgOps, err
 				}
 				op := OrgSyncOperation{
-					ElementType: OrgSyncOperationElementType.Hives,
-					ElementName: hiveName + "/" + hiveKey,
-					IsAdded:     false,
-					IsRemoved:   false,
+					ElementType:                   OrgSyncOperationElementType.Hives,
+					ElementName:                   hiveName + "/" + hiveKey,
+					WorkflowPreparationUnverified: opts.IsDryRun && hiveName == WorkflowPolicyHive,
+					IsAdded:                       false,
+					IsRemoved:                     false,
 				}
 				if equals {
+					if hiveName == WorkflowPolicyHive && !opts.IsDryRun {
+						ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
+						if err := org.workflowSyncWrite(opts, ha, ncd, curData.etag); err != nil {
+							return orgOps, err
+						}
+					}
 					orgOps = append(orgOps, op)
 				} else { // not equal run hive update
 					if opts.IsDryRun {
@@ -768,9 +777,14 @@ func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string)
 		return ErrWorkflowRequest
 	}
 	err := org.workflowCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.UsrMtd)
+	if failure, ok := err.(*WorkflowError); ok && failure.Status == http.StatusOK && failure.Code == "invalid_response" {
+		// A malformed success can identify a different record. Matching
+		// content at the intended path cannot authenticate that response.
+		return err
+	}
 	if IsWorkflowOutcomeUnknown(err) {
 		stored, readErr := org.workflowRead(context.Background(), ha.HiveName, ha.Key)
-		if readErr == nil && stored.SysMtd.Etag != etag && workflowEqual(stored.Data, hd.Data) && workflowEqual(stored.UsrMtd, hd.UsrMtd) {
+		if readErr == nil && stored.SysMtd.Etag != etag && workflowEqual(stored.Data, hd.Data) && workflowMetadataEqual(stored.UsrMtd, hd.UsrMtd) {
 			return nil
 		}
 	}

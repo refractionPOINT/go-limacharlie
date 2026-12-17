@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -29,12 +31,8 @@ const (
 const workflowSecretPrefix = "hive://secret/"
 
 var (
-	// workflowSecretNameRe is the name part of hive://secret/<name>: one
-	// path segment without spaces or control characters. Hive checks the
-	// name itself and that the secret is readable.
-	workflowSecretNameRe = regexp.MustCompile(`^[^/\s\p{Cc}\p{Cf}]{1,256}$`)
 	// workflowHeaderRe is an HTTP header name (an RFC 9110 token).
-	workflowHeaderRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
+	workflowHeaderRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$")
 	// workflowFQDNLabelRe is one label of a public host name.
 	workflowFQDNLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -61,7 +59,7 @@ type WorkflowConnection struct {
 
 func workflowSecretRef(field, ref string) error {
 	name, ok := strings.CutPrefix(ref, workflowSecretPrefix)
-	if !ok || !workflowSecretNameRe.MatchString(name) || strings.ContainsAny(name, "?#") {
+	if !ok || len(name) == 0 || len(name) > 256 || !utf8.ValidString(name) || name == "." || name == ".." || strings.ContainsAny(name, "$}{?#*[]%/\\") || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return fmt.Errorf("%s must be hive://secret/<name>", field)
 	}
 	return nil
@@ -83,11 +81,11 @@ func workflowPublicHost(host string) bool {
 		}
 	}
 	tld := labels[len(labels)-1]
-	if strings.Trim(tld, "0123456789") == "" {
+	if strings.Trim(tld, "0123456789") == "" || strings.HasPrefix(tld, "0x") && strings.Trim(tld[2:], "0123456789abcdef") == "" {
 		return false
 	}
 	switch tld {
-	case "local", "localhost", "internal", "localdomain", "home", "lan", "corp", "intranet", "arpa", "invalid", "test", "example":
+	case "local", "localhost", "internal", "localdomain", "arpa":
 		return false
 	}
 	return true
@@ -111,6 +109,10 @@ func (c WorkflowConnection) validate(path string, hosts map[string]bool) error {
 		return fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", path)
 	}
 	if c.Kind == WorkflowConnectionAPIKey {
+		switch strings.ToLower(c.Header) {
+		case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-connection", "expect":
+			return fmt.Errorf("%s.header is reserved", path)
+		}
 		if !workflowHeaderRe.MatchString(c.Header) {
 			return fmt.Errorf("%s.header is required for api_key and must be a header name", path)
 		}
@@ -135,7 +137,7 @@ func (c WorkflowConnection) validate(path string, hosts map[string]bool) error {
 // the URL is an absolute https URL on a public host.
 func workflowTokenURLHost(raw string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" || !workflowPublicHost(u.Host) {
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || strings.Contains(raw, "#") || !workflowPublicHost(u.Host) {
 		return "", false
 	}
 	return u.Host, true

@@ -9,385 +9,612 @@ import (
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
-func (f *WorkflowFleet) run(ctx context.Context, ids []string, res *WorkflowStageResult, opts WorkflowFleetOptions, work func(context.Context, *WorkflowOrgChange) error) error {
+// A journal is scoped to one invocation. The caller authenticates its durable
+// storage. No checkpoint contains a credential, URL, policy or source body.
+type workflowJournal struct {
+	result  *WorkflowStageResult
+	rows    map[string]WorkflowOrgPlan
+	ctx     context.Context
+	stop    context.CancelFunc
+	opts    WorkflowFleetOptions
+	mu      sync.Mutex
+	failure error
+}
+
+func validWorkflowOptions(o WorkflowFleetOptions) bool {
+	return o.Mode == WorkflowFleetDryRun || o.Mode == WorkflowFleetExecute && workflowText(o.OperationID, 128) && o.Checkpoint != nil
+}
+
+func newWorkflowJournal(ctx context.Context, ids []string, res *WorkflowStageResult, opts WorkflowFleetOptions, phase string) *workflowJournal {
 	ctx, stop := context.WithCancel(ctx)
-	defer stop()
-	var mu sync.Mutex
-	var failure error
+	j := &workflowJournal{ctx: ctx, stop: stop, opts: opts, result: res}
 	res.Changes = make([]WorkflowOrgChange, len(ids))
 	for i, id := range ids {
-		res.Changes[i] = WorkflowOrgChange{OID: id, PlanSHA256: opts.PlanSHA256, OperationID: opts.OperationID, Outcome: WorkflowOutcomeNotAttempted}
-	}
-	f.each(ctx, len(ids), func(i int) {
-		c := &res.Changes[i]
-		if e := work(ctx, c); e != nil {
-			c.fail(e)
+		c, ok := opts.Prior[id]
+		if !ok {
+			c = WorkflowOrgChange{OID: id, PlanSHA256: opts.PlanSHA256, OperationID: opts.OperationID, Phase: phase, Outcome: WorkflowOutcomeNotAttempted}
 		}
-		if opts.Mode == WorkflowFleetExecute && opts.Checkpoint != nil {
-			mu.Lock()
-			defer mu.Unlock()
-			if e := opts.Checkpoint(*c); e != nil && failure == nil {
-				failure = e
-				stop()
-			}
-		}
-	})
-	if failure != nil {
-		return failure
+		c.DryRun = opts.Mode == WorkflowFleetDryRun
+		res.Changes[i] = c
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if !res.Complete() {
-		return ErrWorkflowIncomplete
-	}
-	return nil
+	return j
 }
 
-func validWorkflowMode(m WorkflowFleetMode) bool {
-	return m == WorkflowFleetExecute || m == WorkflowFleetDryRun
-}
-
-// Stage installs missing packages only with explicit source authority, then
-// changes the candidate digest, keeping all profiles. It never writes policy.
-func (f *WorkflowFleet) Stage(ctx context.Context, stage string, source *Organization, opts WorkflowFleetOptions) (*WorkflowStageResult, error) {
-	ids, e := f.StageOrgs(stage)
-	if e != nil || !validWorkflowMode(opts.Mode) || opts.Mode == WorkflowFleetExecute && !workflowText(opts.OperationID, 128) {
-		return nil, ErrWorkflowRequest
-	}
-	if source != nil && (source.client == nil || !ValidWorkflowOID(source.GetOID())) {
-		return nil, ErrWorkflowRequest
-	}
-	opts.PlanSHA256 = f.rolloutDigest
-	opts.Prior = maps.Clone(opts.Prior)
-	for id, c := range opts.Prior {
-		if _, ok := f.targets[id]; !ok || c.OID != id || c.OperationID != opts.OperationID || c.PlanSHA256 != f.rolloutDigest {
-			return nil, ErrWorkflowPlanChanged
-		}
-	}
-	res := &WorkflowStageResult{Stage: stage}
-	e = f.run(ctx, ids, res, opts, func(ctx context.Context, c *WorkflowOrgChange) error {
-		id := c.OID
-		t := f.targets[id]
-		org := f.orgs[id]
-		name := f.rollout.Workflow
-		artifact := f.rollout.ArtifactSHA256
-		s, e := f.read(ctx, id, true)
-		if e != nil {
-			return e
-		}
-		prev, e := f.previous(ctx, id, s)
-		if e != nil {
-			return e
-		}
-		c.PreviousReleaseSHA256 = prev.ReleaseSHA256
-		c.PolicyETag = s.pol.SysMtd.Etag
-		c.WorkflowETag = s.src.SysMtd.Etag
-		prior, has := opts.Prior[id]
-		if has && (prior.PolicyETag != "" && prior.PolicyETag != c.PolicyETag || prior.WorkflowETag != "" && prior.WorkflowETag != c.WorkflowETag) {
-			return ErrWorkflowRecordChanged
-		}
-		if s.candidate.CandidateArtifactSHA256 != artifact && s.candidate.CandidateArtifactSHA256 != t.PreviousArtifactSHA256 {
-			return ErrWorkflowRecordChanged
-		}
-		if prior.Outcome == WorkflowOutcomePrepared {
-			r, e := org.WorkflowGetRelease(ctx, wf.GetReleaseRequest{ReleaseSHA256: prior.ReleaseSHA256})
-			if e != nil {
-				return e
-			}
-			if r.Workflow != name || r.ArtifactSHA256 != artifact || r.ProofSHA256 != prior.ProofSHA256 || r.State == "revoked" {
-				return ErrWorkflowRecordChanged
-			}
-			*c = prior
-			c.Revision = r.Revision
-			return nil
-		}
-		if prior.TransferID != "" {
-			c.TransferID = prior.TransferID
-			c.SourceOID = prior.SourceOID
-			if source != nil && source.GetOID() != c.SourceOID {
-				return ErrWorkflowPlanChanged
-			}
-			v, e := org.WorkflowGetTransfer(ctx, wf.GetTransferRequest{TransferID: c.TransferID})
-			if e != nil {
-				return e
-			}
-			if v.SourceOID != c.SourceOID || v.TargetOID != id || v.ArtifactSHA256 != artifact {
-				return ErrWorkflowPlanChanged
-			}
-			switch v.State {
-			case "completed":
-			case "queued", "building":
-				c.Outcome = WorkflowOutcomePending
-				return nil
-			default:
-				return &WorkflowError{Code: "transfer_failed"}
-			}
-		}
-		_, e = org.WorkflowGetPackage(ctx, wf.GetPackageRequest{ArtifactSHA256: artifact})
-		if e != nil {
-			if WorkflowErrorCode(e) != "not_found" || source == nil || source.GetOID() == id || prior.TransferID != "" {
-				return e
-			}
-			if opts.Mode == WorkflowFleetDryRun {
-				c.Outcome = WorkflowOutcomeWouldWrite
-				return nil
-			}
-			key, _ := wf.Digest([]string{opts.OperationID, f.rolloutDigest, source.GetOID(), id})
-			transfer, e := org.WorkflowInstallPackage(ctx, source, artifact, key)
-			if transfer != nil {
-				c.TransferID = transfer.TransferID
-				c.SourceOID = transfer.SourceOID
-			}
-			if e != nil {
-				return e
-			}
-			c.Outcome = WorkflowOutcomePending
-			return nil
-		}
-		if opts.Mode == WorkflowFleetDryRun {
-			c.Outcome = WorkflowOutcomeWouldWrite
-			return nil
-		}
-		if s.candidate.CandidateArtifactSHA256 != artifact {
-			s.src.Data["candidate_artifact_sha256"] = artifact
-			if e := org.workflowCAS(ctx, WorkflowHive, name, s.src.Data, c.WorkflowETag, s.src.UsrMtd); e != nil {
-				return e
-			}
-			c.SourceWritten = true
-			updated, e := org.workflowRead(ctx, WorkflowHive, name)
-			if e != nil {
-				return e
-			}
-			if !workflowEqual(updated.Data, s.src.Data) || !workflowEnabled(updated) {
-				return ErrWorkflowRecordChanged
-			}
-			c.WorkflowETag = updated.SysMtd.Etag
-		}
-		r, e := org.workflowPrepare(ctx, name, t.Profile, artifact, c.PolicyETag, s.pol.Data)
-		if e != nil {
-			return e
-		}
-		if t.ExpectedBindingsSHA256 != "" && t.ExpectedBindingsSHA256 != r.BindingsSHA256 || t.ExpectedGrantCeilingSHA256 != "" && t.ExpectedGrantCeilingSHA256 != r.GrantCeilingSHA256 {
-			return ErrWorkflowRecordChanged
-		}
-		c.ReleaseSHA256 = r.ReleaseSHA256
-		c.ProofSHA256 = r.ProofSHA256
-		c.Revision = r.Revision
-		c.Outcome = WorkflowOutcomePrepared
+func (j *workflowJournal) save(c *WorkflowOrgChange, step string) error {
+	c.Step = step
+	if j.opts.Mode == WorkflowFleetDryRun {
 		return nil
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failure != nil {
+		return j.failure
+	}
+	if e := j.opts.Checkpoint(*c); e != nil {
+		j.failure = e
+		j.result.CheckpointFailed = true
+		j.stop()
+		return e
+	}
+	return j.ctx.Err()
+}
+
+// Join the entire wave before proceeding. In-flight workers can finish after
+// cancellation. Their last durable intent is sufficient for readback.
+func (f *WorkflowFleet) wave(j *workflowJournal, res *WorkflowStageResult, work func(*WorkflowOrgChange) error) error {
+	f.each(j.ctx, len(res.Changes), func(i int) {
+		c := &res.Changes[i]
+		c.Error = ""
+		if err := work(c); err != nil {
+			c.fail(err)
+		}
+		c.DryRun = j.opts.Mode == WorkflowFleetDryRun
+		_ = j.save(c, c.Step)
 	})
-	return res, e
-}
-
-func matchesWorkflowPolicy(s workflowState, p WorkflowReleasePin) bool {
-	return s.policy.ApprovedArtifactSHA256 == p.ArtifactSHA256 && s.policy.BindingsSHA256 == p.BindingsSHA256
-}
-
-// preflight is read-only, including for dry runs. A saved receipt authorizes
-// only the exact observed transition. Never adopt a newer etag on a conflict.
-func (f *WorkflowFleet) preflight(ctx context.Context, row WorkflowOrgPlan, prior WorkflowOrgChange, rollback bool) (workflowState, bool, error) {
-	id := row.OID
-	s, e := f.read(ctx, id, rollback)
-	if e != nil {
-		return s, false, e
+	if j.failure != nil {
+		return j.failure
 	}
-	metadata, _ := wf.Digest(s.pol.UsrMtd)
-	if row.MetadataSHA256 != metadata || s.grants != row.GrantsSHA256 || !maps.Equal(s.refs, row.ReferenceETags) {
-		return s, false, ErrWorkflowRecordChanged
-	}
-	base, next := row.Previous, row.Desired
-	etag := row.PolicyETag
-	sourceETag := row.WorkflowETag
-	candidate := row.CandidateArtifactSHA256
-	if rollback {
-		if !prior.PolicyWritten || prior.PolicyETag == "" || prior.ReleaseSHA256 != row.Desired.ReleaseSHA256 && prior.ReleaseSHA256 != row.Previous.ReleaseSHA256 {
-			return s, false, ErrWorkflowRecordChanged
-		}
-		base, next = next, base
-		etag = prior.PolicyETag
-		if prior.SourceWritten && prior.WorkflowETag != "" {
-			sourceETag = prior.WorkflowETag
-			candidate = next.ArtifactSHA256
-		}
-	}
-	if s.src.SysMtd.Etag != sourceETag || s.candidate.CandidateArtifactSHA256 != candidate {
-		return s, false, ErrWorkflowRecordChanged
-	}
-	current := matchesWorkflowPolicy(s, next)
-	if current {
-		if prior.PolicyWritten && (!prior.Unknown || !prior.PolicyAttempted) && prior.ReleaseSHA256 == next.ReleaseSHA256 {
-			etag = prior.PolicyETag
-		} else if base != next {
-			if !prior.Unknown || !prior.PolicyAttempted || prior.OID != id || prior.ReleaseSHA256 != next.ReleaseSHA256 {
-				return s, false, ErrWorkflowRecordChanged
-			}
-			// A lost reply can be reconciled only against the exact reviewed tuple.
-			etag = s.pol.SysMtd.Etag
-		}
-	} else if !matchesWorkflowPolicy(s, base) || !rollback && prior.PolicyWritten {
-		return s, false, ErrWorkflowRecordChanged
-	}
-	if s.pol.SysMtd.Etag != etag {
-		return s, false, ErrWorkflowRecordChanged
-	}
-	r, e := f.release(ctx, id, next.ReleaseSHA256)
-	if e != nil {
-		return s, false, e
-	}
-	want := s.policy
-	want.ApprovedArtifactSHA256 = next.ArtifactSHA256
-	want.BindingsSHA256 = next.BindingsSHA256
-	if workflowPin(r) != next || !workflowEqual(want, r.Policy) {
-		return s, false, ErrWorkflowRecordChanged
-	}
-	return s, current, nil
-}
-
-func (f *WorkflowFleet) apply(ctx context.Context, ids []string, rows map[string]WorkflowOrgPlan, opts WorkflowFleetOptions, res *WorkflowStageResult, rollback bool) error {
-	res.Changes = make([]WorkflowOrgChange, len(ids))
-	for i, id := range ids {
-		res.Changes[i] = WorkflowOrgChange{OID: id, Outcome: WorkflowOutcomeNotAttempted}
-	}
-	f.each(ctx, len(ids), func(i int) {
-		id := ids[i]
-		if _, _, e := f.preflight(ctx, rows[id], opts.Prior[id], rollback); e != nil {
-			res.Changes[i].fail(e)
-		}
-	})
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if j.ctx.Err() != nil {
+		return j.ctx.Err()
 	}
 	for _, c := range res.Changes {
 		if c.Error != "" {
 			return ErrWorkflowStageBlocked
 		}
 	}
-	return f.run(ctx, ids, res, opts, func(ctx context.Context, c *WorkflowOrgChange) error {
-		id := c.OID
-		row := rows[id]
-		prior := opts.Prior[id]
-		org := f.orgs[id]
-		name := f.rollout.Workflow
-		next := row.Desired
-		if rollback {
-			next = row.Previous
+	return nil
+}
+
+func (c *WorkflowOrgChange) bind(p WorkflowReleasePin) {
+	c.Destination = p
+	c.ReleaseSHA256 = p.ReleaseSHA256
+	c.ProofSHA256 = p.ProofSHA256
+	c.Revision = p.Revision
+}
+
+func (c *WorkflowOrgChange) begin(s workflowState, artifact string) {
+	c.Predecessor = workflowPin(s.current)
+	c.PreviousReleaseSHA256 = s.current.ReleaseSHA256
+	c.SourceVersion = workflowVersion(s.src)
+	c.PolicyVersion = workflowVersion(s.pol)
+	c.BasePolicyETag = s.pol.SysMtd.Etag
+	c.PolicyETag = c.BasePolicyETag
+	c.BaseWorkflowETag = s.src.SysMtd.Etag
+	c.WorkflowETag = c.BaseWorkflowETag
+	c.BaseSHA256, _ = wf.Digest([]any{workflowRecordHash(s.src.Data, s.src.UsrMtd), workflowRecordHash(s.pol.Data, s.pol.UsrMtd), s.refs})
+	data := maps.Clone(s.src.Data)
+	data["candidate_artifact_sha256"] = artifact
+	c.ExpectedSourceSHA256 = workflowRecordHash(data, s.src.UsrMtd)
+}
+
+// The only permitted change to source is the candidate digest. Reconstruct
+// the old state from the new one to check metadata, references and profiles.
+func (c WorkflowOrgChange) sourceMatches(s workflowState, original string) bool {
+	if c.SourceAttempted {
+		if !c.SourceAcknowledged && c.SourceVersion == workflowVersion(s.src) && s.candidate.CandidateArtifactSHA256 == original {
+			return true
 		}
-		c.PreviousReleaseSHA256 = row.Previous.ReleaseSHA256
-		c.ReleaseSHA256 = next.ReleaseSHA256
-		c.ProofSHA256 = next.ProofSHA256
-		c.Revision = next.Revision
-		s, done, e := f.preflight(ctx, row, prior, rollback)
-		if e != nil {
-			// A failed re-read cannot erase the only receipt authorizing
-			// rollback or reconciliation of an ambiguous previous write.
-			if prior.PolicyWritten || prior.PolicyAttempted {
-				*c = prior
-			}
-			return e
-		}
-		c.PolicyETag = s.pol.SysMtd.Etag
-		c.WorkflowETag = s.src.SysMtd.Etag
-		if done {
-			c.Outcome = WorkflowOutcomeUnchanged
-			c.PolicyWritten = prior.PolicyWritten || prior.Unknown && prior.PolicyAttempted
-			c.SourceWritten = prior.SourceWritten
-			c.Reconciled = prior.Reconciled
-			if c.PolicyWritten && !c.Reconciled && opts.Mode == WorkflowFleetExecute {
-				if err := org.workflowReconcile(ctx, name, next.ReleaseSHA256, c.PolicyETag, s.policy); err != nil {
-					return err
-				}
-				c.Reconciled = true
-			}
-			if rollback {
-				c.Outcome = WorkflowOutcomeRollback
-			}
-			return nil
-		}
-		if opts.Mode == WorkflowFleetDryRun {
-			c.Outcome = WorkflowOutcomeWouldWrite
-			return nil
-		}
-		// The engine requires the selected artifact to be staged even when
-		// preparing a previous release. Rollback explicitly stages that candidate.
-		if rollback {
-			c.PolicyWritten = true
-			c.ReleaseSHA256 = row.Desired.ReleaseSHA256
-			c.SourceWritten = prior.SourceWritten
-			if s.candidate.CandidateArtifactSHA256 != next.ArtifactSHA256 {
-				s.src.Data["candidate_artifact_sha256"] = next.ArtifactSHA256
-				if e := org.workflowCAS(ctx, WorkflowHive, name, s.src.Data, c.WorkflowETag, s.src.UsrMtd); e != nil {
-					return e
-				}
-				c.SourceWritten = true
-				stored, e := org.workflowRead(ctx, WorkflowHive, name)
-				if e != nil {
-					return e
-				}
-				if !workflowEqual(stored.Data, s.src.Data) || !workflowEnabled(stored) {
-					return ErrWorkflowRecordChanged
-				}
-				c.WorkflowETag = stored.SysMtd.Etag
-			}
-		}
-		prepared, e := org.workflowPrepare(ctx, name, row.Profile, next.ArtifactSHA256, c.PolicyETag, s.pol.Data)
-		if e != nil {
-			return e
-		}
-		if workflowPin(prepared) != next || prepared.State != "prepared" && prepared.State != "ready" || len(prepared.Blockers) != 0 {
+		return s.src.SysMtd.Etag != c.BaseWorkflowETag && workflowRecordHash(s.src.Data, s.src.UsrMtd) == c.ExpectedSourceSHA256
+	}
+	if c.SourceVersion != workflowVersion(s.src) {
+		return false
+	}
+	if c.WorkflowETag != c.BaseWorkflowETag {
+		return s.src.SysMtd.Etag == c.WorkflowETag && workflowRecordHash(s.src.Data, s.src.UsrMtd) == c.ExpectedSourceSHA256
+	}
+	return s.src.SysMtd.Etag == c.BaseWorkflowETag && s.candidate.CandidateArtifactSHA256 == original
+}
+
+func (f *WorkflowFleet) stageSource(j *workflowJournal, c *WorkflowOrgChange, s workflowState, artifact string) error {
+	org := f.orgs[c.OID]
+	// On explicit resume a pre-dispatch crash may have left only an
+	// intent. Revalidate the entire old version before a new guarded CAS.
+	if c.SourceAttempted && !c.SourceAcknowledged && c.SourceVersion == workflowVersion(s.src) {
+		c.SourceAttempted = false
+	}
+	if !c.SourceAttempted && s.candidate.CandidateArtifactSHA256 == artifact {
+		return nil
+	}
+	if !c.SourceAttempted {
+		data := maps.Clone(s.src.Data)
+		data["candidate_artifact_sha256"] = artifact
+		if workflowRecordHash(data, s.src.UsrMtd) != c.ExpectedSourceSHA256 {
 			return ErrWorkflowRecordChanged
 		}
-		// A prior review or dependency may have changed while preparing.
-		baseline := prior
-		if rollback {
-			baseline = *c
-		}
-		latest, done, e := f.preflight(ctx, row, baseline, rollback)
-		if e != nil {
+		c.SourceAttempted = true
+		c.Unknown = true
+		if e := j.save(c, "source_intent"); e != nil {
 			return e
 		}
-		if done {
-			return ErrWorkflowRecordChanged
+		baseline := *c
+		baseline.SourceAttempted = false
+		var err error
+		if c.Phase == "stage" {
+			_, err = f.stageRead(j.ctx, &baseline)
+		} else {
+			_, _, err = f.inspect(j.ctx, j.rows[c.OID], baseline, true)
 		}
-		if latest.pol.SysMtd.Etag != c.PolicyETag {
-			return ErrWorkflowRecordChanged
-		}
-		c.ReleaseSHA256 = next.ReleaseSHA256
-		c.PolicyAttempted = true
-		e = org.workflowCAS(ctx, WorkflowPolicyHive, name, prepared.Policy, c.PolicyETag, latest.pol.UsrMtd)
-		if e != nil && !IsWorkflowOutcomeUnknown(e) {
-			return e
-		}
-		observed, readErr := org.workflowRead(ctx, WorkflowPolicyHive, name)
-		if readErr != nil || observed.SysMtd.Etag == c.PolicyETag || !workflowEqual(observed.Data, prepared.Policy) || !workflowEqual(observed.UsrMtd, latest.pol.UsrMtd) {
-			return &WorkflowError{Code: "outcome_unknown", Unknown: true}
-		}
-		c.PolicyWritten = true
-		c.PolicyETag = observed.SysMtd.Etag
-		c.Outcome = WorkflowOutcomeWritten
-		c.PolicyAttempted = false
-		if err := org.workflowReconcile(ctx, name, next.ReleaseSHA256, c.PolicyETag, prepared.Policy); err != nil {
+		if err != nil {
+			c.SourceAttempted = false
+			c.Unknown = false
+			c.Step = "source_refused"
 			return err
 		}
-		c.Reconciled = true
+		if e := org.workflowCAS(j.ctx, WorkflowHive, f.rollout.Workflow, data, c.BaseWorkflowETag, s.src.UsrMtd); e != nil {
+			if !IsWorkflowOutcomeUnknown(e) {
+				c.SourceAttempted = false
+				c.Unknown = false
+			}
+			return e
+		}
+		c.SourceAcknowledged = true
+		if e := j.save(c, "source_acknowledged"); e != nil {
+			return e
+		}
+	}
+	h, e := org.workflowRead(j.ctx, WorkflowHive, f.rollout.Workflow)
+	if e != nil {
+		return e
+	}
+	if !workflowEnabled(h) || h.SysMtd.Etag == c.BaseWorkflowETag || workflowRecordHash(h.Data, h.UsrMtd) != c.ExpectedSourceSHA256 {
+		return ErrWorkflowRecordChanged
+	}
+	c.SourceVersion = workflowVersion(h)
+	c.WorkflowETag = h.SysMtd.Etag
+	c.SourceWritten = c.SourceAcknowledged
+	c.SourceAttempted = false
+	c.Unknown = false
+	return j.save(c, "source_verified")
+}
+
+// Use the exact key on recovery of an interrupted request. After a confirmed
+// response a new invocation must resolve the profile afresh.
+func (f *WorkflowFleet) prepare(j *workflowJournal, c *WorkflowOrgChange, s workflowState, artifact string) (*wf.Release, error) {
+	if c.Step != "prepare_intent" {
+		c.PrepareKey = workflowKey("")
+	}
+	c.Unknown = true
+	if e := j.save(c, "prepare_intent"); e != nil {
+		return nil, e
+	}
+	r, e := f.orgs[c.OID].workflowPrepare(j.ctx, f.rollout.Workflow, f.targets[c.OID].Profile, artifact, c.PolicyETag, s.pol.Data, c.PrepareKey)
+	if e != nil {
+		if !IsWorkflowOutcomeUnknown(e) {
+			c.Unknown = false
+			c.Step = "prepare_refused"
+		}
+		return nil, e
+	}
+	c.Unknown = false
+	c.Step = "prepared"
+	if !f.targets[c.OID].matches(r) && c.Phase != "rollback" {
+		return nil, ErrWorkflowRecordChanged
+	}
+	return r, nil
+}
+
+func (f *WorkflowFleet) stageRead(ctx context.Context, c *WorkflowOrgChange) (workflowState, error) {
+	s, e := f.read(ctx, c.OID, true)
+	if e != nil {
+		return s, e
+	}
+	if e = f.previous(c.OID, s); e != nil {
+		return s, e
+	}
+	if e = s.canWrite(c.OID, true, false); e != nil {
+		return s, e
+	}
+	artifact := f.rollout.ArtifactSHA256
+	if s.candidate.CandidateArtifactSHA256 != artifact && s.candidate.CandidateArtifactSHA256 != f.targets[c.OID].PreviousArtifactSHA256 {
+		return s, ErrWorkflowRecordChanged
+	}
+	if c.BaseSHA256 == "" {
+		c.begin(s, artifact)
+		c.TransferArtifact = artifact
+		c.OriginalCandidate = s.candidate.CandidateArtifactSHA256
+	}
+	if c.Predecessor != workflowPin(s.current) || c.BasePolicyETag != s.pol.SysMtd.Etag || c.PolicyVersion != workflowVersion(s.pol) || !c.sourceMatches(s, c.OriginalCandidate) {
+		return s, ErrWorkflowRecordChanged
+	}
+	original := maps.Clone(s.src.Data)
+	original["candidate_artifact_sha256"] = c.OriginalCandidate
+	base, _ := wf.Digest([]any{workflowRecordHash(original, s.src.UsrMtd), workflowRecordHash(s.pol.Data, s.pol.UsrMtd), s.refs})
+	if base != c.BaseSHA256 {
+		return s, ErrWorkflowRecordChanged
+	}
+	return s, nil
+}
+
+// Stage installs missing packages only with explicit source authority, then
+// changes the candidate digest, keeping all profiles. It never writes policy.
+func (f *WorkflowFleet) Stage(ctx context.Context, stage string, source *Organization, opts WorkflowFleetOptions) (*WorkflowStageResult, error) {
+	ids, e := f.StageOrgs(stage)
+	if e != nil || !validWorkflowOptions(opts) || source != nil && (source.client == nil || !ValidWorkflowOID(source.GetOID())) {
+		return nil, ErrWorkflowRequest
+	}
+	opts.PlanSHA256 = f.rolloutDigest
+	opts.Prior = maps.Clone(opts.Prior)
+	for id, c := range opts.Prior {
+		if _, ok := f.targets[id]; !ok || c.OID != id || c.DryRun || c.Phase != "stage" || c.OperationID != opts.OperationID || c.PlanSHA256 != f.rolloutDigest || c.SourceOID != "" && source != nil && source.GetOID() != c.SourceOID {
+			return nil, ErrWorkflowPlanChanged
+		}
+	}
+	res := &WorkflowStageResult{Stage: stage}
+	j := newWorkflowJournal(ctx, ids, res, opts, "stage")
+	defer j.stop()
+	e = f.wave(j, res, func(c *WorkflowOrgChange) error {
+		s, e := f.stageRead(j.ctx, c)
+		if e != nil {
+			return e
+		}
+		ready, e := f.install(j, c, s, source)
+		if e != nil {
+			return e
+		}
+		if opts.Mode == WorkflowFleetDryRun {
+			if c.Unknown || c.SourceAttempted {
+				return ErrWorkflowIncomplete
+			}
+			c.preview(false)
+			return nil
+		}
+		if !ready {
+			c.Outcome = WorkflowOutcomePending
+			return nil
+		}
+		if c.TransferID != "" {
+			s, e = f.stageRead(j.ctx, c)
+			if e != nil {
+				return e
+			}
+		}
+		if e = f.stageSource(j, c, s, f.rollout.ArtifactSHA256); e != nil {
+			return e
+		}
+		s, e = f.stageRead(j.ctx, c)
+		if e != nil {
+			return e
+		}
+		if c.Destination.ReleaseSHA256 == "" {
+			r, e := f.prepare(j, c, s, f.rollout.ArtifactSHA256)
+			if e != nil {
+				return e
+			}
+			c.bind(workflowPin(r))
+			if e = j.save(c, "prepared"); e != nil {
+				return e
+			}
+		}
+		// Stage may produce a pending review. Freeze checks eligibility later.
+		r, e := f.orgs[c.OID].WorkflowGetRelease(j.ctx, wf.GetReleaseRequest{ReleaseSHA256: c.ReleaseSHA256})
+		if e != nil {
+			return e
+		}
+		pin := workflowPin(r)
+		pin.Revision = c.Destination.Revision
+		if r.Workflow != f.rollout.Workflow || pin != c.Destination || r.State == "revoked" {
+			return ErrWorkflowRecordChanged
+		}
+		c.bind(workflowPin(r))
+		c.Outcome = WorkflowOutcomePrepared
+		c.Unknown = false
+		c.Step = "staged"
+		return nil
+	})
+	if e == nil && !res.Complete() {
+		e = ErrWorkflowIncomplete
+	}
+	return res, e
+}
+
+func (c *WorkflowOrgChange) preview(done bool) {
+	*c = WorkflowOrgChange{OID: c.OID, Phase: c.Phase, DryRun: true, PlanSHA256: c.PlanSHA256, OperationID: c.OperationID, PreparationUnverified: true, Outcome: WorkflowOutcomeWouldWrite, WorkflowETag: c.WorkflowETag, PolicyETag: c.PolicyETag}
+	if done {
+		c.Outcome = WorkflowOutcomeUnchanged
+	}
+}
+
+// A receipt never substitutes for a live read. Both sides of a transition
+// must retain the exact frozen grants, metadata, profile and dependency set.
+func (f *WorkflowFleet) inspect(ctx context.Context, row WorkflowOrgPlan, c WorkflowOrgChange, write bool) (workflowState, bool, error) {
+	s, e := f.read(ctx, row.OID, write)
+	if e != nil {
+		return s, false, e
+	}
+	rollback := c.Phase == "rollback"
+	if write {
+		if e = s.canWrite(row.OID, rollback, true); e != nil {
+			return s, false, e
+		}
+	}
+	metadata, _ := wf.Digest(workflowMetadata(s.pol.UsrMtd))
+	if row.MetadataSHA256 != metadata || s.grants != row.GrantsSHA256 || !maps.Equal(s.refs, row.ReferenceETags) || !workflowReady(s.current) {
+		return s, false, ErrWorkflowRecordChanged
+	}
+	base, next := row.Previous, row.Desired
+	if rollback {
+		base, next = next, base
+	}
+	if c.BaseSHA256 != "" && (c.Destination != next || c.Predecessor != base || c.BaseWorkflowETag != row.WorkflowETag || !rollback && c.BasePolicyETag != row.PolicyETag) {
+		return s, false, ErrWorkflowPlanChanged
+	}
+	data := maps.Clone(s.src.Data)
+	data["candidate_artifact_sha256"] = row.CandidateArtifactSHA256
+	if workflowRecordHash(data, s.src.UsrMtd) != row.SourceSHA256 {
+		return s, false, ErrWorkflowRecordChanged
+	}
+	if rollback && c.BaseSHA256 != "" {
+		if !c.sourceMatches(s, row.CandidateArtifactSHA256) {
+			return s, false, ErrWorkflowRecordChanged
+		}
+	} else if workflowVersion(s.src) != row.SourceVersion || s.src.SysMtd.Etag != row.WorkflowETag || s.candidate.CandidateArtifactSHA256 != row.CandidateArtifactSHA256 {
+		return s, false, ErrWorkflowRecordChanged
+	}
+	actual := workflowPin(s.current)
+	etag, version := row.PolicyETag, row.PolicyVersion
+	if c.BaseSHA256 != "" {
+		etag, version = c.BasePolicyETag, c.PolicyVersion
+	}
+	unchanged := actual == base && s.pol.SysMtd.Etag == etag && workflowVersion(s.pol) == version
+	expectDestination := c.PolicyWritten || c.Unattributed || c.PolicyAttempted && (c.PolicyAcknowledged || !unchanged)
+	if expectDestination {
+		if actual != next || s.pol.SysMtd.Etag == etag || workflowRecordHash(s.pol.Data, s.pol.UsrMtd) != c.ExpectedPolicySHA256 || !c.PolicyAttempted && (s.pol.SysMtd.Etag != c.PolicyETag || workflowVersion(s.pol) != version) {
+			return s, false, ErrWorkflowRecordChanged
+		}
+		return s, true, nil
+	}
+	if !unchanged {
+		return s, false, ErrWorkflowRecordChanged
+	}
+	if base == next {
+		return s, true, nil
+	}
+	if base.ArtifactSHA256 == next.ArtifactSHA256 && base.BindingsSHA256 == next.BindingsSHA256 {
+		// No Hive pair change could select another incarnation or proof.
+		return s, false, ErrWorkflowRecordChanged
+	}
+	gate, e := f.orgs[row.OID].workflowGate(ctx, f.rollout.Workflow, next.ReleaseSHA256)
+	if e != nil {
+		return s, false, e
+	}
+	if workflowPin(gate) != next {
+		return s, false, ErrWorkflowRecordChanged
+	}
+	return s, false, nil
+}
+
+func (c WorkflowOrgChange) promotionReceipt(row WorkflowOrgPlan) bool {
+	if c.DryRun || c.Phase != "promote" || c.Step != "verified" || c.Unknown || c.PolicyAttempted || !c.Reconciled ||
+		c.BaseSHA256 == "" || c.ExpectedPolicySHA256 == "" || c.BasePolicyETag != row.PolicyETag || c.WorkflowETag != row.WorkflowETag || c.PolicyETag == "" {
+		return false
+	}
+	if c.Predecessor != row.Previous || c.Destination != row.Desired || c.ReleaseSHA256 != row.Desired.ReleaseSHA256 ||
+		c.ProofSHA256 != row.Desired.ProofSHA256 || c.Revision != row.Desired.Revision {
+		return false
+	}
+	if c.PolicyWritten {
+		return c.PolicyAcknowledged && !c.Unattributed
+	}
+	return c.Unattributed || row.Previous == row.Desired
+}
+
+func (c WorkflowOrgChange) confirmed(row WorkflowOrgPlan) bool {
+	return c.Error == "" && c.promotionReceipt(row) && (c.Outcome == WorkflowOutcomeWritten && c.PolicyWritten || c.Outcome == WorkflowOutcomeUnchanged && !c.PolicyWritten)
+}
+
+func transitionPolicy(s workflowState, next WorkflowReleasePin) wf.Policy {
+	p := s.policy
+	p.ApprovedArtifactSHA256 = next.ArtifactSHA256
+	p.BindingsSHA256 = next.BindingsSHA256
+	return p
+}
+
+func (f *WorkflowFleet) apply(ctx context.Context, ids []string, rows map[string]WorkflowOrgPlan, opts WorkflowFleetOptions, res *WorkflowStageResult, rollback bool) error {
+	j := newWorkflowJournal(ctx, ids, res, opts, "promote")
+	j.rows = rows
+	defer j.stop()
+	// Read-only barrier, including the promotion receipt before rollback.
+	e := f.wave(j, res, func(c *WorkflowOrgChange) error {
+		row := rows[c.OID]
+		s, done, e := f.inspect(j.ctx, row, *c, true)
+		if e != nil {
+			return e
+		}
+		if !done && c.PolicyAttempted && !c.PolicyAcknowledged && opts.Mode == WorkflowFleetExecute {
+			// The original version is still selected. The next wave must
+			// prepare anew and check the old version again before dispatch.
+			c.PolicyAttempted = false
+			c.Unknown = false
+			c.Step = "baseline_verified"
+		}
+		if rollback && c.Phase == "promote" {
+			if !done || !c.PolicyWritten || !c.PolicyAcknowledged || c.Unattributed || c.PolicyETag != s.pol.SysMtd.Etag {
+				return ErrWorkflowRecordChanged
+			}
+			*c = WorkflowOrgChange{OID: c.OID, Phase: "rollback", OperationID: opts.OperationID, PlanSHA256: opts.PlanSHA256, PromotionETag: c.PolicyETag, Outcome: WorkflowOutcomeNotAttempted}
+			done = false
+		}
+		if c.BaseSHA256 == "" {
+			next := row.Desired
+			if rollback {
+				next = row.Previous
+			}
+			c.begin(s, next.ArtifactSHA256)
+			c.bind(next)
+			c.ExpectedPolicySHA256 = workflowRecordHash(transitionPolicy(s, next), s.pol.UsrMtd)
+			if rollback {
+				if _, _, e = f.inspect(j.ctx, row, *c, true); e != nil {
+					return e
+				}
+			}
+		}
+		if opts.Mode == WorkflowFleetDryRun {
+			if c.Unknown || c.PolicyAttempted || c.SourceAttempted {
+				return ErrWorkflowIncomplete
+			}
+			c.preview(done)
+		}
+		return nil
+	})
+	if e != nil || opts.Mode == WorkflowFleetDryRun {
+		return e
+	}
+	// Restaging is an independent, journaled source operation. No policy CAS
+	// is dispatched until every required fresh preparation and gate succeeds.
+	e = f.wave(j, res, func(c *WorkflowOrgChange) error {
+		row := rows[c.OID]
+		s, done, e := f.inspect(j.ctx, row, *c, true)
+		if e != nil {
+			return e
+		}
+		if done && row.Previous != row.Desired {
+			return nil
+		}
+		if rollback {
+			if e = f.stageSource(j, c, s, row.Previous.ArtifactSHA256); e != nil {
+				return e
+			}
+			s, _, e = f.inspect(j.ctx, row, *c, true)
+			if e != nil {
+				return e
+			}
+		}
+		r, e := f.prepare(j, c, s, c.Destination.ArtifactSHA256)
+		if e != nil {
+			return e
+		}
+		if workflowPin(r) != c.Destination || !workflowEqual(transitionPolicy(s, c.Destination), r.Policy) {
+			return ErrWorkflowRecordChanged
+		}
+		_, _, e = f.inspect(j.ctx, row, *c, true)
+		return e
+	})
+	if e != nil {
+		return e
+	}
+	e = f.wave(j, res, func(c *WorkflowOrgChange) error {
+		row := rows[c.OID]
+		org := f.orgs[c.OID]
+		name := f.rollout.Workflow
+		s, done, e := f.inspect(j.ctx, row, *c, true)
+		if e != nil {
+			return e
+		}
+		p := transitionPolicy(s, c.Destination)
+		if !done {
+			c.PolicyAttempted = true
+			c.Unknown = true
+			if e = j.save(c, "policy_intent"); e != nil {
+				return e
+			}
+			// Check again after durable storage, which can block behind other
+			// checkpoints. Nothing has been sent for this intent yet.
+			baseline := *c
+			baseline.PolicyAttempted = false
+			if _, moved, err := f.inspect(j.ctx, row, baseline, true); err != nil || moved {
+				c.PolicyAttempted = false
+				c.Unknown = false
+				c.Step = "policy_refused"
+				if err != nil {
+					return err
+				}
+				return ErrWorkflowRecordChanged
+			}
+			if e = org.workflowCAS(j.ctx, WorkflowPolicyHive, name, p, c.BasePolicyETag, s.pol.UsrMtd); e != nil {
+				if !IsWorkflowOutcomeUnknown(e) {
+					c.PolicyAttempted = false
+					c.Unknown = false
+					c.Step = "policy_refused"
+				}
+				return e
+			}
+			c.PolicyAcknowledged = true
+			if e = j.save(c, "policy_acknowledged"); e != nil {
+				return e
+			}
+			s, done, e = f.inspect(j.ctx, row, *c, true)
+			if e != nil {
+				return e
+			}
+			if !done {
+				return ErrWorkflowRecordChanged
+			}
+		}
+		if c.PolicyAttempted {
+			c.PolicyETag = s.pol.SysMtd.Etag
+			c.PolicyVersion = workflowVersion(s.pol)
+			c.PolicyWritten = c.PolicyAcknowledged
+			c.Unattributed = !c.PolicyAcknowledged
+			c.PolicyAttempted = false
+			c.Unknown = false
+			if e = j.save(c, "policy_verified"); e != nil {
+				return e
+			}
+		}
+		if !c.Reconciled {
+			c.ReconcileKey = workflowKey(c.ReconcileKey)
+			c.Unknown = true
+			if e = j.save(c, "reconcile_intent"); e != nil {
+				return e
+			}
+			if e = org.workflowReconcile(j.ctx, name, c.Destination, c.PolicyETag, p, s.pol.UsrMtd, c.ReconcileKey); e != nil {
+				return e
+			}
+			c.Reconciled = true
+		}
+		c.Unknown = false
+		c.Step = "verified"
+		c.Outcome = WorkflowOutcomeUnchanged
+		if c.PolicyWritten {
+			c.Outcome = WorkflowOutcomeWritten
+		}
 		if rollback {
 			c.Outcome = WorkflowOutcomeRollback
 		}
 		return nil
 	})
+	if e == ErrWorkflowStageBlocked {
+		return ErrWorkflowIncomplete
+	}
+	return e
 }
 
 // Promote verifies the approved plan, previous stages and whole requested
 // stage before activating any target. Reinvoke with Prior to resume.
 func (f *WorkflowFleet) Promote(ctx context.Context, stage string, opts WorkflowFleetOptions) (*WorkflowStageResult, error) {
 	index, ok := f.stage[stage]
-	if !ok || !validWorkflowMode(opts.Mode) {
+	if !ok || !validWorkflowOptions(opts) {
 		return nil, ErrWorkflowRequest
 	}
 	opts.Prior = maps.Clone(opts.Prior)
 	rows, e := f.verify(opts)
 	if e != nil {
 		return nil, e
+	}
+	for _, id := range f.stages[index] {
+		if opts.Prior[id].Phase == "rollback" {
+			return nil, ErrWorkflowPlanChanged
+		}
 	}
 	r := &WorkflowStageResult{Stage: stage}
 	for i := 0; i < index; i++ {
@@ -405,7 +632,7 @@ func (f *WorkflowFleet) Promote(ctx context.Context, stage string, opts Workflow
 
 // Rollback accepts only an explicit subset with receipts for actual changes.
 func (f *WorkflowFleet) Rollback(ctx context.Context, ids []string, opts WorkflowFleetOptions) (*WorkflowRollbackResult, error) {
-	if len(ids) == 0 || len(ids) > len(f.targets) || !validWorkflowMode(opts.Mode) {
+	if len(ids) == 0 || len(ids) > len(f.targets) || !validWorkflowOptions(opts) {
 		return nil, ErrWorkflowRequest
 	}
 	opts.Prior = maps.Clone(opts.Prior)
@@ -415,7 +642,8 @@ func (f *WorkflowFleet) Rollback(ctx context.Context, ids []string, opts Workflo
 	}
 	seen := map[string]bool{}
 	for _, id := range ids {
-		if seen[id] || rows[id].OID == "" || !opts.Prior[id].PolicyWritten {
+		c := opts.Prior[id]
+		if seen[id] || rows[id].OID == "" || !(c.promotionReceipt(rows[id]) && c.PolicyWritten || c.Phase == "rollback" && c.PromotionETag != "" && c.PromotionETag == c.BasePolicyETag) {
 			return nil, ErrWorkflowPlanChanged
 		}
 		seen[id] = true
@@ -471,13 +699,17 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		h := &result.Orgs[j]
 		h.OID = id
 		h.ReleaseSHA256 = row.Desired.ReleaseSHA256
+		if !opts.Prior[id].confirmed(row) {
+			h.Error = "not_promoted"
+			return
+		}
+		s, done, e := f.inspect(ctx, row, opts.Prior[id], false)
 		h.ObservedAt = now()
-		s, done, e := f.preflight(ctx, row, opts.Prior[id], false)
 		if e != nil {
 			h.Error = workflowReason(e)
 			return
 		}
-		if !done || opts.Prior[id].PolicyWritten && !opts.Prior[id].Reconciled {
+		if !done {
 			h.Error = "not_promoted"
 			return
 		}
@@ -497,14 +729,17 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		}
 		h.States = map[string]int{}
 		seen := map[string]bool{}
+		var newest, oldestPending int64
+		var deadlines []int64
 		req := wf.ListRunsRequest{Workflow: f.rollout.Workflow, ReleaseSHA256: h.ReleaseSHA256, Limit: 100}
 		e = f.orgs[id].WorkflowListRunsPages(ctx, req, budget, func(page *wf.RunPage) error {
 			h.Pages++
 			for _, run := range page.Items {
-				if seen[run.RunID] || run.ArtifactSHA256 != row.Desired.ArtifactSHA256 || run.BindingsSHA256 != row.Desired.BindingsSHA256 || int64(run.CreatedMS) > h.ObservedAt.UnixMilli() || run.CreatedMS == 0 {
+				if seen[run.RunID] || run.ArtifactSHA256 != row.Desired.ArtifactSHA256 || run.BindingsSHA256 != row.Desired.BindingsSHA256 || run.CreatedMS == 0 {
 					return ErrWorkflowIncomplete
 				}
 				seen[run.RunID] = true
+				newest = max(newest, int64(run.CreatedMS))
 				if int64(run.CreatedMS) < from.UnixMilli() {
 					continue
 				}
@@ -517,10 +752,10 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 				case "needs_resolution":
 					h.Unknown++
 				case "accepted", "active", "waiting", "cancelling", "restoring":
-					h.OldestPendingMS = max(h.OldestPendingMS, h.ObservedAt.UnixMilli()-int64(run.CreatedMS))
-					if int64(run.DeadlineMS) <= h.ObservedAt.UnixMilli() {
-						h.Bad++
+					if oldestPending == 0 || oldestPending > int64(run.CreatedMS) {
+						oldestPending = int64(run.CreatedMS)
 					}
+					deadlines = append(deadlines, int64(run.DeadlineMS))
 				default:
 					return ErrWorkflowIncomplete
 				}
@@ -529,6 +764,27 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		})
 		if e != nil {
 			h.Error = workflowReason(e)
+			return
+		}
+		// Count every returned admission from the start of the window,
+		// including arrivals during pagination. Use a single end time for
+		// clock skew, deadlines and pending ages.
+		end := now()
+		if end.Before(h.ObservedAt) || newest > end.Add(30*time.Second).UnixMilli() {
+			h.Error = "incomplete"
+			return
+		}
+		h.ObservedAt = end
+		if oldestPending > 0 {
+			h.OldestPendingMS = max(0, end.UnixMilli()-oldestPending)
+		}
+		for _, deadline := range deadlines {
+			if deadline <= end.UnixMilli() {
+				h.Bad++
+			}
+		}
+		if _, done, e := f.inspect(ctx, row, opts.Prior[id], false); e != nil || !done {
+			h.Error = "selection_changed"
 			return
 		}
 		if h.Total < st.Health.MinRuns || h.Bad > st.Health.MaxBadRuns || h.Unknown > st.Health.MaxUnknown {
@@ -541,6 +797,9 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		if !h.Passed {
 			result.Passed = false
 		}
+	}
+	if ctx.Err() != nil {
+		result.Passed = false
 	}
 	return result, ctx.Err()
 }

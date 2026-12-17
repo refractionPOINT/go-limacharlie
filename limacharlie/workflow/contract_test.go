@@ -124,3 +124,33 @@ func BenchmarkDecodeSuccess(b *testing.B) {
 		}
 	}
 }
+
+func TestCurrentReleaseDiscoveryContract(t *testing.T) {
+	r := Routes()["get_current_release"]
+	if r.Request != "GetCurrentReleaseRequest" || r.Response != "Release" || r.SuccessStatus != 200 || r.Method != "GET" || r.Path != "/releases/current/{workflow}" || r.Mutation || len(r.Permission) != 1 || r.Permission[0] != "workflow_policy.get" {
+		t.Fatal(r)
+	}
+	if v, err := Decode[GetCurrentReleaseRequest]([]byte(`{"workflow":"example"}`)); err != nil || v.Workflow != "example" {
+		t.Fatal(v, err)
+	}
+	for _, invalid := range []string{`{}`, `{"workflow":"example","release_sha256":"guess"}`, `{"workflow":"example","idempotency_key":"unexpected"}`} {
+		if _, err := Decode[GetCurrentReleaseRequest]([]byte(invalid)); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+}
+
+func TestConnectionPresence(t *testing.T) {
+	for _, optional := range []string{"", `,"header":""`, `,"token_url":""`, `,"header":"","token_url":""`} {
+		raw := []byte(`{"connections":{"demo":{"host":"example.test","secret":"hive://secret/demo","kind":"bearer"` + optional + `}}}`)
+		var p ProposedPolicy
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatal(err)
+		}
+		want, err := CanonicalJSON(raw)
+		got, marshalErr := Canonical(p)
+		if err != nil || marshalErr != nil || string(got) != string(want) {
+			t.Fatalf("presence changed: %s -> %s (%v, %v)", want, got, err, marshalErr)
+		}
+	}
+}

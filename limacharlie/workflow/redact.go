@@ -24,3 +24,5 @@ func (SharedRecord) Format(s fmt.State, _ rune)     { fmt.Fprint(s, "SharedRecor
 func (PackageChunk) Format(s fmt.State, _ rune)     { fmt.Fprint(s, "PackageChunk(redacted)") }
 func (ExportChunk) Format(s fmt.State, _ rune)      { fmt.Fprint(s, "ExportChunk(redacted)") }
 func (Bundle) Format(s fmt.State, _ rune)           { fmt.Fprint(s, "Bundle(redacted)") }
+
+func (TestPackageRequest) Format(s fmt.State, _ rune) { fmt.Fprint(s, "TestPackageRequest(redacted)") }

@@ -23,7 +23,9 @@ func workflowInventory(files []wf.UploadFile) ([]wf.UploadFile, error) {
 	seen := map[string]uint64{}
 	count := map[string]uint64{}
 	sizes := map[string]uint64{}
-	var total uint64
+	if len(files) == 0 || len(files) > 2184 {
+		return nil, ErrWorkflowRequest
+	}
 	var slots []wf.UploadFile
 	for _, f := range files {
 		if !workflowSHA256Re.MatchString(f.SHA256) || f.Size > workflowLimits["wheel_bytes"] {
@@ -31,10 +33,16 @@ func workflowInventory(files []wf.UploadFile) ([]wf.UploadFile, error) {
 		}
 		count[f.Kind]++
 		sizes[f.Kind] += f.Size
-		if f.Kind != "wheel" {
-			total += f.Size
+		switch f.Kind {
+		case "source", "wheel":
+		case "lock", "plan", "source_map", "suite", "pylock", "project", "tree":
+			if sizes[f.Kind] > workflowLimits["source_bytes"] {
+				return nil, ErrWorkflowRequest
+			}
+		default:
+			return nil, ErrWorkflowRequest
 		}
-		if cap, ok := workflowLimits[f.Kind+"_bytes"]; ok && sizes[f.Kind] > cap || total > 40<<20 || count["source"] > workflowLimits["source_files"] || count["wheel"] > workflowLimits["wheels"] {
+		if cap, ok := workflowLimits[f.Kind+"_bytes"]; ok && sizes[f.Kind] > cap || count["source"] > workflowLimits["source_files"] || count["wheel"] > workflowLimits["wheels"] {
 			return nil, ErrWorkflowRequest
 		}
 		if prev, ok := seen[f.SHA256]; ok {
@@ -86,6 +94,12 @@ func workflowSlots(files []wf.UploadFile, upload wf.Upload) error {
 // UploadWorkflowBlobs validates the entire inventory before sending any
 // bytes. Slots are private capabilities. Use a separate, cookie-free client.
 func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte) error {
+	return uploadWorkflowBlobs(ctx, files, upload, blobs, false)
+}
+
+// Only publication with a service-issued create-only slot can continue from
+// 412. The subsequent create_build must Seal every slot before enqueueing.
+func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte, seal bool) error {
 	if ctx == nil || workflowSlots(files, upload) != nil {
 		return ErrWorkflowRequest
 	}
@@ -110,6 +124,8 @@ func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 			return ErrWorkflowRequest
 		}
 		req.GetBody = nil
+		req.ContentLength = int64(s.Size)
+		req.Header.Set("x-goog-if-generation-match", "0")
 		resp, err := client.Do(req)
 		if err != nil {
 			stop()
@@ -117,7 +133,7 @@ func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 		}
 		resp.Body.Close()
 		stop()
-		if !isSuccessStatus(resp.StatusCode) {
+		if !isSuccessStatus(resp.StatusCode) && !(seal && resp.StatusCode == http.StatusPreconditionFailed) {
 			return workflowFailure("upload", resp.StatusCode, nil, true)
 		}
 	}
@@ -318,12 +334,18 @@ func (org *Organization) WorkflowPublishPackage(ctx context.Context, b wf.Bundle
 	if err != nil {
 		return nil, err
 	}
-	if err := UploadWorkflowBlobs(ctx, files, *upload, blobs); err != nil {
+	if err := uploadWorkflowBlobs(ctx, files, *upload, blobs, true); err != nil {
 		return nil, err
 	}
 	build.UploadID = upload.UploadID
 	build.IdempotencyKey = wf.Hash([]byte("build/" + key))
-	return org.WorkflowCreateBuild(ctx, build)
+	result, err := org.WorkflowCreateBuild(ctx, build)
+	if failure, ok := err.(*WorkflowError); ok && failure.Unknown {
+		failure.BuildRequest = &build
+		failure.Operation = "create_build"
+		failure.IdempotencyKey = build.IdempotencyKey
+	}
+	return result, err
 }
 
 func workflowChunk(off, size uint64, data []byte, eof bool, hash string) bool {
@@ -335,7 +357,7 @@ func workflowDownload(limit uint64, read func(uint64) (wf.ExportChunk, error)) (
 	if limit > 256<<20 {
 		return nil, ErrWorkflowRequest
 	}
-	var out []byte
+	out := []byte{}
 	var first wf.ExportChunk
 	for range 4096 {
 		c, e := read(uint64(len(out)))

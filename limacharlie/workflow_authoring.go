@@ -233,7 +233,7 @@ func workflowReservedConfigKey(name string) bool {
 func workflowSafeAuthoring(value any, config, sensitive, root bool) bool {
 	switch v := value.(type) {
 	case nil:
-		return !config
+		return false
 	case string:
 		return !(sensitive && v != "" || workflowHasCredential(v) || config && workflowAuthValue.MatchString(v))
 	case map[string]any:

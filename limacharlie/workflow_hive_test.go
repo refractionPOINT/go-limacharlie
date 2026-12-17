@@ -33,7 +33,7 @@ func TestWorkflowHiveWireAndPresence(t *testing.T) {
 		_, e := ParseWorkflowCandidate([]byte(raw), testOID)
 		require.Error(t, e, raw)
 	}
-	raw := fmt.Sprintf(`{"version":2,"approved_artifact_sha256":%q,"bindings_sha256":%q,"allow_manual":false,"inspect_seconds":0,"operations":[],"targets":{},"monitor":{"failures":false}}`, newArtifact, oldArtifact)
+	raw := fmt.Sprintf(`{"version":2,"approved_artifact_sha256":%q,"bindings_sha256":%q,"allow_manual":false,"inspect_seconds":0,"operations":[],"targets":{},"monitor":{"failures":false,"slow_seconds":10}}`, newArtifact, oldArtifact)
 	p, e := ParseWorkflowPolicy([]byte(raw), testOID)
 	require.NoError(t, e)
 	result, e := json.Marshal(p)
@@ -83,6 +83,7 @@ func TestWorkflowPinAndPolicySync(t *testing.T) {
 	ms.HiveStore[WorkflowHive+"/"+testOID] = map[string]HiveData{"triage": s.source}
 	ms.HiveStore[WorkflowPolicyHive+"/"+testOID] = map[string]HiveData{"triage": s.policy}
 	ms.CustomHandlers["/v1/workflows/"] = func(w http.ResponseWriter, r *http.Request) {
+		s.policy = ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"]
 		r.Header.Set("Authorization", "Bearer "+testOID)
 		resp, e := s.handle(r)
 		if e != nil {
@@ -102,8 +103,9 @@ func TestWorkflowPinAndPolicySync(t *testing.T) {
 	conf := OrgConfig{Version: 3, Hives: orgSyncHives{WorkflowPolicyHive: {"triage": {Data: data, UsrMtd: s.policy.UsrMtd}}}}
 	opts := WithWorkflowSync(SyncOptions{WorkflowApprovals: map[string]WorkflowApproval{"triage": a}}, false, true)
 	opts.IsDryRun = true
-	_, e := org.SyncPush(conf, opts)
+	ops, e := org.SyncPush(conf, opts)
 	require.NoError(t, e)
+	require.True(t, ops[0].WorkflowPreparationUnverified)
 	require.Zero(t, s.prepares)
 	stale := a
 	stale.PolicyETag = "different"
@@ -121,6 +123,12 @@ func TestWorkflowPinAndPolicySync(t *testing.T) {
 	require.Equal(t, 1, s.prepares)
 	stored := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"]
 	require.True(t, workflowEqual(stored.Data, s.after.Policy))
+	a.PolicyETag = stored.SysMtd.Etag
+	opts.WorkflowApprovals["triage"] = a
+	_, e = org.SyncPush(conf, opts)
+	require.NoError(t, e)
+	require.Equal(t, 2, s.prepares)
+	require.Equal(t, a.PolicyETag, ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"].SysMtd.Etag)
 	stored.Data["allow_manual"] = false
 	_, e = org.SyncPush(conf, opts)
 	require.Error(t, e)
@@ -149,6 +157,7 @@ func TestWorkflowStageAndResume(t *testing.T) {
 	require.Zero(t, s.prepares)
 	opts.Mode = WorkflowFleetExecute
 	opts.OperationID = "stage"
+	opts.Checkpoint = func(WorkflowOrgChange) error { return nil }
 	res, e := f.Stage(t.Context(), "pilot", nil, opts)
 	require.NoError(t, e)
 	require.True(t, res.Complete())

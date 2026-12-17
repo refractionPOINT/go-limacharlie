@@ -5,6 +5,7 @@ package limacharlie
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ var (
 	workflowNameRe        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 	workflowSHA256Re      = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	workflowOIDRe         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	workflowCodeRe        = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}$`)
 	workflowIDRe          = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,128}$`)
 	workflowMonth         = regexp.MustCompile(`^[0-9]{4}-(0[1-9]|1[0-2])$`)
 )
@@ -49,12 +51,17 @@ func workflowRequestError(format string, args ...any) error {
 // WorkflowError contains only closed codes. Never propagate a response body,
 // credential, signed URL or untrusted transport error.
 type WorkflowError struct {
-	Status       int
-	Code, Reason string
-	Retryable    bool
-	RetryAfterMS uint64
-	Unknown      bool
-	cause        error
+	// BuildRequest contains no signed URLs. On a lost publish reply,
+	// persist it to retry the exact keyed command even after slot expiry.
+	BuildRequest   *wf.CreateBuildRequest
+	Operation      string
+	IdempotencyKey string
+	Status         int
+	Code, Reason   string
+	Retryable      bool
+	RetryAfterMS   uint64
+	Unknown        bool
+	cause          error
 }
 
 func (e *WorkflowError) Error() string {
@@ -103,7 +110,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Code = x.ErrorCode
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
-			e.Unknown = write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete")
+			e.Unknown = e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete")
 		}
 	}
 	return e
@@ -142,32 +149,71 @@ func workflowEndpoint(u *url.URL) bool {
 	return u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))
 }
 
-// Serialize first use of an API key shared by many concurrent exports.
-// Refresh on a private client so even the credential exchange cannot redirect.
-func (org *Organization) workflowToken() (string, error) {
-	org.workflowAuth.Lock()
-	defer org.workflowAuth.Unlock()
+// API key clients never read the generic client's mutable JWT. A cancelled
+// waiter can leave without disrupting an exchange for another caller.
+func (org *Organization) workflowToken(ctx context.Context) (string, error) {
 	c := org.client
-	if c.options.JWT != "" {
+	if c.options.APIKey == "" {
+		if c.options.JWT == "" {
+			return "", &WorkflowError{Code: "authentication_failed"}
+		}
 		return c.options.JWT, nil
 	}
-	if org.workflowJWT != "" {
-		return org.workflowJWT, nil
+	u, err := url.Parse(resolveJWTURL(c.jwtURL))
+	if err != nil || !workflowEndpoint(u) {
+		return "", ErrWorkflowRequest
 	}
-	if c.jwtURL != "" {
-		u, err := url.Parse(c.jwtURL)
-		if err != nil || !workflowEndpoint(u) {
-			return "", ErrWorkflowRequest
+	for {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
+		org.workflowAuth.Lock()
+		if org.workflowJWT != "" && time.Now().Before(org.workflowJWTExpiry) {
+			token := org.workflowJWT
+			org.workflowAuth.Unlock()
+			return token, nil
+		}
+		if done := org.workflowRefreshing; done != nil {
+			org.workflowAuth.Unlock()
+			select {
+			case <-done:
+				continue
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		org.workflowRefreshing = make(chan struct{})
+		org.workflowAuth.Unlock()
+		start := time.Now()
+		token, err := c.exchangeJWT(ctx, c.options.JWTExpiryTime, workflowTransport(c.httpClient))
+		org.workflowAuth.Lock()
+		close(org.workflowRefreshing)
+		org.workflowRefreshing = nil
+		defer org.workflowAuth.Unlock()
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if err != nil || token == "" {
+			return "", &WorkflowError{Code: "authentication_failed"}
+		}
+		// exp is a scheduling hint only. The service authenticates the token.
+		lifetime := c.options.JWTExpiryTime
+		if lifetime <= 0 {
+			lifetime = 5 * time.Minute
+		}
+		if parts := strings.Split(token, "."); len(parts) == 3 {
+			b, _ := base64.RawURLEncoding.DecodeString(parts[1])
+			var claims struct {
+				Exp int64 `json:"exp"`
+			}
+			if json.Unmarshal(b, &claims) == nil && claims.Exp > 0 {
+				lifetime = min(lifetime, time.Unix(claims.Exp, 0).Sub(start))
+			}
+		}
+		org.workflowJWT = token
+		org.workflowJWTExpiry = start.Add(lifetime - min(30*time.Second, lifetime/10))
+		return token, nil
 	}
-	clone := *c
-	clone.httpClient = workflowTransport(c.httpClient)
-	token, err := clone.RefreshJWT(c.options.JWTExpiryTime)
-	if err != nil || token == "" {
-		return "", &WorkflowError{Code: "authentication_failed"}
-	}
-	org.workflowJWT = token
-	return token, nil
 }
 
 func workflowLimit(response string) int64 {
@@ -219,7 +265,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 		req.Header[k] = v
 	}
 	if op != "start_webhook_run" {
-		token, err := org.workflowToken()
+		token, err := org.workflowToken(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -308,6 +354,15 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		}
 	}
 	switch v := in.(type) {
+	case wf.TestPackageRequest:
+		if len(v.Config) > 0 && !workflowSafeAuthoring(m["config"], true, false, true) {
+			return false
+		}
+		for alias, digest := range v.Children {
+			if !ValidWorkflowName(alias) || !workflowSHA256Re.MatchString(digest) {
+				return false
+			}
+		}
 	case wf.CreateUploadRequest:
 		_, err := workflowInventory(v.Files)
 		return err == nil
@@ -320,7 +375,10 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		}
 		return workflowScalars(m["value"], true)
 	case wf.PrepareReleaseRequest:
-		return workflowPolicyRefs(m["proposed_policy"].(wf.Object), oid)
+		proposal := m["proposed_policy"].(wf.Object)
+		b, err := wf.Canonical(proposal)
+		var p wf.Policy
+		return err == nil && json.Unmarshal(b, &p) == nil && workflowValidGrants(p, proposal, oid)
 	}
 	return true
 }
@@ -438,7 +496,7 @@ func workflowEcho(m, out wf.Object) bool {
 		}
 	}
 	for _, k := range []string{"state", "reason", "disposition"} {
-		if s, ok := out[k].(string); ok && !workflowID(s) {
+		if s, ok := out[k].(string); ok && !workflowCodeRe.MatchString(s) {
 			return false
 		}
 	}
@@ -487,14 +545,14 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	}
 	switch v := result.(type) {
 	case *wf.Release:
-		if v.BindingsSHA256 != v.Policy.BindingsSHA256 || v.ArtifactSHA256 != v.Policy.ApprovedArtifactSHA256 || !workflowPolicyRefs(out["policy"].(wf.Object), oid) {
+		if v.BindingsSHA256 != v.Policy.BindingsSHA256 || v.ArtifactSHA256 != v.Policy.ApprovedArtifactSHA256 || !workflowValidGrants(v.Policy, out["policy"].(wf.Object), oid) {
 			return false
 		}
 		if proposed, ok := m["proposed_policy"]; ok {
 			return reflect.DeepEqual(proposed, workflowGrants(out["policy"].(wf.Object)))
 		}
 		if op == "add_review" {
-			return workflowSuccessor(m["expected_revision"], v.Revision)
+			return v.State == m["decision"] && workflowSuccessor(m["expected_revision"], v.Revision)
 		}
 	case *wf.Budget:
 		if m["workflow"] != out["workflow"] {
@@ -520,8 +578,10 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
 	case *wf.ExportChunk:
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
+	case *wf.Capture:
+		return op != "delete_evidence" || v.State == "deleted" && workflowSuccessor(m["expected_revision"], v.Revision)
 	case *wf.ReadSession:
-		return op == "get_read_session" || op == "close_read_session" && v.State == "closed" || op == "create_read_session" && v.State == "open"
+		return op == "get_read_session" || op == "close_read_session" && v.State == "closed" && workflowSuccessor(m["expected_revision"], v.Revision) || op == "create_read_session" && v.State == "open"
 	case *wf.Sample:
 		return wf.ValidSample(*v)
 	case *wf.Inspection, *wf.ApprovalDetail:

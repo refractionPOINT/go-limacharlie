@@ -400,6 +400,7 @@ type PolicyConnection struct {
 	Kind     string `json:"kind"`
 	Header   string `json:"header,omitempty"`
 	TokenURL string `json:"token_url,omitempty"`
+	present  map[string]bool
 }
 type Target struct {
 	OID    string `json:"oid"`
@@ -849,8 +850,10 @@ type GetPackageRequest struct {
 	ArtifactSHA256 string `json:"artifact_sha256"`
 }
 type TestPackageRequest struct {
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	IdempotencyKey string `json:"idempotency_key"`
+	ArtifactSHA256 string            `json:"artifact_sha256"`
+	Config         Object            `json:"config,omitempty"`
+	Children       map[string]string `json:"children,omitempty"`
+	IdempotencyKey string            `json:"idempotency_key"`
 }
 type PrepareReleaseRequest struct {
 	Workflow       string         `json:"workflow"`
@@ -868,6 +871,9 @@ type ReconcileReleaseRequest struct {
 }
 type GetReleaseRequest struct {
 	ReleaseSHA256 string `json:"release_sha256"`
+}
+type GetCurrentReleaseRequest struct {
+	Workflow string `json:"workflow"`
 }
 type AddReviewRequest struct {
 	ReleaseSHA256    string `json:"release_sha256"`
@@ -1070,3 +1076,12 @@ type rawLimits Limits
 
 func (v *Limits) UnmarshalJSON(b []byte) error { return decodeFields(b, (*rawLimits)(v), &v.present) }
 func (v Limits) MarshalJSON() ([]byte, error)  { return encodeFields(rawLimits(v), v.present) }
+
+type rawPolicyConnection PolicyConnection
+
+func (v *PolicyConnection) UnmarshalJSON(b []byte) error {
+	return decodeFields(b, (*rawPolicyConnection)(v), &v.present)
+}
+func (v PolicyConnection) MarshalJSON() ([]byte, error) {
+	return encodeFields(rawPolicyConnection(v), v.present)
+}

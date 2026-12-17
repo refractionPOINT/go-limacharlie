@@ -111,6 +111,11 @@ func (org *Organization) WorkflowGetBuild(ctx context.Context, in wf.GetBuildReq
 	return workflowCall[wf.Build](ctx, org, "get_build", in)
 }
 
+// WorkflowGetCurrentRelease sends GET /releases/current/{workflow} once. Requires workflow_policy.get.
+func (org *Organization) WorkflowGetCurrentRelease(ctx context.Context, in wf.GetCurrentReleaseRequest) (*wf.Release, error) {
+	return workflowCall[wf.Release](ctx, org, "get_current_release", in)
+}
+
 // WorkflowGetEvidence sends GET /evidence/{evidence_id} once. Requires workflow.evidence.get.
 func (org *Organization) WorkflowGetEvidence(ctx context.Context, in wf.GetEvidenceRequest) (*wf.Capture, error) {
 	return workflowCall[wf.Capture](ctx, org, "get_evidence", in)
@@ -383,7 +388,7 @@ func (org *Organization) WorkflowStartWebhookRun(ctx context.Context, in wf.Star
 	return workflowCall[wf.Receipt](ctx, org, "start_webhook_run", in)
 }
 
-// WorkflowTestPackage sends POST /packages/{artifact_sha256}/test once. Requires workflow.get, workflow.set.
+// WorkflowTestPackage sends POST /packages/{artifact_sha256}/test once. Requires workflow.get, workflow.set, workflow_policy.get.
 func (org *Organization) WorkflowTestPackage(ctx context.Context, in wf.TestPackageRequest) (*wf.Build, error) {
 	return workflowCall[wf.Build](ctx, org, "test_package", in)
 }

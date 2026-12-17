@@ -64,7 +64,7 @@ import (
 )
 ```
 
-[Generated methods](limacharlie/workflow_routes.go) list every public route
+[Generated methods](limacharlie/workflow_routes.go) list all 55 public routes
 and its permissions. The [portable contract](limacharlie/workflow/README.md)
 is pinned locally. Use `wf.Decode[T]` on untrusted wire JSON. The SDK checks
 the named schema, identifier echoes and HTTP status on the way back. Treat
@@ -86,7 +86,9 @@ func readRuns(ctx context.Context, org *lc.Organization, release string) error {
 The page helpers follow opaque cursors through short or empty pages. They
 return an error on cycles, incomplete results or exhaustion of the caller's
 page budget. Each request has a deadline and one attempt, including 401,
-429 and 5xx responses. Refresh an expired credential before a new request.
+429 and 5xx responses. API-key clients keep a separate Workflows token
+cache. A 401 invalidates the matching token for the next explicit call.
+JWT-only clients must supply a fresh credential when it expires.
 Use `errors.As` with `*lc.WorkflowError` for status and retry information.
 When `lc.IsWorkflowOutcomeUnknown(err)` is true, read the actual state before
 deciding whether to resubmit with the **same** idempotency key and payload.
@@ -100,8 +102,18 @@ A 202 receipt means accepted. Check the job or transfer before using it.
    suite and locked wheels. Configure the storage service explicitly using
    `WORKFLOWS_UPLOAD_ORIGIN=https://host` and `WORKFLOWS_UPLOAD_BUCKET=bucket`.
    For a trusted local emulator only, set `WORKFLOWS_LOCAL_UPLOAD_ORIGIN`
-   to its exact origin including port. Object PUTs never use API credentials,
-   cookies or redirects. Avoid logging signed URLs. Check `WorkflowGetBuild`
+   to its exact origin including port. This overrides both cloud settings,
+   bypasses the bucket check and permits HTTP on that origin, including
+   container DNS names. Use it only on a trusted emulator network. Keep it
+   unset in managed environments. Object PUTs never use API credentials,
+   cookies or redirects. Avoid logging signed URLs. Persist the original
+   publication key and inputs. Retry an interrupted publication with those
+   exact values while the slots remain valid. Only this helper can continue
+   past a create-only PUT returning 412. The build service must seal each
+   immutable object and verify ownership, expiry, generation, size and hash
+   before queueing. On an ambiguous build response, persist
+   `WorkflowError.BuildRequest` for an explicit `WorkflowCreateBuild` retry.
+   Check `WorkflowGetBuild`
    and compare the completed artifact with `wf.Digest(bundle.Manifest)`.
 2. To distribute, call `destination.WorkflowInstallPackage(ctx, source,
    artifact, key)` with separately authorized organizations. Check
@@ -116,14 +128,27 @@ A 202 receipt means accepted. Check the job or transfer before using it.
 4. Use `WorkflowPrepareRelease` with the exact proposed grants, profile,
    artifact and current policy etag. Only an explicitly absent policy uses
    `"0"`. When required, a separate reviewer uses `WorkflowAddReview` with
-   the proof, release and expected revision. Obtain the ready revision with
-   `WorkflowGetRelease`. Its historical policy etag is unsuitable for writes.
+   the proof, release and expected revision. `WorkflowGetRelease` provides
+   the reviewed revision and historical policy. An approved, inactive
+   release can report `blocked` with only `not_active` before activation.
+   Check current selection with
+   `org.WorkflowGetCurrentRelease(ctx, wf.GetCurrentReleaseRequest{Workflow: "triage"})`.
+   It returns the live policy and etag even for a blocked selection.
+   Missing preparation returns `not_found`, and a moving selection can
+   return `conflict`. Treat all release and binding hashes as opaque.
+   Hosted tests accept `wf.TestPackageRequest.Config` and `Children`.
+   Supply non-secret configuration and direct child aliases mapped to
+   approved release digests. Rerun tests with a new key if inputs change.
 5. Supply a trusted `lc.WorkflowApproval` with Profile, ReleaseSHA256,
    ProofSHA256, Revision and the reviewed PolicyETag. `WorkflowPinPolicy`
    prepares again with the current binding and checks the exact approved
-   policy before compare-and-swap. It reconciles schedules after the
-   write. If reconciliation fails, re-read Hive and use
-   `WorkflowReconcileRelease` for the committed version.
+   policy before compare-and-swap. An exact no-op skips the Hive write.
+   Both paths reconcile schedules and verify the current release again.
+   If a prepare reply is lost, use `WorkflowError.IdempotencyKey` as
+   `PrepareKey` for that exact request. For an uncertain reconciliation,
+   reread the current policy, retry `WorkflowReconcileRelease` with the
+   same key and committed etag, then verify the current selection.
+   Use fresh keys for intentional new validations.
 
 #### Infrastructure as code
 
@@ -134,7 +159,10 @@ sync and clears policy selection even when inherited. Shared records use
 library and policies. Preserve `SyncFetchWithReport` skipped hives.
 `CheckWorkflowSyncConfigFor` checks the selected configuration offline.
 Policy pushes require an explicit `SyncOptions.WorkflowApprovals` entry by
-workflow name. Policy-only jobs verify staged dependencies. Keep approvals
+workflow name. Policy-only jobs verify staged dependencies. Dry runs mark
+policy operations with `WorkflowPreparationUnverified`. They cannot
+resolve a fresh binding. An equal-data execute still requires the approved
+current etag and reconciles the selected release. Keep approvals
 in authenticated storage separate from backups. Force pruning, inaccessible
 hive skips and continuing after refusals are refused for workflow pushes.
 Use a single owner for each policy. A scheduled candidate job must never
@@ -165,9 +193,22 @@ stages:
   expected_grant_ceiling_sha256. Use `NewWorkflowFleet` with exactly the
   listed organizations. Bootstrap existing candidates and policies
   separately. Missing, paused, unsupported or unauthorized targets block.
-- `Plan` reads drift. `Stage` optionally accepts a package source, preserves
-  existing profiles and prepares with current grants. Persist its result
-  per OID and resume pending transfers with the same OperationID and Prior.
+- `Plan` reads current selection and requested pins. Check `Incomplete`,
+  `Error` and per-row blockers before using a report. Execution permissions
+  are separate from read access. `PinsVerified` records the historical
+  identity check at freeze. Fresh profile resolution stays unverified
+  until execution. Only `Freeze` seals the complete target set.
+- All execute calls require a stable `OperationID` and a serialized
+  `Checkpoint` callback. Durably replace the authenticated row for that
+  OID before returning success. Persist intermediate intents too. Supply
+  the latest durable rows as `Prior` when restarting. Keep dry-run reports
+  separate. A failed checkpoint stops new dispatch. In-flight requests
+  may still commit, so resume from storage even if the call returned rows.
+- `Stage` optionally accepts a package source, preserves existing profiles
+  and prepares with current grants. It records offers separately from
+  accepted imports. Resume with the same operation and source. Valid
+  uncertain imports use a destination lookup and the same request key.
+  Missing packages after offer expiry require a fresh authorized offer.
   No test, grant or approval is inferred. Review releases separately.
 - `Freeze(ctx, approvals)` reads all targets and seals the expected etags,
   previous and desired pins, proof revisions and rollout configuration.
@@ -180,13 +221,23 @@ stages:
   for reads only or `WorkflowFleetExecute` to apply. Persist each result
   in authenticated job storage. On restart, supply receipts for earlier
   stages and the current one. Inspect partial results even on error.
-  A stopped job may have writes in flight. Resume only after reconciling
-  their outcomes. A changed etag or target set requires a new plan.
+  Keep the same operation ID for promotion, health and rollback.
+  The whole stage must pass preparation and gate checks before the first
+  policy write. Each target is checked again before its CAS. Independent
+  organizations can still change during delivery, leaving partial results.
+  A lost acknowledgement requires explicit execute recovery. A verified
+  selection after recovery may be `Unattributed` and cannot authorize
+  rollback. Drift outside the expected transition requires a new plan.
 - `CheckHealth` verifies the actual release after a full soak window
   (1h, 24h, 7d or 30d). It uses release-filtered run pages, up to
   `max_pages` (default 100) per organization. Incomplete reads block.
-  Zero minimum runs explicitly allows a quiet target. ObservedAt is the
-  SDK observation time. The current route has no server freshness watermark.
+  The rollout file must specify `min_runs` for each configured gate.
+  Zero permits quiet targets. Total counts admissions, including pending
+  work. The window starts after preflight minus the soak duration and
+  includes arrivals returned through the end of pagination. The SDK
+  tolerates timestamps up to 30 seconds ahead of that observation.
+  The service has no freshness watermark. Without a soak, advancing
+  still requires a reconciled execution receipt and a ready selection.
 - `Rollback(ctx, oids, opts)` accepts only explicitly named, changed targets
   with matching receipts. It restages the previous candidate, rechecks the
   saved proof and current authority, then restores only the earlier pair

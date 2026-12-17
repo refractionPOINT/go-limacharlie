@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "e13e25af56a7c9d9fcc32540ae1ccde7dfa401284406650c3edb1c60d670fe61", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
+	hashes := map[string]string{"schema": "5ad57ef22381ae4e6822d6cec37079707c35eed9bb9fc5da91c6ef3a7a1fb6b0", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -42,7 +42,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 54, count)
+	require.Equal(t, 55, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)
@@ -323,4 +323,108 @@ func TestWorkflowExchangeIsolatedAndNeverReplays(t *testing.T) {
 		require.Equal(t, i, requests.Load())
 		require.Empty(t, org.client.GetCurrentJWT())
 	}
+}
+
+func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
+	b, e := wf.Decode[wf.Bundle](decisionPackage)
+	require.NoError(t, e)
+	empty := wf.Hash(nil)
+	b.Manifest.Source = append(b.Manifest.Source, wf.File{Path: "zz.py", Blob: wf.Blob{SHA256: empty, MediaType: "text/plain"}})
+	b.Blobs[empty] = []byte{}
+	id, e := wf.Digest(b.Manifest)
+	require.NoError(t, e)
+	stored := map[string][]byte{}
+	var mu sync.Mutex
+	var puts, exists, builds int
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, _ := io.ReadAll(r.Body)
+		if r.Method != "PUT" || r.Header.Get("x-goog-if-generation-match") != "0" || r.ContentLength != int64(len(data)) || r.Header.Get("Content-Length") != fmt.Sprint(len(data)) {
+			t.Errorf("unexpected create-only request: %d %d", r.ContentLength, len(data))
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		puts++
+		if puts == 2 {
+			w.WriteHeader(503)
+			return
+		}
+		if _, ok := stored[r.URL.Path]; ok {
+			exists++
+			w.WriteHeader(412)
+			return
+		}
+		stored[r.URL.Path] = data
+	}))
+	defer objects.Close()
+	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", objects.URL)
+	upload := wf.Upload{UploadID: "upload", ExpiresAtMS: uint64(time.Now().Add(time.Hour).UnixMilli())}
+	var firstBuild wf.CreateBuildRequest
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch path := r.URL.Path; {
+		case strings.HasSuffix(path, "/uploads"):
+			var req wf.CreateUploadRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			require.Equal(t, "same", req.IdempotencyKey)
+			if len(upload.Slots) == 0 {
+				slots, e := workflowInventory(req.Files)
+				require.NoError(t, e)
+				for i, f := range slots {
+					upload.Slots = append(upload.Slots, wf.Slot{Slot: fmt.Sprint(i), URL: objects.URL + "/" + f.SHA256, Size: f.Size, SHA256: f.SHA256})
+				}
+			}
+			return workflowResponse(int(workflowRoutes["create_upload"].SuccessStatus), upload)
+		case strings.HasSuffix(path, "/builds"):
+			var req wf.CreateBuildRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			builds++
+			if builds == 1 {
+				firstBuild = req
+			} else {
+				require.Equal(t, firstBuild, req)
+			}
+			// Synthetic authoritative seal. Existence alone never verifies bytes.
+			for _, slot := range upload.Slots {
+				data, ok := stored["/"+slot.SHA256]
+				if !ok || len(data) != int(slot.Size) || wf.Hash(data) != slot.SHA256 {
+					return workflowResponse(409, "{}")
+				}
+			}
+			if builds == 1 {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
+		case strings.Contains(path, "/blobs/"):
+			h := path[strings.LastIndex(path, "/")+1:]
+			data := b.Blobs[h]
+			return workflowResponse(200, wf.PackageChunk{ArtifactSHA256: id, SHA256: h, Size: uint64(len(data)), Data: data, Eof: true})
+		}
+		return workflowResponse(200, wf.Artifact{ArtifactSHA256: id, Manifest: b.Manifest, ProvenanceSHA256: oldArtifact})
+	})
+	for attempt := range 2 {
+		_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+		require.True(t, IsWorkflowOutcomeUnknown(e))
+		if attempt == 1 {
+			var failure *WorkflowError
+			require.ErrorAs(t, e, &failure)
+			require.Equal(t, &firstBuild, failure.BuildRequest)
+		}
+	}
+	_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+	require.NoError(t, e)
+	require.Equal(t, 2, builds)
+	require.Equal(t, 1+len(upload.Slots), exists)
+	bundle, e := org.WorkflowDownloadPackage(t.Context(), id)
+	require.NoError(t, e)
+	require.NotNil(t, bundle.Blobs[empty])
+	require.Equal(t, b, *bundle)
+	raw, e := wf.Canonical(bundle)
+	require.NoError(t, e)
+	require.NoError(t, wf.Validate("Bundle", raw))
+	mu.Lock()
+	stored["/"+empty] = []byte("bad")
+	mu.Unlock()
+	_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+	require.Equal(t, "conflict", WorkflowErrorCode(e))
 }
