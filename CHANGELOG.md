@@ -8,9 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
-- **Experimental Workflows organization targeting replaced.** Nodes now carry an OID and controller-local API-key Secret reference, authorized by `WorkflowPolicy.OrganizationKeys`. Bulk calls declare explicit target pairs. Runs, child receipts and usage belong to the controller. New scope/parent fields, strict source checks and controller-only dispatch planning replace fleet/delegation records, remote mode and their sync helpers. Existing experimental configurations must be rewritten; retired syntax is not interpreted as local execution. Ordinary staged rollout helpers remain available.
-- **New permissions:** granting or publishing organization-key references, re-enabling a policy or extending its expiry requires `workflow_policy.set` and read access to every retained controller Secret (`secret.get` with its ACL). Target actions use the target API key's own permissions. Plans use controller `workflow.get`, `workflow_policy.get` and `workflow.run.get`; they never retrieve key values or verify target access.
+### Experimental Workflows v2 (breaking)
 
+The package and release API replaces all earlier experimental Workflows entries below, including inline sources, revisions and organization-key lists. The new `workflow` subpackage contains the generated models. The SDK supports publishing and transferring packages, explicit preparation and approval, runtime operations, evidence, monthly budgets, shared records and resumable staged delivery. Workflows mutations have a single HTTP attempt. Candidate-only sync clears policy selection. Policy updates need independent review pins and the current etag. Workflows sync refuses pruning and partial writes.
+
+### New permissions for Workflows v2
+
+- Source reads and writes use `workflow.get` and `workflow.set`. Cross-organization export adds `workflow.package.distribute` at the source. Import needs `workflow.package.distribute` and `workflow.set` at the destination.
+- Release preparation requires `workflow.get`, `workflow_policy.get` and `workflow_policy.set`. Review uses `workflow.approve`, `workflow.get` and `workflow_policy.get`. Budget discovery uses `workflow_policy.get` and budget changes use `workflow_policy.set`. Fences require `workflow.revoke`.
+- Execution, approval, cancellation and operational reads use `workflow.exec`, `workflow.approve`, `workflow.cancel` and `workflow.run.get` as specified per method. Inspection adds `workflow_policy.get` and `workflow.evidence.get`. Consented reads require `workflow.get`, `workflow_policy.get`, `workflow.exec` and `workflow.evidence.get`.
+- Evidence access needs `workflow.evidence.get`. Replay also needs `workflow.evidence.replay` and `workflow.get`. Export also needs `workflow.evidence.export`. Deletion requires `workflow.evidence.del`.
+- No blanket sync permissions changed. Explicit candidate and library sync uses `workflow.get`, `workflow.get.mtd`, `workflow.set` and `workflow.set.mtd`. Policy, connection and table sync uses `workflow_policy.get`, `workflow_policy.get.mtd`, `workflow_policy.set` and `workflow_policy.set.mtd`. Granting Secret references requires `secret.get` and access to each referenced Secret. Fleet health needs `workflow.run.get`.
 
 ### Changed (breaking): `AISessions.StartSession` starts saved agents through the API
 

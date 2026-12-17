@@ -13,9 +13,11 @@ import (
 
 // Organization holds a connection to the LC cloud organization
 type Organization struct {
-	client *Client
-	logger LCLogger
-	invID  string
+	workflowAuth sync.Mutex
+	workflowJWT  string
+	client       *Client
+	logger       LCLogger
+	invID        string
 
 	mCachedUrls sync.Mutex
 	cachedURLs  *SiteConnectivityInfo

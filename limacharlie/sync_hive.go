@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"container/heap"
+	"context"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -205,6 +206,16 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			if cur, ok := currentConfigData[hiveKey]; ok {
 				stored = &cur
 			}
+			// A dry run must reject the same stale approval as a write.
+			if hiveName == WorkflowPolicyHive {
+				expected := "0"
+				if stored != nil {
+					expected = stored.etag
+				}
+				if expected == "" || opts.WorkflowApprovals[hiveKey].PolicyETag != expected {
+					return orgOps, ErrWorkflowRecordChanged
+				}
+			}
 			// writeFailed reports whether the push goes on past a failed
 			// write of this record: it does when the API refused the record
 			// and the push continues past refusals.
@@ -253,7 +264,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				}
 				ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
 				if isCASSyncHive(hiveName) {
-					err = org.writeCASHive(ha, ncd, "")
+					err = org.workflowSyncWrite(opts, ha, ncd, "")
 				} else {
 					err = org.addHiveConfigData(ha, ncd)
 				}
@@ -268,7 +279,12 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				// if new config data exists in current config
 				// check to see if data is equal if not update
 				curData := currentConfigData[hiveKey]
-				equals, err := ncd.Equals(curData)
+				var equals bool
+				if isWorkflowHive(hiveName) {
+					equals = workflowEqual(ncd.Data, curData.Data) && workflowEqual(ncd.UsrMtd, curData.UsrMtd)
+				} else {
+					equals, err = ncd.Equals(curData)
+				}
 				if err != nil {
 					return orgOps, err
 				}
@@ -294,7 +310,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 						if curData.etag == "" {
 							return orgOps, fmt.Errorf("%s/%s: missing native etag; reload before applying", hiveName, hiveKey)
 						}
-						err = org.writeCASHive(ha, ncd, curData.etag)
+						err = org.workflowSyncWrite(opts, ha, ncd, curData.etag)
 					} else {
 						err = org.updateHiveConfigData(ha, ncd)
 					}
@@ -564,6 +580,7 @@ func (org *Organization) fetchHiveConfigData(args HiveArgs) (SyncHiveConfigData,
 			if isCASSyncHive(args.HiveName) {
 				rec := currentHiveDataConfig[k]
 				rec.etag = v.SysMtd.Etag
+				rec.UsrMtd.UIActions = v.UsrMtd.UIActions
 				currentHiveDataConfig[k] = rec
 			}
 		}
@@ -745,31 +762,16 @@ func isCASSyncHive(hive string) bool {
 	return isWorkflowHive(hive)
 }
 
-// writeCASHive checks the version used to compute the diff. Hive accepts
-// any etag on a missing record and checks non-empty etags on existing
-// records in the transaction. For creates use a value outside Hive's
-// generated etag format so a competing create cannot be overwritten.
+// writeCASHive uses the diff baseline once, without retrying a mutation.
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
-	if etag == "" {
-		etag = "create-only: the record must not exist"
+	if ha.PartitionKey != org.GetOID() {
+		return ErrWorkflowRequest
 	}
-	if err := encodeDecodeHiveData(&hd.Data); err != nil {
-		return err
-	}
-	_, err := NewHiveClient(org).Add(HiveArgs{
-		Key: ha.Key, PartitionKey: ha.PartitionKey, HiveName: ha.HiveName,
-		Data: hd.Data, Enabled: &hd.UsrMtd.Enabled, Expiry: &hd.UsrMtd.Expiry,
-		Tags: hd.UsrMtd.Tags, Comment: &hd.UsrMtd.Comment, ETag: &etag,
-	})
-	// Add may replay a request after a gateway timeout even when the first
-	// write committed. Reconcile a mismatch by reading, never by rewriting
-	// with a newer version. Matching data AND metadata already satisfy sync.
-	if err != nil && strings.Contains(err.Error(), "ETAG_MISMATCH") {
-		stored, readErr := NewHiveClient(org).Get(ha)
-		if readErr == nil {
-			if equal, compareErr := hd.Equals(stored.AsSyncData()); compareErr == nil && equal {
-				return nil
-			}
+	err := org.workflowCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.UsrMtd)
+	if IsWorkflowOutcomeUnknown(err) {
+		stored, readErr := org.workflowRead(context.Background(), ha.HiveName, ha.Key)
+		if readErr == nil && stored.SysMtd.Etag != etag && workflowEqual(stored.Data, hd.Data) && workflowEqual(stored.UsrMtd, hd.UsrMtd) {
+			return nil
 		}
 	}
 	return err

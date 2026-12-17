@@ -53,294 +53,142 @@ key name for an API-key member. Always handle errors returned by `SyncFetch` and
 Existing Owner/Administrator assignments may need to be reapplied, or ACL
 permissions granted explicitly, before an existing automation identity can sync ACLs.
 
-### Workflows (experimental)
+### Workflows v2 (experimental)
 
-In a region with Workflows enabled, a definition lives in the `workflow` hive.
-A separate `workflow_policy` record with the same name approves the SHA-256 of
-the exact source bytes. A change as small as adding a final newline changes
-the digest. Use `WorkflowCatalog` to discover the available actions.
-
-The following example uses a local transformation. It requires no external
-credentials. Review the draft and its simulation before approving it.
+Use the SDK module with the generated types in its `workflow` subpackage.
 
 ```go
-func runExample(ctx context.Context, org *limacharlie.Organization, key string) error {
-    source := `{"schema":1,"inputs":{"device":"string"},"steps":[{"id":"copy","use":"transform","with":{"id":"$input.device"}}]}`
-    inputs := map[string]any{"device": "example"}
-    v, err := org.WorkflowValidate(ctx, source)
-    if err != nil { return err }
-    sim, err := org.WorkflowSimulate(ctx, limacharlie.WorkflowSimulateRequest{
-        Source: source, Inputs: inputs,
-    })
-    if err != nil { return err }
-    if sim.State != "completed" { return fmt.Errorf("simulation ended in %s", sim.State) }
+import (
+    lc "github.com/refractionPOINT/go-limacharlie/limacharlie"
+    wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+)
+```
 
-    // The empty etag requests a new record. Use the current etag for updates.
-    if err := org.WorkflowPutSource("inventory", []byte(source), "", nil); err != nil {
-        return err
-    }
-    // Approval requires separate authority. In a review process, run this
-    // part as the policy writer with the independently reviewed digest.
-    if err := org.WorkflowPutPolicy("inventory", limacharlie.WorkflowPolicy{
-        SHA256: v.SHA256, AllowManual: true,
-    }, "", nil); err != nil { return err }
+[Generated methods](limacharlie/workflow_routes.go) list every public route
+and its permissions. The [portable contract](limacharlie/workflow/README.md)
+is pinned locally. Use `wf.Decode[T]` on untrusted wire JSON. The SDK checks
+the named schema, identifier echoes and HTTP status on the way back. Treat
+all records, package bytes, evidence, commands and responses as sensitive.
 
-    _, err = org.WorkflowStartRun(ctx, limacharlie.WorkflowStartRunRequest{
-        Workflow: "inventory", Inputs: inputs, IdempotencyKey: key,
+```go
+func readRuns(ctx context.Context, org *lc.Organization, release string) error {
+    return org.WorkflowListRunsPages(ctx, wf.ListRunsRequest{
+        Workflow: "triage", ReleaseSHA256: release, Limit: 100,
+    }, 20, func(page *wf.RunPage) error {
+        for _, run := range page.Items {
+            fmt.Println(run.RunID, run.State)
+        }
+        return nil
     })
-    return err
 }
 ```
 
-With Hive version checks enabled, creates cannot overwrite a competing
-record. Matching data and metadata count as success if a concurrent write
-already applied the desired change. Updates check the stored etag, but a
-concurrent deletion can cause Hive to recreate the record.
-If `IsWorkflowOutcomeUnknown(err)` returns true, retry only the start with
-the **same** key and inputs, or read the run after a decision or cancellation.
-The SDK can retry an expired-token refusal or rate limit. It never automatically
-replays a run mutation after an ambiguous failure.
+The page helpers follow opaque cursors through short or empty pages. They
+return an error on cycles, incomplete results or exhaustion of the caller's
+page budget. Each request has a deadline and one attempt, including 401,
+429 and 5xx responses. Refresh an expired credential before a new request.
+Use `errors.As` with `*lc.WorkflowError` for status and retry information.
+When `lc.IsWorkflowOutcomeUnknown(err)` is true, read the actual state before
+deciding whether to resubmit with the **same** idempotency key and payload.
+A 202 receipt means accepted. Check the job or transfer before using it.
 
-`WorkflowGetUsage` reports the runs counted in a UTC month and the current
-monthly limits (follow `Next` for every workflow). `WorkflowSetRunBudget` sets
-one limit, given the `Version` you read. A start over a limit fails with the
-code `WorkflowErrRunBudgetExceeded`; no run is created.
+#### Publish, install and approve
 
-Use `WorkflowSimulate` with step IDs as mock keys for external calls and
-approvals. `WithoutOutputs()` removes step outputs from a copy of the trace.
-Treat source, inputs, mocks and outputs as sensitive. `WorkflowImportStory`
-returns a draft only when the story is compatible.
+1. Build and test with the pinned portable workflow tool. Decode its package
+   with `wf.Decode[wf.Bundle]`. Use `org.WorkflowPublishPackage(ctx, bundle,
+   wheelsByDigest, key)` to send the exact source, lock, tree, plan, map,
+   suite and locked wheels. Configure the storage service explicitly using
+   `WORKFLOWS_UPLOAD_ORIGIN=https://host` and `WORKFLOWS_UPLOAD_BUCKET=bucket`.
+   For a trusted local emulator only, set `WORKFLOWS_LOCAL_UPLOAD_ORIGIN`
+   to its exact origin including port. Object PUTs never use API credentials,
+   cookies or redirects. Avoid logging signed URLs. Check `WorkflowGetBuild`
+   and compare the completed artifact with `wf.Digest(bundle.Manifest)`.
+2. To distribute, call `destination.WorkflowInstallPackage(ctx, source,
+   artifact, key)` with separately authorized organizations. Check
+   `destination.WorkflowGetTransfer` for completion and identity. Download
+   compiler bundles with `WorkflowDownloadPackage`. Wheels remain separate
+   publisher inputs. Evidence exports have separate authorization and an
+   explicit byte budget in `WorkflowDownloadEvidence`.
+3. Stage a candidate with `WorkflowPutCandidate`. Use an empty etag for
+   create-only or the exact current etag for an update. A candidate has
+   version 2, a package digest and named non-secret profiles. A library
+   tests record references a version 2 artifact and suite by digest.
+4. Use `WorkflowPrepareRelease` with the exact proposed grants, profile,
+   artifact and current policy etag. Only an explicitly absent policy uses
+   `"0"`. When required, a separate reviewer uses `WorkflowAddReview` with
+   the proof, release and expected revision. Obtain the ready revision with
+   `WorkflowGetRelease`. Its historical policy etag is unsuitable for writes.
+5. Supply a trusted `lc.WorkflowApproval` with Profile, ReleaseSHA256,
+   ProofSHA256, Revision and the reviewed PolicyETag. `WorkflowPinPolicy`
+   prepares again with the current binding and checks the exact approved
+   policy before compare-and-swap. It reconciles schedules after the
+   write. If reconciliation fails, re-read Hive and use
+   `WorkflowReconcileRelease` for the committed version.
 
-`WorkflowPreflight` reads the definition and policy. Its `RecordsReady` flag
-checks structure, enablement, trigger selection and digest agreement. Compile
-the draft separately with `WorkflowValidate`. An execution can still be refused
-by runtime authorization. To check drift across an explicit fleet with up to
-eight concurrent reads, use the following call.
+#### Infrastructure as code
 
-```go
-results := limacharlie.WorkflowFleetPreflight(ctx, orgs, "inventory", expectedSHA256, 8)
-```
+The five Workflows hives stay out of `KnownHives` and `SyncAll()`.
+`lc.WithWorkflowSync(opts, true, false)` explicitly selects candidate-only
+sync and clears policy selection even when inherited. Shared records use
+`WithWorkflowSharedSync`. Apply order is connections, tables, candidates,
+library and policies. Preserve `SyncFetchWithReport` skipped hives.
+`CheckWorkflowSyncConfigFor` checks the selected configuration offline.
+Policy pushes require an explicit `SyncOptions.WorkflowApprovals` entry by
+workflow name. Policy-only jobs verify staged dependencies. Keep approvals
+in authenticated storage separate from backups. Force pruning, inaccessible
+hive skips and continuing after refusals are refused for workflow pushes.
+Use a single owner for each policy. A scheduled candidate job must never
+supply policy approvals.
 
-Existing sync-all operations stay unchanged. Select definitions and policies
-independently with `WithWorkflowSync(opts, true, false)` for drafts or
-`WithWorkflowSync(opts, true, true)` for both. Run `CheckWorkflowSyncConfig`
-before a push to catch mismatched approvals when both hives are included.
-
-#### Governance, shared records and inspection
-
-Every field and call below is optional and experimental; check the catalog
-capability first (`contextual_launch`, `governance`, `monitoring`,
-`shared_connections`, `team_library`, `records`, `inspection`,
-`preview_read`).
-
-- A source may declare a root `launch`: up to six entries, one per kind
-  (`detection`, `sensor`, `sensors`, `case`, `event`, `artifact`), each
-  binding declared inputs to fields of the selected item of the same type
-  (`WorkflowLaunchFields`). Launching never starts a run by itself: the
-  operator fills the other inputs and starts it through the manual start, so
-  the policy needs `allow_manual`.
-- `WorkflowPolicy` gains inspection (`InspectSeconds` and `InspectFields`),
-  `SharedConnections`, `RequireReview`, `RequireTests`, `Owner`, `MaxActive`,
-  `MaxStartsPerHour`, `Paused`, `Monitor`, `Tables`, the AI grants
-  (`AIAgents`, `AIMaxBudgetUSD`, `AIMaxSteps`: all or none) and
-  `PrivateActions`. `WorkflowPutPolicy` checks them locally; a source that
-  holds any of them is refused. Reading a policy and writing it back keeps
-  every stored field, including ones this SDK version does not know.
-- Three shared hives reuse the existing permissions: `workflow_connection`
-  (`WorkflowPutSharedConnection`; `workflow_policy.*`, plus read access to its
-  secrets), `workflow_table` (`WorkflowPutTable`; `workflow_policy.*`) and
-  `workflow_library` (`WorkflowPutLibraryItem`; `workflow.*`) for test cases,
-  templates and canvases. Sync them with
-  `WithWorkflowSharedSync(opts, library, connections, tables)`; they never join
-  `SyncAll()`. A push applies connections and tables, then sources and the
-  library, then policies.
-- `WorkflowPreflight` reports `Paused`, `Launch`, `RequireReview` and
-  `RequireTests`, and checks the shared connections, tables and tests record a
-  policy relies on. `CheckWorkflowSyncConfig` checks the same references
-  offline. A fleet promotion copies every grant and limit as stored and changes
-  only the digest.
-
-| Call | Does | Permissions | Re-sent on ambiguous failure |
-| --- | --- | --- | --- |
-| `WorkflowInspectRun` | The scalar output fields the run's policy names in `inspect_fields`, until the inspection window closes; the only way to read run values | `workflow.run.get`, `workflow.get`, `workflow_policy.get`, `workflow_policy.set` | yes |
-| `WorkflowPreviewRead` | Runs one approved read step once and returns its declared fields; no run is stored | `workflow.get`, `workflow.set`, `workflow_policy.get`, `workflow_policy.set`, `workflow.exec`, `secret.get` | no (costly) |
-| `WorkflowSearchRecords` | A page of at most 50 rows of a shared table | `workflow.run.get`, `workflow_policy.get`, `workflow_policy.set` | yes |
-| `WorkflowChangeRecord` | Creates, replaces (with `ETag`) or deletes (with `ETag`) one row | the same plus `workflow.exec` | no |
-| `WorkflowReconcileRun` | Records whether an unknown write was applied; the run keeps its state | `workflow.run.get`, `workflow.exec`, `workflow.approve` | no |
-| `WorkflowListMonitors` | Up to 100 recent monitoring alerts, codes only | `workflow.run.get` | yes |
-
-Inspection and record values are sensitive. `WorkflowFields` and
-`WorkflowRecordValue` never print a value when formatted (`%v`, `%+v`, `%#v`),
-and the SDK's errors never quote one. A field may be missing from an answer.
-
-#### Studio operations
-
-Check `WorkflowCatalog(ctx).HasCapability(...)` before using one; a service
-that predates it answers `not_found`. None of them returns inputs, mocks, step
-arguments, outputs or credentials.
-
-| Call | Does | Permissions | Re-sent on ambiguous failure |
-| --- | --- | --- | --- |
-| `WorkflowRecoverRun` | Resumes a run at a failed read or transform step; `ExpectedSeq` is `WorkflowRun.Seq` | `workflow.run.get`, `workflow.exec`, `workflow.approve` | no |
-| `WorkflowSignalRun` | Delivers data to a run waiting on a signal step (`WorkflowRun.SignalID`) | `workflow.run.get`, `workflow.exec` | no |
-| `WorkflowImpact` | Simulates a draft against 1 to 32 sample inputs; counts only | `workflow.set` | no (costly) |
-| `WorkflowOperations` | Run counts by workflow and state over 1h/24h/7d/30d (`Partial` past 5,000 runs) | `workflow.run.get` | yes |
-| `WorkflowListReviews` | A revision's review discussion | `workflow.get` | yes |
-| `WorkflowAddReview` | Requests, comments, resolves or withdraws | `workflow.get`, `workflow.set` | no |
-| `WorkflowDecideReview` | Approves or asks for changes; never writes a policy | `workflow.get`, `workflow_policy.set` | no |
-| `WorkflowCheckConnection` | The provider's fixed read-only check through a granted connection | `workflow_policy.get`, `workflow_policy.set`, `secret.get` | no (costly) |
-
-`WorkflowImpact` keys the samples by their index: map a result back with
-`Results[i].SampleIndex()`. Build samples locally, for example from detections
-you listed with your own permissions; the service fetches nothing. After an
-error where `IsWorkflowOutcomeUnknown(err)` is true, read the run (recover,
-signal) or list the reviews (review writes) before trying again.
-
-#### Staged promotion across orgs
-
-`WorkflowFleet` promotes one workflow over an explicit list of orgs, stage by
-stage. Every org holds the same source record; each org's policy pins the
-digest that runs there. A rollout file declares it:
+#### Staged release
 
 ```yaml
+version: 2
 workflow: triage
-source: workflows/triage.json   # read by your callback, digest computed locally
-previous_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
-concurrency: 4                  # orgs at once; each org's writes are sequential
+artifact_sha256: "<64 lowercase hex digits>"
+concurrency: 4
+page_size: 100
 stages:
-  - name: canary
-    orgs: [11111111-1111-4111-8111-111111111111]
-    health: {window: 1h, min_runs: 1, max_bad_runs: 0}
-  - name: wave-1
-    orgs: [22222222-2222-4222-8222-222222222222, 33333333-3333-4333-8333-333333333333]
+  - name: pilot
+    orgs: ["00000000-0000-4000-8000-000000000001"]
+    profile: default
+    previous_artifact_sha256: "<previous digest>"
+    health: {window: 1h, min_runs: 1, max_bad_runs: 0, max_unknown: 0}
+  - name: production
+    targets: {file: fleet.jsonl, sha256: "<exact file digest>"}
 ```
 
-```go
-rollout, err := limacharlie.ParseWorkflowRollout(spec, readFile)
-fleet, err := limacharlie.NewWorkflowFleet(*rollout, orgsByOID) // one *Organization per declared org
-plan := fleet.Plan(ctx)                                         // read-only: state and drift per org
-res, err := fleet.Promote(ctx, "canary", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetDryRun})
-res, err = fleet.Promote(ctx, "canary", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
-// ... at least one health window later:
-res, err = fleet.Promote(ctx, "wave-1", limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
-// If something is wrong, explicitly:
-oids, _ := fleet.StageOrgs("canary")
-_, err = fleet.Rollback(ctx, oids, limacharlie.WorkflowFleetOptions{Mode: limacharlie.WorkflowFleetExecute})
-```
-
-What it guarantees:
-
-- **Explicit orgs only.** Only the orgs the rollout lists are read or written.
-  Resolve an org group to ids yourself and put the ids in the file, so the list
-  you review is the list that is written.
-- **No implicit grants.** Promotion changes the policy's `sha256` from the
-  previous digest to the new one and nothing else; every other field is copied
-  as stored. It never creates a source or a policy record: a missing one
-  blocks the org.
-- **Drift by digest.** `Plan` reports, per org, the digests the source and the
-  policy hold and the codes `unexpected_source`, `unexpected_policy`,
-  `previous_missing_from_revisions`, `digest_mismatch`, `revisions_full`,
-  `source_missing`, `policy_missing`, `source_disabled`, `policy_disabled` and
-  `unauthorized`. An org in a region without Workflows is `unsupported`:
-  reported and skipped, never a failure.
-- **Preflight before any write.** `Promote` refuses with
-  `ErrWorkflowStageBlocked`, writing nothing in any org, unless every earlier
-  stage is fully promoted, the previous stage's health gate passes, and every
-  org of the stage is on the previous or new digest, keeps the previous digest
-  in its history and has the needed permissions (from `WhoAmI`).
-- **Compare-and-swap writes.** In each org: the new source (keeping the
-  previous one as a revision), then the policy, each at the etag `Plan` read. A
-  policy that changed meanwhile is not overwritten: the org is reported
-  `source_staged` and still runs the previous digest; promote again to finish.
-  The Hive client can retry a write under the same etag and checks the stored
-  record after an etag conflict. If the outcome is still `Unknown`, run `Plan`
-  again before acting.
-- **Cancellation.** The context covers preflight and health reads. Promotion
-  and rollback check it before each record update. An update already underway
-  uses the Hive client's timeouts and retries. If cancellation leaves the new
-  source staged, the previous policy remains in effect.
-- **Explicit dry run.** `Promote` and `Rollback` refuse the zero `Mode`.
-- **Health between stages.** `CheckHealth` uses `WorkflowOperations` for the
-  workflow in each org of the stage. It passes once every org's policy was
-  promoted at least one window ago and the window's runs meet `min_runs` and
-  `max_bad_runs` (bad states default to `failed`, `unknown`, `expired`), and
-  the counts are not partial unless `allow_partial` is set. A different window
-  in the response blocks the next stage. See the org's `Error` for a failed
-  read, permission refusal or window mismatch.
-- **Explicit rollback.** `Rollback` writes the policy's `sha256` back to the
-  previous digest in the orgs named, never the source; runs already in flight
-  keep their definition. It refuses an org whose history lost the previous
-  digest.
-
-Promotion needs, in each org, `workflow.get(.mtd)`, `workflow.set(.mtd)`,
-`workflow_policy.get(.mtd)` and `workflow_policy.set(.mtd)`, plus `secret.get`
-when the policy binds a secret (identity, connections, webhook secret), and
-`workflow.run.get` for a stage with a health gate. Rollback does not need
-`workflow.set(.mtd)`.
-
-Limitations:
-
-- The health gate counts runs per workflow, not per digest: the soak wait (one
-  window after the policy last changed) is what keeps runs of the previous
-  version out of the count. Any later policy edit restarts it.
-- The permission preflight reads `WhoAmI`. Hive still enforces the real check,
-  including read access to the specific secrets a policy binds, which `WhoAmI`
-  cannot show; a refusal then fails that org's write (`source_staged` or
-  `failed`), never a half-written policy.
-- The fleet keeps no state between runs. Each step re-reads the orgs, so a
-  promotion interrupted at any point is resumed by running it again.
-- An org group is not resolved for you, and each org needs its own
-  `*Organization` (credentials). Partner or delegated sign-in is out of scope.
-- Running more than one promotion of the same workflow at once is safe (every
-  write checks its etag) but one of them will report conflicts.
-
-#### Workflows across organizations
-
-Experimental: check `HasCapability(limacharlie.WorkflowCapabilityMultiOrg)` first.
-A targeted node supplies an organization ID and a controller-local API-key Secret
-reference. The key must belong to that destination and permit the action:
-
-```json
-"organization": {
-  "oid": "22222222-2222-4222-8222-222222222222",
-  "api_key": "hive://secret/customer-read"
-}
-```
-
-The controller's `WorkflowPolicy.OrganizationKeys` must explicitly authorize the
-reference. Publishing or widening the policy, re-enabling it, or extending its
-expiry requires read access to all retained Secrets. No target-side workflow setup
-is needed. Secret names are visible to source readers; key values stay in Secrets.
-
-`for_each_org` declares `targets` as OID/Secret pairs, `workflow` and `sha256` for
-a controller reusable, and `max_organizations`. Optional `oids` selects an exact
-subset, `concurrency` bounds parallelism, and `stop_after_failures` stops new work.
-A targeted write and each bulk call require an adjacent human approval. Its
-`OrganizationScope.Targets` binds the exact pairs. `OrganizationRuns` and optional
-`OrganizationParent` link runs stored in the **controller**, including child runs.
-Ordinary runs count once; bulk counts once per started target, all against the
-controller's usage. The targets incur no workflow run units.
-
-`CheckWorkflowMultiOrgSource` and `WorkflowTargetedSteps` check source structure;
-`WorkflowPlanOrgDispatch` previews exact destinations, references, digest, limits
-and budget from controller reads only:
-
-```go
-plan, err := ctl.WorkflowPlanOrgDispatch(ctx, limacharlie.WorkflowOrgDispatchRequest{
-    Workflow: "customer-hunt", Step: "scan",
-    Inputs: map[string]any{"targets": []string{customerOID}},
-})
-```
-
-The plan never reads Secret values, exchanges tokens or calls target APIs.
-Target access stays `unknown` until execution, even when the configuration passes.
-`Blocked()` identifies known configuration or budget refusals. Unknown write
-outcomes require reconciliation before any retry. Draft tests use mocks for all
-targeted actions; they never fall back to the signed-in user's credentials.
-
-Sources still have a 128 KiB byte limit, so 2,000 explicit pairs may not fit;
-partition large lists across workflows. Sync the ordinary workflow and policy
-records explicitly with `WithWorkflowSync`; separately provision controller
-Secrets. The retired fleet/delegation hives, role grants, `remote_workflow` and
-`WithWorkflowOrgSync` are removed, without a compatibility path. Staged rollout
-helpers (`WorkflowFleet`) remain a separate feature.
+- Parse a pinned file with `ParseWorkflowRollout`. The file callback must
+  confine reads to that checkout. Each target file is sorted JSONL containing
+  oid, profile and previous_artifact_sha256. Optional pins are
+  previous_release_sha256, expected_bindings_sha256 and
+  expected_grant_ceiling_sha256. Use `NewWorkflowFleet` with exactly the
+  listed organizations. Bootstrap existing candidates and policies
+  separately. Missing, paused, unsupported or unauthorized targets block.
+- `Plan` reads drift. `Stage` optionally accepts a package source, preserves
+  existing profiles and prepares with current grants. Persist its result
+  per OID and resume pending transfers with the same OperationID and Prior.
+  No test, grant or approval is inferred. Review releases separately.
+- `Freeze(ctx, approvals)` reads all targets and seals the expected etags,
+  previous and desired pins, proof revisions and rollout configuration.
+  Store the plan and independently approved SHA256. Use fresh Prior storage
+  for promotion. Plans cover up to 10,000 targets, 100 stages, 32 concurrent
+  organizations and 500 rows or 1 MiB per page. Keep the default concurrency
+  of four unless the caller can accommodate the additional reads.
+- Call `Promote(ctx, stage, opts)` with Plan, PlanSHA256, OperationID,
+  Prior and a serialized Checkpoint callback. Use `WorkflowFleetDryRun`
+  for reads only or `WorkflowFleetExecute` to apply. Persist each result
+  in authenticated job storage. On restart, supply receipts for earlier
+  stages and the current one. Inspect partial results even on error.
+  A stopped job may have writes in flight. Resume only after reconciling
+  their outcomes. A changed etag or target set requires a new plan.
+- `CheckHealth` verifies the actual release after a full soak window
+  (1h, 24h, 7d or 30d). It uses release-filtered run pages, up to
+  `max_pages` (default 100) per organization. Incomplete reads block.
+  Zero minimum runs explicitly allows a quiet target. ObservedAt is the
+  SDK observation time. The current route has no server freshness watermark.
+- `Rollback(ctx, oids, opts)` accepts only explicitly named, changed targets
+  with matching receipts. It restages the previous candidate, rechecks the
+  saved proof and current authority, then restores only the earlier pair
+  of pins. A failed preparation can leave the candidate staged. Active runs
+  retain their original release. Rollback cannot undo external actions.

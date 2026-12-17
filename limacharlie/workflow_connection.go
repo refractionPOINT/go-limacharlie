@@ -1,0 +1,142 @@
+package limacharlie
+
+import (
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+const (
+	// WorkflowMaxConnections bounds a policy's connections.
+	WorkflowMaxConnections = 16
+)
+
+// The kinds of credential a policy connection holds, and what its secret's
+// value must be.
+const (
+	// WorkflowConnectionBearer: the secret is a raw token.
+	WorkflowConnectionBearer = "bearer"
+	// WorkflowConnectionBasic: the secret is user:password.
+	WorkflowConnectionBasic = "basic"
+	// WorkflowConnectionAPIKey: the secret is a raw key, sent in Header.
+	WorkflowConnectionAPIKey = "api_key"
+	// WorkflowConnectionOAuth2: the secret is JSON
+	// {"client_id", "client_secret", "refresh_token"}, exchanged at TokenURL.
+	WorkflowConnectionOAuth2 = "oauth2"
+)
+const workflowSecretPrefix = "hive://secret/"
+
+var (
+	// workflowSecretNameRe is the name part of hive://secret/<name>: one
+	// path segment without spaces or control characters. Hive checks the
+	// name itself and that the secret is readable.
+	workflowSecretNameRe = regexp.MustCompile(`^[^/\s\p{Cc}\p{Cf}]{1,256}$`)
+	// workflowHeaderRe is an HTTP header name (an RFC 9110 token).
+	workflowHeaderRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$")
+	// workflowFQDNLabelRe is one label of a public host name.
+	workflowFQDNLabelRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+// WorkflowConnection is a named credential a policy lets the workflow use
+// for one host. Its secret's value never appears in the source.
+type WorkflowConnection struct {
+	// Host is the public host name the connection is for. The policy's
+	// http_hosts must list it.
+	Host string `json:"host"`
+	// Secret is hive://secret/<name>. Granting it requires read access to
+	// that secret.
+	Secret string `json:"secret"`
+	// Kind is one of the WorkflowConnection* constants.
+	Kind string `json:"kind"`
+	// Header is the header an api_key connection sends its key in. Required
+	// for api_key and refused for any other kind.
+	Header string `json:"header,omitempty"`
+	// TokenURL is where an oauth2 connection exchanges its refresh token:
+	// an absolute https URL whose host http_hosts lists. Required for
+	// oauth2 and refused for any other kind.
+	TokenURL string `json:"token_url,omitempty"`
+}
+
+func workflowSecretRef(field, ref string) error {
+	name, ok := strings.CutPrefix(ref, workflowSecretPrefix)
+	if !ok || !workflowSecretNameRe.MatchString(name) || strings.ContainsAny(name, "?#") {
+		return fmt.Errorf("%s must be hive://secret/<name>", field)
+	}
+	return nil
+}
+
+// workflowPublicHost checks that host is a lowercase public DNS name: no IP
+// literal, no port, no single-label or local name.
+func workflowPublicHost(host string) bool {
+	if host == "" || len(host) > 253 || net.ParseIP(strings.Trim(host, "[]")) != nil {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, l := range labels {
+		if !workflowFQDNLabelRe.MatchString(l) {
+			return false
+		}
+	}
+	tld := labels[len(labels)-1]
+	if strings.Trim(tld, "0123456789") == "" {
+		return false
+	}
+	switch tld {
+	case "local", "localhost", "internal", "localdomain", "home", "lan", "corp", "intranet", "arpa", "invalid", "test", "example":
+		return false
+	}
+	return true
+}
+
+// validate checks one connection. hosts, when not nil, are the policy's
+// http_hosts, which must list the connection's host and token URL host.
+func (c WorkflowConnection) validate(path string, hosts map[string]bool) error {
+	if !workflowPublicHost(c.Host) {
+		return fmt.Errorf("%s.host must be a public host name (lowercase, no IP, no port)", path)
+	}
+	if hosts != nil && !hosts[c.Host] {
+		return fmt.Errorf("%s.host must also be listed in http_hosts", path)
+	}
+	if err := workflowSecretRef(path+".secret", c.Secret); err != nil {
+		return err
+	}
+	switch c.Kind {
+	case WorkflowConnectionBearer, WorkflowConnectionBasic, WorkflowConnectionAPIKey, WorkflowConnectionOAuth2:
+	default:
+		return fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", path)
+	}
+	if c.Kind == WorkflowConnectionAPIKey {
+		if !workflowHeaderRe.MatchString(c.Header) {
+			return fmt.Errorf("%s.header is required for api_key and must be a header name", path)
+		}
+	} else if c.Header != "" {
+		return fmt.Errorf("%s.header is only for api_key connections", path)
+	}
+	if c.Kind == WorkflowConnectionOAuth2 {
+		host, ok := workflowTokenURLHost(c.TokenURL)
+		if !ok {
+			return fmt.Errorf("%s.token_url is required for oauth2 and must be an absolute https URL on a public host", path)
+		}
+		if hosts != nil && !hosts[host] {
+			return fmt.Errorf("%s.token_url's host must also be listed in http_hosts", path)
+		}
+	} else if c.TokenURL != "" {
+		return fmt.Errorf("%s.token_url is only for oauth2 connections", path)
+	}
+	return nil
+}
+
+// workflowTokenURLHost returns the host of an oauth2 token URL, and whether
+// the URL is an absolute https URL on a public host.
+func workflowTokenURLHost(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || u.Fragment != "" || !workflowPublicHost(u.Host) {
+		return "", false
+	}
+	return u.Host, true
+}

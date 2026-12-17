@@ -1,352 +1,326 @@
 package limacharlie
 
 import (
-	"context"
+	"bytes"
+	_ "embed"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"testing/synctest"
+	"time"
 
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 	"github.com/stretchr/testify/require"
 )
 
-// workflowCall is one request the fake Workflows API received.
-type workflowCall struct {
-	Method, Path, ContentType string
-	Body                      map[string]json.RawMessage
-	RawBody                   string
+// Synthetic decision starter built by the portable native tool.
+//
+//go:embed tests/workflow/decision.json
+var decisionPackage []byte
+
+func TestWorkflowWireParity(t *testing.T) {
+	hashes := map[string]string{"schema": "e13e25af56a7c9d9fcc32540ae1ccde7dfa401284406650c3edb1c60d670fe61", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
+	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
+	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
+	typ := reflect.TypeOf((*Organization)(nil))
+	count := 0
+	for _, r := range wf.Routes() {
+		name := "Workflow" + strings.TrimSuffix(r.Request, "Request")
+		m, ok := typ.MethodByName(name)
+		if r.Path == "" {
+			require.False(t, ok)
+			continue
+		}
+		count++
+		require.True(t, ok, name)
+		require.Equal(t, r.Request, m.Type.In(2).Name())
+		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
+	}
+	require.Equal(t, 54, count)
+	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
+		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
+		require.Error(t, e)
+	}
 }
 
-// fakeWorkflowsAPI serves /v1/workflows/ with reply(path) and records calls.
-type fakeWorkflowsAPI struct {
-	mu    sync.Mutex
-	calls []workflowCall
+func TestWorkflowRefusalsPathsAndErrors(t *testing.T) {
+	ctx := t.Context()
+	var calls int
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		return workflowResponse(429, `{"error_code":"budget_exceeded","retryable":true,"retry_after_ms":42}`)
+	})
+	for _, id := range []string{".", "..", "abc/def", "%2f", "a?b", "a#b", "a\n"} {
+		_, e := org.WorkflowGetBuild(ctx, wf.GetBuildRequest{BuildID: id})
+		require.ErrorIs(t, e, ErrWorkflowRequest)
+	}
+	_, e := org.WorkflowGetRunBudget(ctx, wf.GetRunBudgetRequest{Period: "2026-13"})
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	_, e = org.WorkflowCreateReadSession(ctx, wf.CreateReadSessionRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, IdempotencyKey: "k"})
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	_, e = org.WorkflowStartRun(ctx, wf.StartRunRequest{Workflow: "demo", Inputs: wf.Object{"a": strings.Repeat("a", 65536)}, IdempotencyKey: "k"})
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	require.Zero(t, calls)
+	start := wf.StartRunRequest{Workflow: "demo", Inputs: wf.Object{}, IdempotencyKey: "k"}
+	_, e = org.WorkflowStartRun(ctx, start)
+	require.Equal(t, 1, calls)
+	require.Equal(t, "budget_exceeded", WorkflowErrorCode(e))
+	require.False(t, IsWorkflowOutcomeUnknown(e))
+	for _, status := range []int{401, 307, 404, 500, 502, 504, 202} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			calls++
+			return workflowResponse(status, `{"error":"untrusted-secret-value"}`)
+		})
+		before := calls
+		_, e = org.WorkflowStartRun(ctx, start)
+		require.Error(t, e)
+		require.NotContains(t, e.Error(), "untrusted-secret-value")
+		require.Equal(t, before+1, calls)
+		require.Equal(t, status >= 500 || status < 400, IsWorkflowOutcomeUnknown(e))
+	}
+	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		require.JSONEq(t, "{}", string(b))
+		require.Equal(t, "/v1/workflows/"+testOID+"/runs/"+newArtifact+"/inspect", r.URL.Path)
+		return workflowResponse(403, `{"error":"forbidden","reason_code":"inspection_expired"}`)
+	})
+	_, e = org.WorkflowInspectRun(ctx, wf.InspectRunRequest{RunID: newArtifact})
+	var refusal *WorkflowError
+	require.ErrorAs(t, e, &refusal)
+	require.Equal(t, "inspection_expired", refusal.Reason)
+	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "period=2026-12&workflow=triage", r.URL.RawQuery)
+		require.Empty(t, r.ContentLength)
+		return workflowResponse(200, wf.Budget{Revision: "0", Used: "1", Limit: "0", Period: "2026-12"})
+	})
+	_, e = org.WorkflowGetRunBudget(ctx, wf.GetRunBudgetRequest{Period: "2026-12", Workflow: "triage"})
+	require.Equal(t, "invalid_response", WorkflowErrorCode(e))
 }
 
-func (f *fakeWorkflowsAPI) recorded() []workflowCall {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]workflowCall(nil), f.calls...)
-}
-
-func setupWorkflowsAPI(t *testing.T, reply func(c workflowCall) (int, string)) (*fakeWorkflowsAPI, *Organization) {
-	t.Helper()
-	ms, org := setupMock(t)
-	f := &fakeWorkflowsAPI{}
-	ms.CustomHandlers["/v1/workflows/"] = func(w http.ResponseWriter, r *http.Request) {
+func TestWorkflowWebhookAndGraph(t *testing.T) {
+	secret := bytes.Repeat([]byte("s"), 32)
+	body := []byte(" { \"key\":42 }\n")
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Empty(t, r.Header.Get("Authorization"))
+		require.Equal(t, "/v1/workflows/"+testOID+"/webhooks/triage", r.URL.Path)
 		raw, _ := io.ReadAll(r.Body)
-		c := workflowCall{Method: r.Method, Path: r.URL.EscapedPath(), ContentType: r.Header.Get("Content-Type"), RawBody: string(raw)}
-		if len(raw) > 0 {
-			if err := json.Unmarshal(raw, &c.Body); err != nil {
-				t.Errorf("decode workflow request: %v", err)
+		require.Equal(t, body, raw)
+		require.Equal(t, WorkflowWebhookSignature(secret, 42, testOID, "triage", "delivery", body), r.Header.Get("X-Workflow-Signature"))
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact})
+	})
+	_, e := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "delivery", Timestamp: time.Unix(42, 0), Secret: secret, Body: body, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+	require.NoError(t, e)
+	cursors := []string{"a", "b", "a"}
+	calls := 0
+	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		cursor := cursors[calls]
+		calls++
+		return workflowResponse(200, wf.RunPage{Cursor: cursor, Items: []wf.Run{}})
+	})
+	e = org.WorkflowListRunsPages(t.Context(), wf.ListRunsRequest{}, 4, func(page *wf.RunPage) error { return nil })
+	require.ErrorIs(t, e, ErrWorkflowIncomplete)
+	require.Equal(t, 3, calls)
+}
+
+func TestWorkflowPackageRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	b, e := wf.Decode[wf.Bundle](decisionPackage)
+	require.NoError(t, e)
+	id, e := wf.Digest(b.Manifest)
+	require.NoError(t, e)
+	require.Equal(t, "b812b9b42ed781b8e5e188d601da31a52b050429571431270de62cc083b08995", id)
+	var mu sync.Mutex
+	uploaded := map[string][]byte{}
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "PUT" || r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("unsafe transfer")
+		}
+		raw, _ := io.ReadAll(r.Body)
+		h := wf.Hash(raw)
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path != "/"+h || uploaded[h] != nil {
+			t.Error("unexpected object or duplicate write")
+		}
+		uploaded[h] = raw
+	}))
+	defer objects.Close()
+	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", objects.URL)
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "Bearer "+testOID, r.Header.Get("Authorization"))
+		switch path := r.URL.Path; {
+		case strings.HasSuffix(path, "/uploads"):
+			var req wf.CreateUploadRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			distinct, e := workflowInventory(req.Files)
+			require.NoError(t, e)
+			require.Less(t, len(distinct), len(req.Files))
+			u := wf.Upload{UploadID: "example", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
+			for i, f := range distinct {
+				u.Slots = append(u.Slots, wf.Slot{Slot: fmt.Sprint(i), URL: objects.URL + "/" + f.SHA256 + "?private=capability", SHA256: f.SHA256, Size: f.Size})
 			}
-		}
-		f.mu.Lock()
-		f.calls = append(f.calls, c)
-		f.mu.Unlock()
-		status, body := reply(c)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}
-	return f, org
-}
-
-// A source with the details a digest depends on: no final newline would be
-// as significant as this one, and the escapes, tabs and non-ASCII text must
-// reach the service unchanged.
-const tinyWorkflow = "{\"schema\": 1, \"inputs\": {\"sid\": \"string\"},\n\t\"steps\": [{\"id\": \"a\", \"use\": \"transform\", \"with\": {\"note\": \"<&> caf\u00e9 \\u00e9\"}}]}\n"
-
-func TestWorkflowRuntimeRoutes(t *testing.T) {
-	r := require.New(t)
-	digest := WorkflowSourceSHA256([]byte(tinyWorkflow))
-	replies := map[string]string{
-		"GET catalog":            `{"schema":1,"inputs":["string","number","boolean","object"],"actions":[{"use":"http.post","kind":"write","description":"POST","fields":["url","with"]}],"limits":{"steps":64,"source_bytes":131072,"inputs_bytes":65536},"example":"{\"schema\":1}"}`,
-		"POST validate":          `{"sha256":"` + digest + `","steps":1}`,
-		"POST simulate":          `{"state":"blocked","sha256":"` + digest + `","steps":[{"step":"a","use":"transform","state":"completed","output":{"note":"x"}},{"step":"b","use":"http.post","state":"blocked","reason":"no mock"}],"issues":[]}`,
-		"POST import/tines":      `{"compatible":true,"source":` + mustJSON(t, tinyWorkflow) + `,"sha256":"` + digest + `","issues":[]}`,
-		"POST runs":              `{"run_id":"r-1","state":"ready","sha256":"` + digest + `"}`,
-		"POST runs/search":       `{"runs":[{"run_id":"r-1","state":"approval","workflow":"inventory","created":"2026-12-01T10:00:00Z"}],"cursor":"2026-12-01T10:00:00Z/r-1"}`,
-		"GET runs/r-1":           `{"run_id":"r-1","workflow":"inventory","sha256":"` + digest + `","state":"approval","step":"review","seq":3,"reason":"","created":"2026-12-01T10:00:00Z","due":"2026-12-01T11:00:00Z","approval_id":"ap-1","next_action":"sensor.isolate","sid":"s-1","events":[{"seq":1,"state":"ready","actor":"apikey:k","reason":"accepted","at":"2026-12-01T10:00:00Z"}],"future":"ignored"}`,
-		"POST runs/r-1/decision": `{"run_id":"r-1","state":"ready","sha256":"` + digest + `"}`,
-		"POST runs/r-1/cancel":   `{"run_id":"r-1","state":"cancelled","sha256":"` + digest + `"}`,
-	}
-	prefix := "/v1/workflows/" + testOID + "/"
-	f, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) {
-		body, ok := replies[c.Method+" "+strings.TrimPrefix(c.Path, prefix)]
-		if !ok {
-			return 404, `{"error":"not_found"}`
-		}
-		return 200, body
-	})
-	ctx := context.Background()
-
-	cat, err := org.WorkflowCatalog(ctx)
-	r.NoError(err)
-	r.Equal(64, cat.Limits.Steps)
-	r.Equal("write", cat.Actions[0].Kind)
-	r.Equal(`{"schema":1}`, cat.Example)
-
-	v, err := org.WorkflowValidate(ctx, tinyWorkflow)
-	r.NoError(err)
-	r.Equal(1, v.Steps)
-
-	sim, err := org.WorkflowSimulate(ctx, WorkflowSimulateRequest{Source: tinyWorkflow, Mocks: map[string]any{"b": map[string]any{"decision": "approve"}}})
-	r.NoError(err)
-	r.Equal("blocked", sim.State)
-	r.JSONEq(`{"note":"x"}`, string(sim.Steps[0].Output))
-	r.Nil(sim.WithoutOutputs().Steps[0].Output)
-	r.NotNil(sim.Steps[0].Output, "WithoutOutputs leaves the original alone")
-
-	imp, err := org.WorkflowImportStory(ctx, []byte(`{"name":"story"}`))
-	r.NoError(err)
-	r.True(imp.Compatible)
-	r.Equal(tinyWorkflow, imp.Source)
-
-	rec, err := org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory", Inputs: map[string]any{"sid": "s-1", "register": true}, IdempotencyKey: "enrollment-42"})
-	r.NoError(err)
-	r.Equal(WorkflowRunReceipt{RunID: "r-1", State: "ready", SHA256: digest}, *rec)
-
-	list, err := org.WorkflowListRuns(ctx, WorkflowListRunsOptions{State: "approval"})
-	r.NoError(err)
-	r.Len(list.Runs, 1)
-	r.Equal("2026-12-01T10:00:00Z/r-1", list.Cursor)
-
-	run, err := org.WorkflowGetRun(ctx, "r-1")
-	r.NoError(err)
-	r.Equal("ap-1", run.ApprovalID)
-	r.Equal("sensor.isolate", run.NextAction)
-	r.NotNil(run.Due)
-	r.Len(run.Events, 1)
-
-	_, err = org.WorkflowDecide(ctx, "r-1", WorkflowDecisionRequest{Step: "review", ApprovalID: "ap-1", Decision: "approve"})
-	r.NoError(err)
-	c, err := org.WorkflowCancelRun(ctx, "r-1")
-	r.NoError(err)
-	r.Equal("cancelled", c.State)
-
-	calls := f.recorded()
-	r.Len(calls, 9, "one request per call, none retried")
-	byRoute := map[string]workflowCall{}
-	for _, c := range calls {
-		byRoute[c.Method+" "+strings.TrimPrefix(c.Path, prefix)] = c
-		if c.Method == http.MethodPost {
-			r.Equal("application/json", c.ContentType)
-		} else {
-			r.Empty(c.RawBody)
-		}
-	}
-	// The source reaches the service as the exact text given.
-	for _, route := range []string{"POST validate", "POST simulate"} {
-		var got string
-		r.NoError(json.Unmarshal(byRoute[route].Body["source"], &got))
-		r.Equal(tinyWorkflow, got, route)
-	}
-	r.JSONEq(`{}`, string(byRoute["POST simulate"].Body["inputs"]), "absent inputs are sent as {}")
-	r.JSONEq(`{"b":{"decision":"approve"}}`, string(byRoute["POST simulate"].Body["mocks"]))
-	r.JSONEq(`{"story":"{\"name\":\"story\"}"}`, byRoute["POST import/tines"].RawBody)
-	r.JSONEq(`{"workflow":"inventory","inputs":{"sid":"s-1","register":true},"idempotency_key":"enrollment-42"}`, byRoute["POST runs"].RawBody)
-	r.JSONEq(`{"state":"approval"}`, byRoute["POST runs/search"].RawBody)
-	r.JSONEq(`{"step":"review","approval_id":"ap-1","decision":"approve"}`, byRoute["POST runs/r-1/decision"].RawBody)
-	r.JSONEq(`{}`, byRoute["POST runs/r-1/cancel"].RawBody)
-}
-
-func mustJSON(t *testing.T, v any) string {
-	b, err := json.Marshal(v)
-	require.NoError(t, err)
-	return string(b)
-}
-
-// Nothing is sent for a request the API would refuse, and the refusal never
-// quotes the value: idempotency keys and inputs may be sensitive.
-func TestWorkflowRequestsRefusedLocally(t *testing.T) {
-	f, org := setupWorkflowsAPI(t, func(workflowCall) (int, string) { return 200, `{}` })
-	ctx := context.Background()
-	secretish := "key-\x00-sekrit"
-	cases := map[string]error{}
-	_, cases["missing key"] = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory"})
-	_, cases["control char key"] = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: secretish})
-	_, cases["long key"] = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: strings.Repeat("k", 129)})
-	_, cases["bad name"] = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "Inventory", IdempotencyKey: "k"})
-	_, cases["big inputs"] = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k", Inputs: map[string]any{"x": strings.Repeat("a", WorkflowMaxInputsBytes)}})
-	_, cases["run id traversal"] = org.WorkflowGetRun(ctx, "../runs")
-	_, cases["run id slash"] = org.WorkflowCancelRun(ctx, "a/b")
-	_, cases["decision"] = org.WorkflowDecide(ctx, "r-1", WorkflowDecisionRequest{Step: "s", ApprovalID: "a", Decision: "yes"})
-	_, cases["approval id"] = org.WorkflowDecide(ctx, "r-1", WorkflowDecisionRequest{Step: "s", ApprovalID: "a b", Decision: "deny"})
-	_, cases["empty source"] = org.WorkflowValidate(ctx, "  \n")
-	_, cases["invalid utf8"] = org.WorkflowSimulate(ctx, WorkflowSimulateRequest{Source: "{\xff}"})
-	_, cases["oversized body"] = org.WorkflowImportStory(ctx, []byte(strings.Repeat("a", WorkflowMaxRequestBytes)))
-	_, cases["bad state"] = org.WorkflowListRuns(ctx, WorkflowListRunsOptions{State: "a\nb"})
-	for name, err := range cases {
-		require.ErrorIs(t, err, ErrWorkflowRequest, name)
-		require.False(t, IsWorkflowOutcomeUnknown(err), name)
-		require.NotContains(t, err.Error(), "sekrit", name)
-	}
-	require.Empty(t, f.recorded())
-}
-
-// A write is sent once: after an ambiguous failure the caller decides, with
-// the same idempotency key or by reading the run. A read may be re-sent.
-func TestWorkflowWritesNeverReplayed(t *testing.T) {
-	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout} {
-		f, org := setupWorkflowsAPI(t, func(workflowCall) (int, string) { return status, `{"error":"workflows service timed out"}` })
-		org.client.gatewayTimeoutRetryDelay = 1
-		ctx := context.Background()
-		_, errStart := org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
-		_, errDecide := org.WorkflowDecide(ctx, "r-1", WorkflowDecisionRequest{Step: "s", ApprovalID: "a", Decision: "approve"})
-		_, errCancel := org.WorkflowCancelRun(ctx, "r-1")
-		for _, err := range []error{errStart, errDecide, errCancel} {
-			require.Error(t, err)
-			require.True(t, IsWorkflowOutcomeUnknown(err), "status %d", status)
-			require.Equal(t, "", WorkflowErrorCode(err), "a gateway message is not an API code")
-		}
-		require.Len(t, f.recorded(), 3, "status %d: each write sent exactly once", status)
-
-		_, err := org.WorkflowGetRun(ctx, "r-1")
-		require.Error(t, err)
-		require.Greater(t, len(f.recorded()), 4, "status %d: a read is retried", status)
-	}
-}
-
-func TestWorkflowErrorCodes(t *testing.T) {
-	for code, status := range map[string]int{
-		WorkflowErrBadRequest: 400, WorkflowErrForbidden: 403, WorkflowErrNotFound: 404, WorkflowErrConflict: 409, WorkflowErrUnavailable: 503,
-	} {
-		_, org := setupWorkflowsAPI(t, func(workflowCall) (int, string) { return status, `{"error":"` + code + `"}` })
-		_, err := org.WorkflowStartRun(context.Background(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
-		require.Equal(t, code, WorkflowErrorCode(err))
-		require.Equal(t, status >= 500, IsWorkflowOutcomeUnknown(err), code)
-	}
-	require.Equal(t, "", WorkflowErrorCode(errors.New("not_found")))
-}
-
-// An answer is only trusted for the exact source it describes, and an
-// incompatible import never hands back a partial draft.
-func TestWorkflowAnswersCheckedAgainstSource(t *testing.T) {
-	other := strings.Repeat("0", 64)
-	_, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) {
-		switch {
-		case strings.HasSuffix(c.Path, "/validate"):
-			return 200, `{"sha256":"` + other + `","steps":1}`
-		case strings.HasSuffix(c.Path, "/simulate"):
-			return 200, `{"state":"completed","sha256":"` + other + `","steps":[],"issues":[]}`
-		case strings.Contains(c.Path, "/import/"):
-			if strings.Contains(c.RawBody, "partial") {
-				return 200, `{"compatible":false,"source":"{}","sha256":"` + other + `","issues":[{"path":"agents[1]","code":"unsupported_agent","message":"no equivalent"}]}`
+			return workflowResponse(int(workflowRoutes["create_upload"].SuccessStatus), u)
+		case strings.HasSuffix(path, "/builds"):
+			var req wf.CreateBuildRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			mu.Lock()
+			defer mu.Unlock()
+			for h, data := range b.Blobs {
+				require.Equal(t, data, uploaded[h])
 			}
-			return 200, `{"compatible":true,"source":"{}","sha256":"` + other + `","issues":[]}`
+			require.Equal(t, "example", req.UploadID)
+			tree, _ := wf.Canonical(b.Manifest.Source)
+			require.Equal(t, tree, uploaded[req.SourceTreeSHA256])
+			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
+		case strings.Contains(path, "/blobs/"):
+			h := path[strings.LastIndex(path, "/")+1:]
+			data := b.Blobs[h]
+			var req wf.Object
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			require.Len(t, req, 1)
+			off := uint64(req["offset"].(float64))
+			end := min(off+201, uint64(len(data)))
+			return workflowResponse(200, wf.PackageChunk{ArtifactSHA256: id, SHA256: h, Offset: off, Size: uint64(len(data)), Data: data[off:end], Eof: int(end) == len(data)})
+		default:
+			return workflowResponse(200, wf.Artifact{ArtifactSHA256: id, Manifest: b.Manifest, ProvenanceSHA256: oldArtifact})
 		}
-		return 404, `{"error":"not_found"}`
 	})
-	ctx := context.Background()
-	_, err := org.WorkflowValidate(ctx, tinyWorkflow)
-	require.ErrorContains(t, err, "digest")
-	_, err = org.WorkflowSimulate(ctx, WorkflowSimulateRequest{Source: tinyWorkflow})
-	require.ErrorContains(t, err, "digest")
-	_, err = org.WorkflowImportStory(ctx, []byte(`{}`))
-	require.ErrorContains(t, err, "digest")
-	imp, err := org.WorkflowImportStory(ctx, []byte(`{"partial":true}`))
-	require.NoError(t, err)
-	require.False(t, imp.Compatible)
-	require.Empty(t, imp.Source)
-	require.Empty(t, imp.SHA256)
-	require.Equal(t, "unsupported_agent", imp.Issues[0].Code)
-}
-
-func TestWorkflowRefusesIncompleteReplies(t *testing.T) {
-	ctx := context.Background()
-	f, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) {
-		if strings.HasSuffix(c.Path, "/import/tines") {
-			return 200, `{"compatible":true,"source":"{}"}`
-		}
-		return 200, `{}`
-	})
-	_, err := org.WorkflowValidate(ctx, tinyWorkflow)
-	require.ErrorContains(t, err, "digest")
-	_, err = org.WorkflowSimulate(ctx, WorkflowSimulateRequest{Source: tinyWorkflow})
-	require.ErrorContains(t, err, "digest")
-	_, err = org.WorkflowImportStory(ctx, []byte("{}"))
-	require.ErrorContains(t, err, "digest")
-	_, err = org.WorkflowStartRun(ctx, WorkflowStartRunRequest{Workflow: "sample", IdempotencyKey: "same"})
-	require.True(t, IsWorkflowOutcomeUnknown(err))
-	require.Len(t, f.recorded(), 4)
-	_, err = org.WorkflowCancelRun(ctx, "..")
-	require.ErrorIs(t, err, ErrWorkflowRequest)
-	require.Len(t, f.recorded(), 4)
-}
-
-func TestWorkflowErrorRedactsProxyResponse(t *testing.T) {
-	_, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) { return 502, `{"error":"echoed-sensitive-value"}` })
-	_, err := org.WorkflowCancelRun(context.Background(), "example")
-	require.True(t, IsWorkflowOutcomeUnknown(err))
-	require.NotContains(t, err.Error(), "echoed-sensitive-value")
-}
-
-func TestWorkflowStorySizeBeforeHTMLEscaping(t *testing.T) {
-	_, org := setupWorkflowsAPI(t, func(c workflowCall) (int, string) { return 200, `{"compatible":false,"issues":[]}` })
-	_, err := org.WorkflowImportStory(context.Background(), []byte(strings.Repeat("<<x>>", 100000)))
-	require.NoError(t, err)
-}
-
-func TestWorkflowUnconfirmedStatuses(t *testing.T) {
-	for _, status := range []int{http.StatusCreated, http.StatusAccepted, http.StatusNoContent, http.StatusRequestTimeout} {
-		f, org := setupWorkflowsAPI(t, func(workflowCall) (int, string) { return status, "" })
-		_, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
-		require.Error(t, err)
-		require.True(t, IsWorkflowOutcomeUnknown(err), "status %d", status)
-		require.Len(t, f.recorded(), 1)
+	result, e := org.WorkflowPublishPackage(ctx, b, nil, "build-key")
+	require.NoError(t, e)
+	require.Equal(t, "queued", result.State)
+	fetched, e := org.WorkflowDownloadPackage(ctx, id)
+	require.NoError(t, e)
+	require.Equal(t, b, *fetched)
+	for h, data := range b.Blobs {
+		require.Equal(t, data, fetched.Blobs[h])
 	}
+	b.Blobs[b.Manifest.Plan.SHA256] = []byte("tampered")
+	_, e = org.WorkflowPublishPackage(ctx, b, nil, "build-key")
+	require.Error(t, e)
 }
 
-func TestWorkflowLostResponse(t *testing.T) {
-	ms, org := setupMock(t)
-	ms.CustomHandlers["/v1/workflows/"] = func(w http.ResponseWriter, r *http.Request) {
-		ms.recordCall(r, readBody(r))
-		conn, _, err := w.(http.Hijacker).Hijack()
-		if err != nil {
-			t.Errorf("hijack: %v", err)
-			return
-		}
-		conn.Close()
-	}
-	ms.ResetCalls()
-	_, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
+func TestWorkflowNoRedirectOrPartialUpload(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Redirect(w, r, "/again", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", server.URL)
+	file := wf.UploadFile{SHA256: wf.Hash([]byte("x")), Kind: "project", Size: 1}
+	other := file
+	other.Kind = "source"
+	files := []wf.UploadFile{file, other}
+	upload := wf.Upload{UploadID: "upload", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli()), Slots: []wf.Slot{{Slot: "slot", SHA256: file.SHA256, Size: 1, URL: server.URL + "/object?secret=private"}}}
+	blobs := map[string][]byte{file.SHA256: []byte("x")}
+	err := UploadWorkflowBlobs(t.Context(), files, upload, blobs)
 	require.Error(t, err)
-	require.True(t, IsWorkflowOutcomeUnknown(err))
-	require.Len(t, ms.Calls(), 1)
+	require.NotContains(t, err.Error(), "private")
+	require.Equal(t, int32(1), calls.Load())
+	require.NotContains(t, fmt.Sprintf("%#v", upload), "private")
+	for _, url := range []string{"http://127.0.0.1:2/object", server.URL + "/../object", server.URL + "/%2e%2e/object", server.URL + "/a#x", server.URL + "/%252f"} {
+		upload.Slots[0].URL = url
+		require.Error(t, UploadWorkflowBlobs(t.Context(), files, upload, blobs))
+	}
+	upload.Slots[0].URL = server.URL + "/object"
+	files[1].Size++
+	require.Error(t, UploadWorkflowBlobs(t.Context(), files, upload, blobs))
+	files[1].Size--
+	upload.ExpiresAtMS = 1
+	require.Error(t, UploadWorkflowBlobs(t.Context(), files, upload, blobs))
+	require.Equal(t, int32(1), calls.Load())
 }
 
-type workflowThrottle struct{ bodies []string }
-
-func (tr *workflowThrottle) RoundTrip(r *http.Request) (*http.Response, error) {
-	defer r.Body.Close()
-	b, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
-	}
-	tr.bodies = append(tr.bodies, string(b))
-	status, body := http.StatusTooManyRequests, `{"error":"quota"}`
-	if len(tr.bodies) > 1 {
-		status = http.StatusOK
-		body = `{"run_id":"r-1","state":"ready","sha256":"` + WorkflowSourceSHA256([]byte(tinyWorkflow)) + `"}`
-	}
-	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
-}
-
-func TestWorkflowRetryAfterExplicitThrottle(t *testing.T) {
-	_, org := setupMock(t)
-	tr := &workflowThrottle{}
-	org.client.httpClient = &http.Client{Transport: tr}
-	// The request stays in memory so the retry timer runs on virtual time.
-	synctest.Test(t, func(t *testing.T) {
-		got, err := org.WorkflowStartRun(t.Context(), WorkflowStartRunRequest{Workflow: "inventory", IdempotencyKey: "k"})
-		require.NoError(t, err)
-		require.Equal(t, "r-1", got.RunID)
-		require.Len(t, tr.bodies, 2)
-		require.Equal(t, tr.bodies[0], tr.bodies[1])
+func TestWorkflowTransferAndEvidenceBinding(t *testing.T) {
+	ctx := t.Context()
+	targetID := workflowTestOID(2)
+	offer := wf.Transfer{SourceOID: testOID, TargetOID: targetID, ArtifactSHA256: newArtifact, TransferID: oldArtifact, State: "offered", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
+	source := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "Bearer "+testOID, r.Header.Get("Authorization"))
+		require.True(t, strings.HasSuffix(r.URL.Path, newArtifact+"/export"))
+		return workflowResponse(int(workflowRoutes["export_package"].SuccessStatus), offer)
 	})
+	calls := 0
+	target := workflowTestOrg(targetID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "Bearer "+targetID, r.Header.Get("Authorization"))
+		var req wf.ImportPackageRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		require.Equal(t, offer.TransferID, req.TransferID)
+		require.Equal(t, testOID, req.SourceOID)
+		queued := offer
+		queued.State = "queued"
+		return workflowResponse(202, queued)
+	})
+	x, e := target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
+	require.NoError(t, e)
+	require.Equal(t, "queued", x.State)
+	offer.TargetOID = workflowTestOID(3)
+	_, e = target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
+	require.Error(t, e)
+	offer.TargetOID = targetID
+	offer.ExpiresAtMS = 1
+	_, e = target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
+	require.Error(t, e)
+	require.Equal(t, 1, calls)
+	exp := wf.Export{ExportID: oldArtifact, EvidenceID: newArtifact, State: "ready", ExpiresAtMS: uint64(time.Now().Add(time.Hour).UnixMilli())}
+	for _, bad := range []string{"", "evidence", "digest", "expiry", "length"} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			var req wf.ReadExportRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			c := wf.ExportChunk{ExportID: exp.ExportID, EvidenceID: exp.EvidenceID, ExpiresAtMS: exp.ExpiresAtMS, Size: 2, Offset: req.Offset, SHA256: wf.Hash([]byte("ab")), Data: []byte("a")}
+			if req.Offset == 1 {
+				c.Eof = true
+				c.Data = []byte("b")
+				switch bad {
+				case "evidence":
+					c.EvidenceID = oldArtifact
+				case "digest":
+					c.Data = []byte("x")
+				case "expiry":
+					c.ExpiresAtMS++
+				case "length":
+					c.Size++
+				}
+			}
+			return workflowResponse(200, c)
+		})
+		raw, e := org.WorkflowDownloadEvidence(ctx, exp, 2)
+		if bad == "" {
+			require.NoError(t, e)
+			require.Equal(t, "ab", string(raw))
+		} else {
+			require.Error(t, e)
+			require.Nil(t, raw)
+		}
+	}
+}
+
+func TestWorkflowExchangeIsolatedAndNeverReplays(t *testing.T) {
+	var exchanges, requests atomic.Int32
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "jwt.invalid" {
+			n := exchanges.Add(1)
+			return workflowResponse(200, map[string]string{"jwt": fmt.Sprint(n)})
+		}
+		requests.Add(1)
+		return workflowResponse(401, `{}`)
+	})
+	org.client.options.JWT = ""
+	org.client.options.APIKey = "fixture"
+	org.client.jwtURL = "https://jwt.invalid"
+	in := wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, IdempotencyKey: "action"}
+	for i := int32(1); i <= 2; i++ {
+		_, err := org.WorkflowStartRun(t.Context(), in)
+		require.Error(t, err)
+		require.Equal(t, i, exchanges.Load())
+		require.Equal(t, i, requests.Load())
+		require.Empty(t, org.client.GetCurrentJWT())
+	}
 }
