@@ -327,7 +327,7 @@ func TestWorkflowHealthClockAndPages(t *testing.T) {
 				run := wf.Run{RunID: oldArtifact, Workflow: "triage", State: tc.state, Revision: "1", CreatedMS: uint64(clock.Add(time.Duration(tc.skew) * time.Second).UnixMilli()), ReleaseSHA256: s.after.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256}
 				var in wf.ObserveRunsRequest
 				_ = json.NewDecoder(r.Body).Decode(&in)
-				return workflowResponse(200, testHealthPage(in, []wf.Run{run}, ""))
+				return workflowResponse(200, testHealthPage(in, []wf.Run{run}, "", clock))
 			}
 			return s.handle(r)
 		})
@@ -344,7 +344,7 @@ func TestWorkflowHealthClockAndPages(t *testing.T) {
 }
 
 func TestWorkflowImportAndStageRecovery(t *testing.T) {
-	for _, fault := range []string{"refused", "lost", "expired", "accepted_expired", "retired", "failed", "baseline", "source_ack", "source_deny", "target_deny"} {
+	for _, fault := range []string{"refused", "lost", "importing_expired", "expired", "accepted_expired", "retired", "failed", "baseline", "source_ack", "source_deny", "target_deny"} {
 		t.Run(fault, func(t *testing.T) {
 			b, e := wf.Decode[wf.Bundle](decisionPackage)
 			require.NoError(t, e)
@@ -392,7 +392,7 @@ func TestWorkflowImportAndStageRecovery(t *testing.T) {
 					}
 					keys = append(keys, in.IdempotencyKey)
 					if imports == 1 {
-						if fault == "lost" {
+						if fault == "lost" || fault == "importing_expired" {
 							return nil, errors.New("dropped")
 						}
 						return workflowResponse(429, `{"error_code":"budget_exceeded","retryable":true}`)
@@ -452,14 +452,14 @@ func TestWorkflowImportAndStageRecovery(t *testing.T) {
 				require.Equal(t, 1, imports)
 				return
 			}
-			if fault == "expired" {
+			if fault == "expired" || fault == "importing_expired" {
 				c.TransferExpiryMS = 1
 				prior[testOID] = c
 			}
 			_, e = f.Stage(t.Context(), "pilot", source, o)
 			require.ErrorIs(t, e, ErrWorkflowIncomplete)
 			require.Equal(t, 2, imports)
-			if fault == "expired" {
+			if fault == "expired" || fault == "importing_expired" {
 				require.Equal(t, 2, exports)
 				require.NotEqual(t, keys[0], keys[1])
 			} else {
@@ -613,7 +613,7 @@ func TestWorkflowHealthMinimumAndMissingReceipt(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/runs/observe") {
 			var in wf.ObserveRunsRequest
 			_ = json.NewDecoder(r.Body).Decode(&in)
-			return workflowResponse(200, testHealthPage(in, nil, ""))
+			return workflowResponse(200, testHealthPage(in, nil, "", time.Now()))
 		}
 		return s.handle(r)
 	})

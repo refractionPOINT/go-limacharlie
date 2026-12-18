@@ -767,8 +767,7 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 			return
 		}
 		h.PromotedAt = time.UnixMilli(s.pol.SysMtd.LastMod)
-		from := h.ObservedAt.Add(-st.Health.duration())
-		if s.pol.SysMtd.LastMod <= 0 || h.PromotedAt.After(from) {
+		if s.pol.SysMtd.LastMod <= 0 {
 			h.Error = "soak_incomplete"
 			return
 		}
@@ -781,7 +780,7 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		var oldestPending int64
 		var snapshot time.Time
 		var deadlines []int64
-		req := wf.ObserveRunsRequest{Workflow: f.rollout.Workflow, ReleaseSHA256: h.ReleaseSHA256, FromMS: uint64(from.UnixMilli()), UntilMS: uint64(h.ObservedAt.UnixMilli()), Limit: 100}
+		req := wf.ObserveRunsRequest{Workflow: f.rollout.Workflow, ReleaseSHA256: h.ReleaseSHA256, WindowMS: uint64(st.Health.duration().Milliseconds()), Limit: 100}
 		e = f.orgs[id].WorkflowObserveRunsPages(ctx, req, budget, func(page *wf.RunHealthPage) error {
 			snapshot, _ = time.Parse(time.RFC3339Nano, page.SnapshotAt)
 			h.CoveredThroughMS = int64(page.CoveredThroughMS)
@@ -817,11 +816,15 @@ func (f *WorkflowFleet) health(ctx context.Context, i int, rows map[string]Workf
 		// Coverage is certified only by the final page. Mutable states and
 		// pending deadlines are evaluated at the one server snapshot.
 		end := now()
-		if end.Before(h.ObservedAt) || h.CoveredThroughMS != int64(req.UntilMS) || snapshot.IsZero() || snapshot.After(end.Add(30*time.Second)) {
+		if end.Before(h.ObservedAt) || h.CoveredThroughMS != snapshot.UnixMilli() || snapshot.IsZero() || snapshot.After(end.Add(30*time.Second)) {
 			h.Error = "incomplete"
 			return
 		}
 		h.ObservedAt = snapshot
+		if h.PromotedAt.After(snapshot.Add(-st.Health.duration())) {
+			h.Error = "soak_incomplete"
+			return
+		}
 		if oldestPending > 0 {
 			h.OldestPendingMS = max(0, snapshot.UnixMilli()-oldestPending)
 		}

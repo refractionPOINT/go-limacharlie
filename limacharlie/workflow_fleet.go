@@ -36,7 +36,9 @@ type WorkflowFleetOptions struct {
 	// ReconcileOnly permits recovery of Prior promotions, without preparation
 	// or new source/policy writes. Untouched tenants are omitted from the result.
 	ReconcileOnly bool
-	// DispatchDeadline limits new policy sends after durable intent storage.
+	// DispatchDeadline limits new policy sends after durable intent storage
+	// and bounds the send context. In-flight expiry remains an unknown outcome
+	// requiring ReconcileOnly recovery.
 	DispatchDeadline time.Time
 	Mode             WorkflowFleetMode
 	OperationID      string

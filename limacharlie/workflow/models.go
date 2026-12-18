@@ -1055,8 +1055,9 @@ type ListRunsRequest struct {
 type ObserveRunsRequest struct {
 	Workflow      string `json:"workflow"`
 	ReleaseSHA256 string `json:"release_sha256"`
-	FromMS        uint64 `json:"from_ms"`
-	UntilMS       uint64 `json:"until_ms"`
+	FromMS        uint64 `json:"from_ms,omitempty"`
+	UntilMS       uint64 `json:"until_ms,omitempty"`
+	WindowMS      uint64 `json:"window_ms,omitempty"`
 	Cursor        string `json:"cursor,omitempty"`
 	Limit         uint64 `json:"limit,omitempty"`
 }

@@ -230,7 +230,10 @@ stages:
   An expired, unused offer needs fresh source authorization. Accepted imports
   keep their transfer ID through expiry. If the service retires a transfer,
   staging checks for the exact installed package and otherwise stops. A
-  confirmed `failed` transfer can restart with an authorized source.
+  confirmed `failed` transfer can restart with an authorized source. An
+  expired unacknowledged import can also restart when authoritative transfer
+  and package reads both return `not_found`; denied or accepted receipts
+  never use this recovery path.
   No test, grant or approval is inferred. Review releases separately.
 - `Freeze(ctx, approvals)` reads all targets and seals the expected etags,
   previous and desired pins, proof revisions and rollout configuration.
@@ -248,14 +251,19 @@ stages:
   preparations or Hive writes and without waiting for predecessor health.
   It omits untouched targets and preserves unresolved intents on denied reads.
   `DispatchDeadline` stops a new policy send if health expires while its
-  durable intent is being stored; it also bounds the send context.
+  durable intent is being stored; it also bounds the send context. If the
+  deadline interrupts an in-flight write, retain its unknown outcome and
+  use `ReconcileOnly` before another promotion.
   The whole stage must pass preparation and gate checks before the first
   policy write. Each target is checked again before its CAS. Independent
   organizations can still change during delivery, leaving partial results.
   A lost acknowledgement requires explicit execute recovery. A verified
   selection after recovery may be `Unattributed` and cannot authorize
   rollback. Drift outside the expected transition requires a new plan.
-- `CheckHealth` verifies the actual release after a full soak window
+- `CheckHealth` asks the server to freeze the exact requested interval and
+  one snapshot across every page. It never derives request timestamps from
+  the client clock. The policy must predate the start of that server interval.
+  It verifies the actual release after a full soak window
   (5s, 10s, 30s, 1m, 5m, 15m, 30m, 1h, 24h, 7d or 30d). Short windows
   suit fast control workflows and local qualification; choose a window that
   covers the expected workload and keep `min_runs` explicit. It uses `observe_runs` pages bounded by workflow,

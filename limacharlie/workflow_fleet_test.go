@@ -58,6 +58,7 @@ type fleetStore struct {
 	before, after                                wf.Release
 	deny, lose, stale, healthWrong, failReadback bool
 	calls, writes, prepares                      int
+	healthSnapshot                               time.Time
 	inFlight, peak                               *atomic.Int64
 }
 
@@ -176,13 +177,14 @@ func (s *fleetStore) handle(r *http.Request) (*http.Response, error) {
 			return workflowResponse(400, "{}")
 		}
 		if in.Cursor == "" {
-			return workflowResponse(200, testHealthPage(in, nil, "page-2"))
+			s.healthSnapshot = time.Now()
+			return workflowResponse(200, testHealthPage(in, nil, "page-2", s.healthSnapshot))
 		}
 		run := wf.Run{RunID: wf.Hash([]byte("run")), Workflow: in.Workflow, State: "completed", Revision: "1", CreatedMS: uint64(time.Now().Add(-time.Minute).UnixMilli()), ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256}
 		if s.healthWrong {
 			run.ReleaseSHA256 = s.before.ReleaseSHA256
 		}
-		return workflowResponse(200, testHealthPage(in, []wf.Run{run}, ""))
+		return workflowResponse(200, testHealthPage(in, []wf.Run{run}, "", s.healthSnapshot))
 	}
 	return workflowResponse(404, `{"error_code":"not_found","retryable":false}`)
 }
@@ -366,11 +368,15 @@ func TestWorkflowFleetTargets(t *testing.T) {
 	require.ErrorIs(t, e, ErrWorkflowPlanChanged)
 }
 
-func testHealthPage(in wf.ObserveRunsRequest, items []wf.Run, cursor string) wf.RunHealthPage {
+func testHealthPage(in wf.ObserveRunsRequest, items []wf.Run, cursor string, snapshot time.Time) wf.RunHealthPage {
+	if in.WindowMS > 0 {
+		in.UntilMS = uint64(snapshot.UnixMilli())
+		in.FromMS = in.UntilMS - in.WindowMS
+	}
 	if items == nil {
 		items = []wf.Run{}
 	}
-	out := wf.RunHealthPage{Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, FromMS: in.FromMS, UntilMS: in.UntilMS, SnapshotAt: time.UnixMilli(int64(in.UntilMS)).Format(time.RFC3339Nano), Items: items, Cursor: cursor}
+	out := wf.RunHealthPage{Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, FromMS: in.FromMS, UntilMS: in.UntilMS, SnapshotAt: snapshot.Format(time.RFC3339Nano), Items: items, Cursor: cursor}
 	if cursor == "" {
 		out.CoveredThroughMS = in.UntilMS
 	}

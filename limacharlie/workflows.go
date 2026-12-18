@@ -568,7 +568,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	}
 	switch v := result.(type) {
 	case *wf.RunHealthPage:
-		return workflowHealthPage(v)
+		return workflowHealthPage(v, m)
 	case *wf.AuthoringCatalog:
 		return workflowAuthoringCatalog(v)
 	case *wf.BuildReport:

@@ -145,11 +145,17 @@ func TestWorkflowHiveAckAndNoOp(t *testing.T) {
 			ack.RecordID.Name = "other"
 		case "empty":
 			ack = WorkflowWriteReceipt{}
-		case "same_version", "missing_version":
+		case "same_version":
+			ack.WriteVersion = "v1"
+		case "missing_version":
 			ack.WriteVersion = ""
 		}
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, ack) })
-		err := org.WorkflowPutCandidate(t.Context(), "triage", WorkflowCandidate{Version: 2, CandidateArtifactSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, "", "", nil)
+		etag, version := "", ""
+		if fault == "same_version" {
+			etag, version = "e1", "v1"
+		}
+		_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", WorkflowCandidate{Version: 2, CandidateArtifactSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, etag, version, UsrMtd{})
 		if fault == "valid" {
 			require.NoError(t, err)
 		} else {
@@ -169,6 +175,23 @@ func TestWorkflowHiveAckAndNoOp(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, s.writes)
 	require.Equal(t, 2, s.prepares)
+}
+
+func TestWorkflowVersionedCreateConflict(t *testing.T) {
+	for _, code := range []string{"ETAG_MISMATCH", "WRITE_VERSION_MISMATCH"} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+			return workflowResponse(409, Dict{"error": code})
+		})
+		for _, creating := range []bool{true, false} {
+			etag, version, want := "e1", "v1", ErrWorkflowRecordChanged
+			if creating {
+				etag, version, want = "", "", ErrWorkflowRecordExists
+			}
+			_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", Dict{}, etag, version, UsrMtd{})
+			require.ErrorIs(t, err, want)
+			require.False(t, IsWorkflowOutcomeUnknown(err))
+		}
+	}
 }
 
 func TestWorkflowJWTExpirationAndRace(t *testing.T) {

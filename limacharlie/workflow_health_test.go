@@ -33,14 +33,16 @@ func TestWorkflowHealthWindowIsExact(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 					return nil, err
 				}
-				return workflowResponse(200, testHealthPage(request, nil, ""))
+				return workflowResponse(200, testHealthPage(request, nil, "", time.Now()))
 			})
 			health, err := f.CheckHealth(t.Context(), "pilot", opts)
 			require.NoError(t, err)
 			require.False(t, health.Passed) // A shorter window never bypasses MinRuns.
 			require.Equal(t, "health_gate", health.Orgs[0].Error)
-			require.Equal(t, uint64(r.Stages[0].Health.duration().Milliseconds()), request.UntilMS-request.FromMS)
-			require.Equal(t, int64(request.UntilMS), health.Orgs[0].CoveredThroughMS)
+			require.Equal(t, uint64(r.Stages[0].Health.duration().Milliseconds()), request.WindowMS)
+			require.Zero(t, request.FromMS)
+			require.Zero(t, request.UntilMS)
+			require.Positive(t, health.Orgs[0].CoveredThroughMS)
 		})
 	}
 	f, _, _ := fleetFixture(t, 2)
@@ -60,6 +62,7 @@ func TestWorkflowHealthRequiresCompleteSnapshot(t *testing.T) {
 			_, err := f.Promote(t.Context(), "pilot", opts)
 			require.NoError(t, err)
 			calls := 0
+			serverSnapshot := time.Now()
 			f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
 				if !strings.HasSuffix(r.URL.Path, "/runs/observe") {
 					return s.handle(r)
@@ -69,26 +72,26 @@ func TestWorkflowHealthRequiresCompleteSnapshot(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 					return nil, err
 				}
-				page := testHealthPage(in, nil, "next")
+				page := testHealthPage(in, nil, "next", serverSnapshot)
 				if calls == 1 {
 					if fault == "partial_watermark" {
-						page.CoveredThroughMS = in.UntilMS
+						page.CoveredThroughMS = page.UntilMS
 					}
 					return workflowResponse(200, page)
 				}
-				run := wf.Run{RunID: oldArtifact, Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256, Revision: "1", State: "completed", CreatedMS: in.UntilMS - 1}
-				page = testHealthPage(in, []wf.Run{run}, "")
+				run := wf.Run{RunID: oldArtifact, Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256, Revision: "1", State: "completed", CreatedMS: page.UntilMS - 1}
+				page = testHealthPage(in, []wf.Run{run}, "", serverSnapshot)
 				switch fault {
 				case "missing_watermark":
 					page.CoveredThroughMS = 0
 				case "snapshot_changed":
-					page.SnapshotAt = time.UnixMilli(int64(in.UntilMS) + 1).Format(time.RFC3339Nano)
+					page.SnapshotAt = time.UnixMilli(int64(page.UntilMS) + 1).Format(time.RFC3339Nano)
 				case "wrong_window":
 					page.FromMS++
 				case "old_row":
-					page.Items[0].CreatedMS = in.FromMS - 1
+					page.Items[0].CreatedMS = page.FromMS - 1
 				case "future_row":
-					page.Items[0].CreatedMS = in.UntilMS
+					page.Items[0].CreatedMS = page.UntilMS
 				case "duplicate":
 					page.Items = append(page.Items, run)
 				case "wrong_release":
@@ -105,5 +108,52 @@ func TestWorkflowHealthRequiresCompleteSnapshot(t *testing.T) {
 			}
 			require.LessOrEqual(t, calls, 2)
 		})
+	}
+}
+
+func TestWorkflowHealthUsesServerWindowWithClockSkew(t *testing.T) {
+	for _, skew := range []time.Duration{-2 * time.Second, 2 * time.Second} {
+		for _, soaked := range []bool{false, true} {
+			t.Run(skew.String()+"/"+map[bool]string{true: "soaked", false: "new_policy"}[soaked], func(t *testing.T) {
+				f, stores, approvals := fleetFixture(t, 2)
+				s := stores[workflowTestOID(1)]
+				opts := fleetOptions(t, f, approvals)
+				_, err := f.Promote(t.Context(), "pilot", opts)
+				require.NoError(t, err)
+				f.rollout.Stages[0].Health.Window = "5s"
+				server := time.Now()
+				opts.Now = func() time.Time { return time.Now().Add(skew) }
+				if !soaked {
+					s.policy.SysMtd.LastMod = server.Add(-4 * time.Second).UnixMilli()
+				}
+				calls := 0
+				f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
+					if !strings.HasSuffix(r.URL.Path, "/runs/observe") {
+						return s.handle(r)
+					}
+					calls++
+					var in wf.ObserveRunsRequest
+					if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+						return nil, err
+					}
+					if in.FromMS != 0 || in.UntilMS != 0 || in.WindowMS != 5000 {
+						return workflowResponse(400, `{"error_code":"invalid_request","retryable":false}`)
+					}
+					if calls == 1 {
+						return workflowResponse(200, testHealthPage(in, nil, "next", server))
+					}
+					run := wf.Run{RunID: oldArtifact, Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256, Revision: "1", State: "completed", CreatedMS: uint64(server.Add(-time.Second).UnixMilli())}
+					return workflowResponse(200, testHealthPage(in, []wf.Run{run}, "", server))
+				})
+				h, err := f.CheckHealth(t.Context(), "pilot", opts)
+				require.NoError(t, err)
+				require.Equal(t, soaked, h.Passed)
+				require.Equal(t, server.UnixMilli(), h.Orgs[0].CoveredThroughMS)
+				require.Equal(t, 2, calls)
+				if !soaked {
+					require.Equal(t, "soak_incomplete", h.Orgs[0].Error)
+				}
+			})
+		}
 	}
 }

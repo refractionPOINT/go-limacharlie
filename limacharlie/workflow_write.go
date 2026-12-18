@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"unicode/utf8"
@@ -40,12 +41,16 @@ func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name st
 	if err != nil {
 		return nil, ErrWorkflowRequest
 	}
-	if etag == "" {
+	creating := etag == ""
+	if creating {
 		etag = "create-only: the record must not exist"
 	}
 	form := url.Values{"data": {string(b)}, "usr_mtd": {string(m)}, "etag": {etag}, "expected_version": {version}}
 	raw, err := org.workflowHTTP(ctx, "hive", "POST", workflowHivePath(org, hive, name), []byte(form.Encode()), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, 64<<10, true, 200)
 	if err != nil {
+		if creating && errors.Is(err, ErrWorkflowRecordChanged) {
+			return nil, ErrWorkflowRecordExists
+		}
 		return nil, err
 	}
 	var ack WorkflowWriteReceipt

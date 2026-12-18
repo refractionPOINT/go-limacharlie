@@ -37,12 +37,19 @@ func (f *WorkflowFleet) install(j *workflowJournal, c *WorkflowOrgChange, s work
 				// The service can retire the transfer at expiry. A successful
 				// package read still proves installation. Otherwise keep the
 				// original receipt and never infer failure from a lost read.
-				if err := get(); err != nil {
+				err := get()
+				if err == nil {
+					c.Unknown = false
+					c.TransferState = "completed"
+					return true, j.save(c, "installed")
+				}
+				if c.TransferState != "importing" || code != "not_found" || WorkflowErrorCode(err) != "not_found" || source == nil {
 					return false, err
 				}
-				c.Unknown = false
-				c.TransferState = "completed"
-				return true, j.save(c, "installed")
+				// Both authoritative reads found nothing and the old import
+				// authority has expired. Revalidate the source and create a
+				// fresh offer; accepted or denied receipts never take this path.
+				restart = true
 			case c.TransferState != "importing" || code != "not_found":
 				return false, e
 			}
