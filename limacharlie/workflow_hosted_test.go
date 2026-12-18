@@ -1,0 +1,132 @@
+package limacharlie
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"testing"
+
+	"github.com/pelletier/go-toml/v2"
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/require"
+)
+
+func hostedTestCatalog(t *testing.T) wf.AuthoringCatalog {
+	t.Helper()
+	bundle, err := wf.Decode[wf.Bundle](decisionPackage)
+	require.NoError(t, err)
+	m := bundle.Manifest
+	lock, err := wf.Decode[wf.Lock](bundle.Blobs[m.Lock.SHA256])
+	require.NoError(t, err)
+	files := map[string][]byte{}
+	for _, source := range m.Source {
+		files[source.Path] = bundle.Blobs[source.Blob.SHA256]
+	}
+	files["workflow.lock"] = bundle.Blobs[m.Lock.SHA256]
+	files["pylock.toml"] = bundle.Blobs[lock.Pylock.SHA256]
+	var project struct{ Suite string }
+	require.NoError(t, toml.Unmarshal(files["workflow.toml"], &project))
+	files[project.Suite] = bundle.Blobs[m.Suite.SHA256]
+	return wf.AuthoringCatalog{Runtime: m.Runtime, Compiler: m.Compiler, Catalog: m.Catalog, Adapters: m.Adapters, Starters: []wf.Starter{{Name: "decision", Files: files}}}
+}
+
+func TestWorkflowHostedAuthoring(t *testing.T) {
+	for _, change := range []string{"valid", "pin", "duplicate", "case", "lock", "suite", "size"} {
+		t.Run(change, func(t *testing.T) {
+			catalog := hostedTestCatalog(t)
+			files := catalog.Starters[0].Files
+			switch change {
+			case "pin":
+				catalog.Compiler.Blob.SHA256 = oldArtifact
+			case "duplicate":
+				catalog.Starters = append(catalog.Starters, catalog.Starters[0])
+			case "case":
+				files["FLOW.py"] = files["flow.py"]
+			case "lock":
+				files["pylock.toml"] = []byte("different lock")
+			case "suite":
+				files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n")
+			case "size":
+				files["large.txt"] = make([]byte, 256<<10)
+			}
+			calls := 0
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, "GET", r.Method)
+				require.Equal(t, "/v1/workflows/"+testOID+"/packages/authoring/catalog", r.URL.Path)
+				return workflowResponse(200, catalog)
+			})
+			got, err := org.WorkflowGetAuthoringCatalog(t.Context(), wf.GetAuthoringCatalogRequest{})
+			if change == "valid" {
+				require.NoError(t, err)
+				require.Equal(t, catalog, *got)
+			} else {
+				require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
+	in := wf.CompileProjectRequest{UploadID: "source-upload", ProjectSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, LockSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "runtime", IdempotencyKey: "compile-once", BaseArtifactSHA256: newArtifact}
+	calls := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "POST", r.Method)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var request wf.CompileProjectRequest
+		require.NoError(t, json.Unmarshal(raw, &request))
+		require.Equal(t, in, request)
+		return workflowResponse(502, `{}`)
+	})
+	_, err := org.WorkflowCompileProject(t.Context(), in)
+	require.True(t, IsWorkflowOutcomeUnknown(err))
+	require.Equal(t, 1, calls)
+}
+
+func TestWorkflowHostedReportPaging(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		calls := 0
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			calls++
+			report := wf.BuildReport{BuildID: "tests", ArtifactSHA256: oldArtifact, Revision: "17", Items: []wf.CaseReport{}}
+			if calls == 1 {
+				report.Cursor = "next"
+			} else if changed {
+				report.Revision = "19"
+			}
+			return workflowResponse(200, report)
+		})
+		visited := 0
+		err := org.WorkflowGetBuildReportPages(t.Context(), wf.GetBuildReportRequest{BuildID: "tests"}, 2, func(page *wf.BuildReport) error { visited++; return nil })
+		if changed {
+			require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+			require.Equal(t, 1, visited)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, 2, visited)
+		}
+	}
+}
+
+func TestWorkflowHostedReleaseDetails(t *testing.T) {
+	for _, change := range []string{"valid", "revision", "proof", "endpoint", "limit"} {
+		details := wf.ReleaseDetails{ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "7", Profile: "default", Author: "author", Config: wf.Object{}, Tested: true, TestBuildID: "tests", Bindings: []wf.BindingDetail{{Kind: "connection", Alias: "tickets", Name: "tickets", Endpoint: "https://tickets.invalid"}}, Gate: wf.ReleaseGate{Approved: true}}
+		switch change {
+		case "revision":
+			details.Revision = "8"
+		case "proof":
+			details.TestBuildID = ""
+		case "endpoint":
+			details.Bindings[0].Endpoint += "/private/path"
+		case "limit":
+			details.Bindings = append(details.Bindings, details.Bindings[0])
+		}
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) { return workflowResponse(200, details) })
+		_, err := org.WorkflowGetReleaseDetails(t.Context(), wf.GetReleaseDetailsRequest{ReleaseSHA256: oldArtifact, ExpectedRevision: "7", Limit: 1})
+		if change == "valid" {
+			require.NoError(t, err)
+		} else {
+			require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+		}
+	}
+}

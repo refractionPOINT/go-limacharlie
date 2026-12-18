@@ -1,432 +1,173 @@
 package limacharlie
 
 import (
-	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 	"github.com/stretchr/testify/require"
-	"gopkg.in/yaml.v3"
 )
 
-// Sources whose digest a lossy encoding would change: the final newline or
-// its absence, CRLF, tabs, trailing spaces, leading blank lines, escapes that
-// decode to the same text, characters YAML treats specially, and text YAML
-// would otherwise fold or re-indent.
-var trickyWorkflowSources = []string{
-	`{"schema":1,"inputs":{},"steps":[{"id":"a","use":"transform"}]}`,
-	"{\"schema\": 1,\n \"inputs\": {},\n \"steps\": [{\"id\": \"a\", \"use\": \"transform\"}]}\n",
-	"{\"schema\": 1,\n \"inputs\": {},\n \"steps\": [{\"id\": \"a\", \"use\": \"transform\"}]}\n\n\n",
-	"{\r\n\t\"schema\": 1,\r\n\t\"inputs\": {},\r\n\t\"steps\": [{\"id\": \"a\", \"use\": \"transform\"}]\r\n}\r\n",
-	"\n\n  {\"schema\": 1,   \n\"inputs\": {},  \n\"steps\": [{\"id\": \"a\", \"use\": \"transform\", \"with\": {\"k\": \"# not a comment: - [x] & *y !z %w @v `u`\"}}]}   ",
-	"{\"schema\":1,\"inputs\":{},\"steps\":[{\"id\":\"a\",\"use\":\"transform\",\"with\":{\"t\":\"café \\u00e9 \u2028 \u0085 \ufeff \U0001f600 \\\"q\\\" \\\\ <&>\"}}]}",
-	"   {\"schema\":1,\"inputs\":{},\"steps\":[{\"id\":\"yes\",\"use\":\"transform\"}]}\t\n",
-}
-
-func TestWorkflowSourceExactBytesThroughHive(t *testing.T) {
-	ms, org := setupMock(t)
-	for i, src := range trickyWorkflowSources {
-		name := "wf" + string(rune('a'+i))
-		require.NoError(t, org.WorkflowPutSource(name, []byte(src), "", nil), name)
-		got, err := org.WorkflowGetSource(name)
-		require.NoError(t, err)
-		require.Equal(t, src, got.Source, name)
-		require.Equal(t, WorkflowSourceSHA256([]byte(src)), got.SHA256)
-		require.True(t, got.UsrMtd.Enabled, "a new record is enabled: the engine reads enabled records only")
-	}
-	require.Empty(t, ms.HiveStore[WorkflowPolicyHive+"/"+testOID], "storing a source never writes a policy")
-}
-
-func TestWorkflowPutIsCompareAndSwap(t *testing.T) {
-	_, org := setupMock(t)
-	src := []byte(trickyWorkflowSources[1])
-	require.NoError(t, org.WorkflowPutSource("inv", src, "", &UsrMtd{Enabled: true, Tags: []string{"team"}, Comment: "c"}))
-	require.ErrorIs(t, org.WorkflowPutSource("inv", src, "", nil), ErrWorkflowRecordExists)
-	require.ErrorIs(t, org.WorkflowPutSource("inv", src, "stale", nil), ErrWorkflowRecordChanged)
-	require.ErrorIs(t, org.WorkflowPutSource("other", src, "some-etag", nil), ErrWorkflowRecordChanged, "an update of a missing record")
-
-	cur, err := org.WorkflowGetSource("inv")
-	require.NoError(t, err)
-	edited := []byte(strings.Replace(string(src), "transform", "transform ", 1))
-	require.Error(t, org.WorkflowPutSource("inv", []byte(`{"schema":2,"inputs":{},"steps":[{}]}`), cur.ETag, nil), "checked locally first")
-	require.NoError(t, org.WorkflowPutSource("inv", edited, cur.ETag, nil))
-	after, err := org.WorkflowGetSource("inv")
-	require.NoError(t, err)
-	require.Equal(t, string(edited), after.Source)
-	require.Equal(t, []string{"team"}, after.UsrMtd.Tags, "nil metadata keeps the stored metadata")
-	require.NotEqual(t, cur.ETag, after.ETag)
-
-	// The policy is its own record and its own, explicit write.
-	identity := "hive://secret/inventory-key"
-	pol := WorkflowPolicy{SHA256: after.SHA256, AllowManual: true, Identity: &identity, HTTPHosts: []string{"inventory.example.org"}}
-	require.Error(t, org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: strings.ToUpper(after.SHA256)}, "", nil))
-	require.NoError(t, org.WorkflowPutPolicy("inv", pol, "", nil))
-	gotPol, err := org.WorkflowGetPolicy("inv")
-	require.NoError(t, err)
-	require.Equal(t, pol, gotPol.Policy)
-	require.True(t, gotPol.UsrMtd.Enabled)
-	require.ErrorIs(t, org.WorkflowPutPolicy("inv", pol, "stale", nil), ErrWorkflowRecordChanged)
-}
-
-func TestValidateWorkflowSource(t *testing.T) {
-	ok := `{"schema":1,"inputs":{},"steps":[{"id":"a"}]}`
-	require.NoError(t, ValidateWorkflowSource([]byte(ok)))
-	for name, src := range map[string]string{
-		"empty":          " \n",
-		"not object":     `[]`,
-		"null":           `null`,
-		"schema 2":       `{"schema":2,"inputs":{},"steps":[{}]}`,
-		"schema string":  `{"schema":"1","inputs":{},"steps":[{}]}`,
-		"no inputs":      `{"schema":1,"steps":[{}]}`,
-		"inputs array":   `{"schema":1,"inputs":[],"steps":[{}]}`,
-		"no steps":       `{"schema":1,"inputs":{},"steps":[]}`,
-		"step not obj":   `{"schema":1,"inputs":{},"steps":[1]}`,
-		"duplicate key":  `{"schema":1,"inputs":{},"steps":[{}],"steps":[{"id":"x"}]}`,
-		"uppercase key":  `{"Schema":1,"schema":1,"inputs":{},"steps":[{}]}`,
-		"invalid utf8":   "{\"schema\":1,\"inputs\":{},\"steps\":[{}],\"x\":\"\xff\"}",
-		"over the limit": `{"schema":1,"inputs":{},"steps":[{}],"pad":"` + strings.Repeat("a", WorkflowMaxSourceBytes) + `"}`,
+func TestWorkflowHiveWireAndPresence(t *testing.T) {
+	valid := fmt.Sprintf(`{"version":2,"candidate_artifact_sha256":%q,"profiles":{"default":{"config":{"threshold":0,"allowed":false}}}}`, newArtifact)
+	c, e := ParseWorkflowCandidate([]byte(valid), testOID)
+	require.NoError(t, e)
+	require.False(t, c.Profiles["default"].Config["allowed"].(bool))
+	empty := strings.Replace(valid, `"config":{"threshold":0,"allowed":false}`, `"connections":{},"config":{},"tables":{},"children":{},"targets":{}`, 1)
+	c, e = ParseWorkflowCandidate([]byte(empty), testOID)
+	require.NoError(t, e)
+	b, e := json.Marshal(c)
+	require.NoError(t, e)
+	require.JSONEq(t, empty, string(b))
+	for _, raw := range []string{
+		strings.Replace(valid, "threshold", "require_review", 1), strings.Replace(valid, "threshold", "api_key", 1), strings.Replace(valid, "threshold", "secret", 1),
+		strings.Replace(valid, "false", "null", 1), strings.Replace(valid, "2,", "2.0,", 1), strings.Replace(valid, "2,", "2e0,", 1), strings.Replace(valid, "profiles", "PROFILES", 1),
+		strings.Replace(valid, `"threshold"`, `"threshold":0,"threshold"`, 1), strings.Replace(valid, "false", `"hive://secret/hidden"`, 1),
+		strings.Replace(valid, `"config"`, fmt.Sprintf(`"targets":{"here":%q},"config"`, testOID), 1),
+		`{"source":"{}"}`,
 	} {
-		require.Error(t, ValidateWorkflowSource([]byte(src)), name)
+		_, e := ParseWorkflowCandidate([]byte(raw), testOID)
+		require.Error(t, e, raw)
+	}
+	raw := fmt.Sprintf(`{"version":2,"approved_artifact_sha256":%q,"bindings_sha256":%q,"allow_manual":false,"inspect_seconds":0,"operations":[],"targets":{},"monitor":{"failures":false,"slow_seconds":10}}`, newArtifact, oldArtifact)
+	p, e := ParseWorkflowPolicy([]byte(raw), testOID)
+	require.NoError(t, e)
+	result, e := json.Marshal(p)
+	require.NoError(t, e)
+	require.JSONEq(t, raw, string(result))
+	for _, field := range []string{`"sha256":"x"`, `"organization_keys":[]`, `"Identity":"x"`, `"identity":"credential"`, `"limits":{"provider_calls":0}`, `"limits":{"provider_calls":1.0}`, `"limits":{"cost_micros":"0"}`, `"inspect_seconds":1e0`} {
+		_, e := ParseWorkflowPolicy([]byte(strings.Replace(raw, `"inspect_seconds":0`, field, 1)), testOID)
+		require.Error(t, e, field)
 	}
 }
 
-func TestWorkflowSyncIsOptIn(t *testing.T) {
-	all := SyncAll()
-	for _, h := range OptInSyncHives {
-		require.NotContains(t, KnownHives, h, "a sync-everything run must not start reading %s", h)
-		require.False(t, all.SyncHives[h])
-	}
-	opts := WithWorkflowSync(all, true, false)
-	require.True(t, opts.SyncHives[WorkflowHive])
-	require.False(t, opts.SyncHives[WorkflowPolicyHive], "the policy is a separate opt-in")
-	require.False(t, all.SyncHives[WorkflowHive], "the original options are not changed")
-	require.True(t, WithWorkflowSync(SyncOptions{}, false, true).SyncHives[WorkflowPolicyHive])
-
-	order := orderedSyncHiveNames(orgSyncHives{WorkflowPolicyHive: {}, WorkflowHive: {}, "zzz": {}, "secret": {}, "host_posture_rule": {}})
-	require.Equal(t, []string{"secret", "host_posture_rule", WorkflowHive, WorkflowPolicyHive, "zzz"}, order, "a source is applied before the policy approving it")
-}
-
-// A source survives fetch, the YAML export a repository holds, and a push of
-// that export byte for byte; pushing it back is a no-op.
-func TestWorkflowSyncRoundTripExactBytes(t *testing.T) {
+func TestWorkflowSyncRejectsUnreviewedPolicyAndPruning(t *testing.T) {
 	ms, org := setupMock(t)
-	cfg := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{WorkflowHive: {}, WorkflowPolicyHive: {}}}
-	for i, src := range trickyWorkflowSources {
-		name := "wf" + string(rune('a'+i))
-		cfg.Hives[WorkflowHive][name] = SyncHiveData{Data: Dict{"source": src}, UsrMtd: UsrMtd{Enabled: true}}
-		cfg.Hives[WorkflowPolicyHive][name] = SyncHiveData{Data: Dict{"sha256": WorkflowSourceSHA256([]byte(src)), "allow_manual": true}, UsrMtd: UsrMtd{Enabled: true}}
-	}
-	require.Empty(t, CheckWorkflowSyncConfig(cfg))
+	h := WorkflowPolicyHive + "/" + testOID
+	source := Dict{"version": 2, "candidate_artifact_sha256": newArtifact, "profiles": Dict{"default": Dict{}}}
+	grant := Dict{"version": 2, "approved_artifact_sha256": newArtifact, "bindings_sha256": oldArtifact, "allow_manual": true}
+	conf := OrgConfig{Version: 3, Hives: orgSyncHives{WorkflowHive: {"triage": {Data: source, UsrMtd: UsrMtd{Enabled: true}}}, WorkflowPolicyHive: {"triage": {Data: grant, UsrMtd: UsrMtd{Enabled: true}}}}}
 	opts := WithWorkflowSync(SyncOptions{}, true, true)
-	_, err := org.SyncPush(cfg, opts)
-	require.NoError(t, err)
-
-	fetched, err := org.SyncFetch(opts)
-	require.NoError(t, err)
-	exported, err := yaml.Marshal(fetched)
-	require.NoError(t, err)
-	var fromRepo OrgConfig
-	require.NoError(t, yaml.Unmarshal(exported, &fromRepo))
-	for i, src := range trickyWorkflowSources {
-		name := "wf" + string(rune('a'+i))
-		require.Equal(t, src, fromRepo.Hives[WorkflowHive][name].Data["source"], name)
-		stored := ms.HiveStore[WorkflowHive+"/"+testOID][name].Data["source"]
-		require.Equal(t, src, stored, name)
+	_, e := org.SyncPush(conf, opts)
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	require.Empty(t, ms.HiveStore)
+	sourceOnly := WithWorkflowSync(opts, true, false)
+	require.True(t, opts.SyncHives[WorkflowPolicyHive])
+	require.False(t, sourceOnly.SyncHives[WorkflowPolicyHive])
+	_, e = org.SyncPush(conf, sourceOnly)
+	require.NoError(t, e)
+	require.Empty(t, ms.HiveStore[h])
+	require.Contains(t, ms.HiveStore[WorkflowHive+"/"+testOID], "triage")
+	for _, flag := range []string{"force", "skip", "continue", "ignore"} {
+		o := sourceOnly
+		o.IsForce = flag == "force"
+		o.SkipUnauthorizedHives = flag == "skip"
+		o.ContinuePastRefusedRecords = flag == "continue"
+		o.IsIgnoreInaccessible = flag == "ignore"
+		_, e = org.SyncPush(conf, o)
+		require.ErrorIs(t, e, ErrWorkflowRequest)
+		require.Empty(t, ms.HiveStore[h])
 	}
-	require.Empty(t, CheckWorkflowSyncConfig(fromRepo))
-
-	ms.ResetCalls()
-	ops, err := org.SyncPush(fromRepo, opts)
-	require.NoError(t, err)
-	for _, op := range ops {
-		require.False(t, op.IsAdded || op.IsRemoved, "%s: an unchanged export writes nothing", op.ElementName)
+	for _, hive := range OptInSyncHives {
+		require.NotContains(t, KnownHives, hive)
 	}
-	for _, c := range ms.Calls() {
-		require.Equal(t, http.MethodGet, c.Method, "%s %s", c.Method, c.Path)
-	}
+}
 
-	// A source edit in the repository with its policy left alone is flagged
-	// before the push, and the push writes the source only, with the
-	// version it read (no blind overwrite).
-	rec := fromRepo.Hives[WorkflowHive]["wfa"]
-	rec.Data["source"] = trickyWorkflowSources[1]
-	fromRepo.Hives[WorkflowHive]["wfa"] = rec
-	issues := CheckWorkflowSyncConfig(fromRepo)
-	require.Len(t, issues, 1)
-	require.Equal(t, "digest_mismatch", issues[0].Code)
-	require.Equal(t, "hives.workflow_policy.wfa.data.sha256", issues[0].Path)
-	before := ms.HiveStore[WorkflowHive+"/"+testOID]["wfa"].SysMtd.Etag
-	ms.ResetCalls()
-	_, err = org.SyncPush(fromRepo, opts)
-	require.NoError(t, err)
-	writes := 0
-	for _, c := range ms.Calls() {
-		if c.Method == http.MethodPost {
-			writes++
-			require.Contains(t, c.Path, "/hive/workflow/"+testOID+"/wfa/")
-			require.Contains(t, c.Body, before, "written against the listed version")
+func TestWorkflowPinAndPolicySync(t *testing.T) {
+	ms, org := setupMock(t)
+	s := newFleetStore(testOID, &atomic.Int64{}, &atomic.Int64{})
+	ms.HiveStore[WorkflowHive+"/"+testOID] = map[string]HiveData{"triage": s.source}
+	ms.HiveStore[WorkflowPolicyHive+"/"+testOID] = map[string]HiveData{"triage": s.policy}
+	ms.CustomHandlers["/v1/workflows/"] = func(w http.ResponseWriter, r *http.Request) {
+		s.policy = ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"]
+		r.Header.Set("Authorization", "Bearer "+testOID)
+		resp, e := s.handle(r)
+		if e != nil {
+			t.Error(e)
+			return
 		}
+		defer resp.Body.Close()
+		var v any
+		_ = json.NewDecoder(resp.Body).Decode(&v)
+		w.WriteHeader(resp.StatusCode)
+		_ = json.NewEncoder(w).Encode(v)
 	}
-	require.Equal(t, 1, writes)
+	a := WorkflowApproval{Profile: "default", ReleaseSHA256: s.after.ReleaseSHA256, ProofSHA256: s.after.ProofSHA256, Revision: "2", PolicyETag: "policy", ExpectedVersion: "policy-v1"}
+	var data Dict
+	b, _ := json.Marshal(s.after.Policy)
+	require.NoError(t, json.Unmarshal(b, &data))
+	conf := OrgConfig{Version: 3, Hives: orgSyncHives{WorkflowPolicyHive: {"triage": {Data: data, UsrMtd: s.policy.UsrMtd}}}}
+	opts := WithWorkflowSync(SyncOptions{WorkflowApprovals: map[string]WorkflowApproval{"triage": a}}, false, true)
+	opts.IsDryRun = true
+	ops, e := org.SyncPush(conf, opts)
+	require.NoError(t, e)
+	require.True(t, ops[0].WorkflowPreparationUnverified)
+	require.Zero(t, s.prepares)
+	stale := a
+	stale.PolicyETag = "different"
+	opts.WorkflowApprovals["triage"] = stale
+	_, e = org.SyncPush(conf, opts)
+	require.ErrorIs(t, e, ErrWorkflowRecordChanged)
+	opts.WorkflowApprovals["triage"] = a
+	opts.IsDryRun = false
+	s.after.State = "revoked"
+	_, e = org.SyncPush(conf, opts)
+	require.Error(t, e)
+	s.after.State = "ready"
+	_, e = org.SyncPush(conf, opts)
+	require.NoError(t, e)
+	require.Equal(t, 1, s.prepares)
+	stored := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"]
+	require.True(t, workflowEqual(stored.Data, s.after.Policy))
+	a.PolicyETag = stored.SysMtd.Etag
+	a.ExpectedVersion = stored.SysMtd.WriteVersion
+	opts.WorkflowApprovals["triage"] = a
+	_, e = org.SyncPush(conf, opts)
+	require.NoError(t, e)
+	require.Equal(t, 2, s.prepares)
+	require.Equal(t, a.PolicyETag, ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"].SysMtd.Etag)
+	stored.Data["allow_manual"] = false
+	_, e = org.SyncPush(conf, opts)
+	require.Error(t, e)
+	require.False(t, ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"].Data["allow_manual"].(bool))
 }
 
-func TestWorkflowSyncUnsupportedRegion(t *testing.T) {
-	ms, org := setupMock(t)
-	ms.CustomHandlers["/v1/hive/workflow"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(unknownHiveBody))
-	}
-	opts := WithWorkflowSync(SyncOptions{SyncHives: map[string]bool{"secret": true}}, true, true)
-	cfg, report, err := org.SyncFetchWithReport(opts)
-	require.NoError(t, err, "a fetch skips a hive the region does not serve")
-	require.NotContains(t, cfg.Hives, WorkflowHive)
-	require.Len(t, report.SkippedHives, 2)
-
-	push := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{WorkflowHive: {"inv": {Data: Dict{"source": trickyWorkflowSources[0]}}}}}
-	_, err = org.SyncPush(push, opts)
-	require.Error(t, err, "a restore never drops workflow records silently")
-
-	p, err := org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.False(t, p.Supported)
-	require.False(t, p.RecordsReady)
-	require.Equal(t, "unsupported_region", p.Issues[0].Code)
-}
-
-func TestWorkflowPreflight(t *testing.T) {
-	ms, org := setupMock(t)
-	src := []byte(trickyWorkflowSources[1])
-	digest := WorkflowSourceSHA256(src)
-
-	p, err := org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.True(t, p.Supported)
-	require.Equal(t, []string{"source_missing", "policy_missing"}, issueCodes(p.Issues))
-
-	require.NoError(t, org.WorkflowPutSource("inv", src, "", nil))
-	p, err = org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.Equal(t, []string{"policy_missing"}, issueCodes(p.Issues), "a source alone is a draft")
-	require.False(t, p.RecordsReady)
-
-	require.NoError(t, org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest, DRRules: []string{"general.register-device"}}, "", nil))
-	p, err = org.WorkflowPreflight("inv", digest)
-	require.NoError(t, err)
-	require.Empty(t, p.Issues)
-	require.True(t, p.RecordsReady)
-	require.Equal(t, []string{"general.register-device"}, p.DRRules)
-
-	p, err = org.WorkflowPreflight("inv", strings.Repeat("a", 64))
-	require.NoError(t, err)
-	require.Equal(t, []string{"unexpected_source"}, issueCodes(p.Issues))
-	require.False(t, p.RecordsReady)
-
-	cur, err := org.WorkflowGetSource("inv")
-	require.NoError(t, err)
-	require.NoError(t, org.WorkflowPutSource("inv", []byte(trickyWorkflowSources[0]), cur.ETag, nil))
-	p, err = org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.Equal(t, []string{"draft_pending"}, issueCodes(p.Issues), "an edited source is a draft; the approved one is kept and runs")
-	require.True(t, p.ApprovedRevision)
-	require.True(t, p.RecordsReady)
-
-	// Without a history (a record written exactly, revisions omitted), an
-	// edited source stops new runs until it is approved, as before.
-	cur, err = org.WorkflowGetSource("inv")
-	require.NoError(t, err)
-	require.Equal(t, []string{string(src)}, cur.Revisions)
-	require.NoError(t, org.WorkflowPutSourceRecord("inv", WorkflowSourceWrite{Source: []byte(trickyWorkflowSources[0])}, cur.ETag, nil))
-	_, hasRevisions := ms.HiveStore[WorkflowHive+"/"+testOID]["inv"].Data["revisions"]
-	require.False(t, hasRevisions, "nil revisions leave the field out")
-	p, err = org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.Equal(t, []string{"digest_mismatch"}, issueCodes(p.Issues), "an edited source waits for a new approval")
-	require.False(t, p.RecordsReady)
-	require.False(t, p.ApprovedRevision)
-
-	rec := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["inv"]
-	rec.UsrMtd.Enabled = false
-	rec.Data["dr_rules"] = []interface{}{}
-	rec.Data["sha256"] = WorkflowSourceSHA256([]byte(trickyWorkflowSources[0]))
-	ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["inv"] = rec
-	p, err = org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.Equal(t, []string{"policy_disabled", "no_trigger"}, issueCodes(p.Issues))
-
-	_, err = org.WorkflowPreflight("Bad", "")
-	require.ErrorIs(t, err, ErrWorkflowRequest)
-}
-
-func TestWorkflowPreflightUnauthorizedPolicy(t *testing.T) {
-	ms, org := setupMock(t)
-	require.NoError(t, org.WorkflowPutSource("inv", []byte(trickyWorkflowSources[0]), "", nil))
-	ms.CustomHandlers["/v1/hive/workflow_policy/"] = func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"error":"lc_error_code:UNAUTHORIZED - access to ` + testOID + ` requires workflow_policy.get"}`))
-	}
-	p, err := org.WorkflowPreflight("inv", "")
-	require.NoError(t, err)
-	require.Equal(t, []string{"unauthorized"}, issueCodes(p.Issues))
-	require.Contains(t, p.Issues[0].Message, "workflow_policy.get")
-	require.False(t, p.RecordsReady)
-}
-
-func TestWorkflowFleetPreflight(t *testing.T) {
-	src := []byte(trickyWorkflowSources[1])
-	digest := WorkflowSourceSHA256(src)
-	_, ready := setupMock(t)
-	require.NoError(t, ready.WorkflowPutSource("inv", src, "", nil))
-	require.NoError(t, ready.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest, AllowManual: true}, "", nil))
-	_, draft := setupMock(t)
-	require.NoError(t, draft.WorkflowPutSource("inv", src, "", nil))
-	unsupportedMS, unsupported := setupMock(t)
-	unsupportedMS.CustomHandlers["/v1/hive/workflow"] = func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(unknownHiveBody))
-	}
-	brokenMS, broken := setupMock(t)
-	brokenMS.CustomHandlers["/v1/hive/workflow"] = func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"something else"}`))
-	}
-
-	res := WorkflowFleetPreflight(context.Background(), []*Organization{ready, draft, unsupported, broken, nil}, "inv", digest, 2)
-	require.Len(t, res, 5)
-	require.True(t, res[0].Preflight.RecordsReady)
-	require.Equal(t, []string{"policy_missing"}, issueCodes(res[1].Preflight.Issues))
-	require.False(t, res[2].Preflight.Supported)
-	require.Nil(t, res[3].Preflight)
-	require.NotEmpty(t, res[3].Error)
-	require.Equal(t, "no organization", res[4].Error)
-}
-
-func TestCheckWorkflowSyncConfig(t *testing.T) {
-	src := trickyWorkflowSources[0]
-	cfg := OrgConfig{Hives: orgSyncHives{
-		WorkflowHive: {
-			"draft":   {Data: Dict{"source": src}},
-			"typed":   {Data: Dict{"source": Dict{"schema": 1}}},
-			"extra":   {Data: Dict{"source": src, "policy": "x"}},
-			"Invalid": {Data: Dict{"source": src}},
-		},
-		WorkflowPolicyHive: {
-			"orphan": {Data: Dict{"sha256": WorkflowSourceSHA256([]byte(src))}},
-			"extra":  {Data: Dict{"sha256": "ABC"}},
-		},
-	}}
-	got := map[string]string{}
-	for _, i := range CheckWorkflowSyncConfig(cfg) {
-		got[i.Path] = i.Code
-	}
-	require.Equal(t, map[string]string{
-		"hives.workflow.Invalid":                  "invalid_name",
-		"hives.workflow.extra.data.policy":        "unknown_field",
-		"hives.workflow.typed.data.source":        "source_invalid",
-		"hives.workflow_policy.Invalid":           "policy_missing",
-		"hives.workflow_policy.draft":             "policy_missing",
-		"hives.workflow_policy.extra.data.sha256": "policy_invalid",
-		"hives.workflow_policy.orphan":            "source_not_in_config",
-	}, got)
-	// Sources only (policies approved elsewhere): drafts are not reported.
-	delete(cfg.Hives, WorkflowPolicyHive)
-	for _, i := range CheckWorkflowSyncConfig(cfg) {
-		require.NotEqual(t, "policy_missing", i.Code)
-	}
-}
-
-func issueCodes(issues []WorkflowIssue) []string {
-	out := []string{}
-	for _, i := range issues {
-		out = append(out, i.Code)
-	}
-	return out
-}
-
-func TestWorkflowFleetCancelledBeforeRead(t *testing.T) {
-	ms, org := setupMock(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	ms.ResetCalls()
-	res := WorkflowFleetPreflight(ctx, []*Organization{org, org}, "example", "", 1)
-	for _, r := range res {
-		require.Equal(t, context.Canceled.Error(), r.Error)
-		require.Nil(t, r.Preflight)
-	}
-	require.Empty(t, ms.Calls())
-}
-
-func TestWorkflowCreateRequiresExplicitMissingRecord(t *testing.T) {
-	ms, org := setupMock(t)
-	ms.CustomHandlers["/v1/hive/workflow"] = func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			t.Errorf("unexpected %s", r.Method)
+func TestWorkflowStageAndResume(t *testing.T) {
+	b, e := wf.Decode[wf.Bundle](decisionPackage)
+	require.NoError(t, e)
+	digest, _ := wf.Digest(b.Manifest)
+	s := newFleetStore(testOID, &atomic.Int64{}, &atomic.Int64{})
+	s.after = testRelease(testOID, digest)
+	s.source.Data["candidate_artifact_sha256"] = oldArtifact
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/packages/"+digest) {
+			return workflowResponse(200, wf.Artifact{Manifest: b.Manifest, ArtifactSHA256: digest, ProvenanceSHA256: oldArtifact})
 		}
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error":"access refused, RECORD_NOT_FOUND"}`))
-	}
-	require.Error(t, org.WorkflowPutSource("example", []byte(tinyWorkflow), "", nil))
-}
-
-// Insert another writer's version after the read/list but before the POST.
-// The direct methods and sync must both send the condition to Hive.
-func TestWorkflowConcurrentCreate(t *testing.T) {
-	for _, h := range []string{WorkflowHive, WorkflowPolicyHive} {
-		for _, mode := range []string{"direct", "sync"} {
-			for _, scenario := range []string{"different", "identical", "metadata-only"} {
-				t.Run(h+"/"+mode+"/"+scenario, func(t *testing.T) {
-					ms, org := setupMock(t)
-					data := Dict{"source": tinyWorkflow}
-					other := Dict{"source": tinyWorkflow + "\n"}
-					digest := WorkflowSourceSHA256([]byte(tinyWorkflow))
-					if h == WorkflowPolicyHive {
-						data = Dict{"sha256": digest}
-						other = Dict{"sha256": digest, "allow_manual": true}
-					}
-					if scenario != "different" {
-						other = data
-					}
-					metadata := UsrMtd{Enabled: true}
-					if scenario == "metadata-only" {
-						metadata.Comment = "other writer"
-					}
-					key := h + "/" + testOID
-					ms.CustomHandlers["/v1/hive/"+key+"/inv"] = func(w http.ResponseWriter, r *http.Request) {
-						if r.Method == http.MethodPost {
-							ms.mu.Lock()
-							if ms.HiveStore[key] == nil {
-								ms.HiveStore[key] = map[string]HiveData{}
-							}
-							if _, ok := ms.HiveStore[key]["inv"]; !ok {
-								ms.HiveStore[key]["inv"] = HiveData{Data: other, SysMtd: SysMtd{Etag: "competing"}, UsrMtd: metadata}
-							}
-							ms.mu.Unlock()
-						}
-						ms.handleHive(w, r)
-					}
-					var err error
-					if mode == "sync" {
-						cfg := OrgConfig{Version: OrgConfigLatestVersion, Hives: orgSyncHives{h: {"inv": {Data: data, UsrMtd: UsrMtd{Enabled: true}}}}}
-						_, err = org.SyncPush(cfg, WithWorkflowSync(SyncOptions{}, h == WorkflowHive, h == WorkflowPolicyHive))
-					} else if h == WorkflowHive {
-						err = org.WorkflowPutSource("inv", []byte(tinyWorkflow), "", nil)
-					} else {
-						err = org.WorkflowPutPolicy("inv", WorkflowPolicy{SHA256: digest}, "", nil)
-					}
-					if scenario == "identical" {
-						require.NoError(t, err)
-					} else if mode == "sync" {
-						require.ErrorContains(t, err, "ETAG_MISMATCH")
-					} else {
-						require.ErrorIs(t, err, ErrWorkflowRecordExists)
-					}
-					require.Equal(t, "competing", ms.HiveStore[key]["inv"].SysMtd.Etag)
-					require.EqualValues(t, other, ms.HiveStore[key]["inv"].Data)
-					require.Equal(t, metadata, ms.HiveStore[key]["inv"].UsrMtd)
-				})
-			}
-		}
-	}
+		return s.handle(r)
+	})
+	f, e := NewWorkflowFleet(WorkflowRollout{Version: 2, Workflow: "triage", ArtifactSHA256: digest, Stages: []WorkflowRolloutStage{{Name: "pilot", Orgs: []string{testOID}, Profile: "default", PreviousArtifactSHA256: oldArtifact}}}, map[string]*Organization{testOID: org})
+	require.NoError(t, e)
+	opts := WorkflowFleetOptions{Mode: WorkflowFleetDryRun}
+	_, e = f.Stage(t.Context(), "pilot", nil, opts)
+	require.NoError(t, e)
+	require.Zero(t, s.writes)
+	require.Zero(t, s.prepares)
+	opts.Mode = WorkflowFleetExecute
+	opts.OperationID = "stage"
+	opts.Checkpoint = func(WorkflowOrgChange) error { return nil }
+	res, e := f.Stage(t.Context(), "pilot", nil, opts)
+	require.NoError(t, e)
+	require.True(t, res.Complete())
+	require.Equal(t, digest, s.source.Data["candidate_artifact_sha256"])
+	require.True(t, workflowEqual(s.before.Policy, s.policy.Data))
+	require.Equal(t, 1, s.writes)
+	opts.Prior = map[string]WorkflowOrgChange{testOID: res.Changes[0]}
+	_, e = f.Stage(t.Context(), "pilot", nil, opts)
+	require.NoError(t, e)
+	require.Equal(t, 1, s.prepares)
+	require.Equal(t, 1, s.writes)
 }

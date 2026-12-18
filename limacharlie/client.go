@@ -306,6 +306,15 @@ func validateUUID(s string) error {
 }
 
 func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
+	token, err := c.exchangeJWT(context.Background(), expiry, c.httpClient)
+	if err == nil {
+		c.options.JWT = token
+	}
+	return token, err
+}
+
+// exchangeJWT only reads immutable configuration. The caller owns caching.
+func (c *Client) exchangeJWT(parent context.Context, expiry time.Duration, client *http.Client) (string, error) {
 	if c.options.APIKey == "" {
 		return "", ErrorNoAPIKeyConfigured
 	}
@@ -324,7 +333,7 @@ func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
 		authData.Set("perms", strings.Join(c.options.Permissions, ","))
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 
 	jwtEndpoint := c.jwtURL
@@ -339,7 +348,7 @@ func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
 	r.Header.Set("User-Agent", c.userAgent())
 	r.Header.Add("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := c.httpClient.Do(r)
+	resp, err := client.Do(r)
 	if err != nil {
 		return "", err
 	}
@@ -360,8 +369,7 @@ func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
 		return "", err
 	}
 
-	c.options.JWT = jwtData.JWT
-	return c.options.JWT, nil
+	return jwtData.JWT, nil
 }
 
 func getHTTPClient() *http.Client {

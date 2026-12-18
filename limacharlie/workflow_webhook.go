@@ -1,29 +1,19 @@
 package limacharlie
 
 import (
-	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 	"time"
-)
 
-// Webhook starts. A workflow whose approved source declares
-// "triggers": {"webhook": true}, and whose policy names a webhook_secret,
-// can be started by a signed POST to
-// /v1/workflows/{oid}/hooks/{workflow}. The request carries no JWT: the
-// signature, made with the secret's value, is the only credential, and the
-// run gets no trusted identity from it.
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+)
 
 const (
 	// WorkflowWebhookMaxBodyBytes bounds a webhook body (the run's inputs).
@@ -31,10 +21,6 @@ const (
 	// WorkflowWebhookMaxSkew is how far the timestamp may be from the
 	// service's clock.
 	WorkflowWebhookMaxSkew = 300 * time.Second
-
-	workflowWebhookTimestampHeader = "X-Workflow-Timestamp"
-	workflowWebhookIDHeader        = "X-Workflow-Id"
-	workflowWebhookSignatureHeader = "X-Workflow-Signature"
 )
 
 // workflowWebhookIDRe is a delivery id: a slug or UUID of 1 to 128 bytes.
@@ -79,82 +65,26 @@ type WorkflowWebhookRequest struct {
 // is unknown (IsWorkflowOutcomeUnknown), send it again with the same ID and
 // a fresh timestamp. Errors carry only the HTTP status and the API's error
 // code, never the body or the secret.
-func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*WorkflowRunReceipt, error) {
-	if ctx == nil {
-		ctx = context.Background()
+func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*wf.Receipt, error) {
+	if len(in.Secret) < 32 {
+		return nil, ErrWorkflowRequest
 	}
-	if in.OID == "" || validateUUID(in.OID) != nil {
-		return nil, workflowRequestError("oid must be an organization id")
-	}
-	if !ValidWorkflowName(in.Workflow) {
-		return nil, workflowRequestError("workflow must be a workflow name matching %s", workflowNameRe.String())
-	}
-	if !workflowWebhookIDRe.MatchString(in.ID) {
-		return nil, workflowRequestError("id must be a slug or UUID of 1 to 128 characters")
-	}
-	if len(in.Secret) == 0 {
-		return nil, workflowRequestError("secret is required")
-	}
-	if len(in.Body) > WorkflowWebhookMaxBodyBytes {
-		return nil, workflowRequestError("body is %d bytes, over the %d maximum", len(in.Body), WorkflowWebhookMaxBodyBytes)
-	}
-	if workflowJSONKind(in.Body) != '{' || !json.Valid(in.Body) {
-		return nil, workflowRequestError("body must be one JSON object: the run's inputs")
-	}
-	base := strings.TrimSuffix(in.BaseURL, "/")
-	if base == "" {
-		base = rootURL
-	}
-	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-		return nil, workflowRequestError("base URL must be an absolute HTTPS URL or a local test endpoint")
+	if in.BaseURL != "" {
+		u, err := url.Parse(in.BaseURL)
+		if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+			return nil, ErrWorkflowRequest
+		}
 	}
 	ts := in.Timestamp
 	if ts.IsZero() {
 		ts = time.Now()
 	}
-	unix := ts.Unix()
-	endpoint := fmt.Sprintf("%s/%s/workflows/%s/hooks/%s", base, currentAPIVersion, url.PathEscape(in.OID), url.PathEscape(in.Workflow))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(in.Body))
-	if err != nil {
-		return nil, workflowRequestError("the request cannot be built")
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", sdkUserAgent())
-	req.Header.Set(workflowWebhookTimestampHeader, strconv.FormatInt(unix, 10))
-	req.Header.Set(workflowWebhookIDHeader, in.ID)
-	req.Header.Set(workflowWebhookSignatureHeader, WorkflowWebhookSignature(in.Secret, unix, in.OID, in.Workflow, in.ID, in.Body))
-	hc := in.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: workflowTimeout}
-	}
-	// Never forward a signed delivery to a redirect target.
-	client := *hc
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("workflow webhook failed without a valid response")
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		rest := RESTError{status: resp.StatusCode, s: fmt.Sprintf("workflow webhook failed (HTTP %d)", resp.StatusCode)}
-		rest.body = string(raw)
-		if code := WorkflowErrorCode(rest); code != "" {
-			rest.s += ": " + code
-			rest.body = `{"error":"` + code + `"}`
-		} else {
-			rest.body = ""
-		}
-		return nil, rest
-	}
-	var out WorkflowRunReceipt
-	if json.Unmarshal(raw, &out) != nil || !workflowRunIDRe.MatchString(out.RunID) || out.RunID == "." || out.RunID == ".." || out.State == "" || !workflowSHA256Re.MatchString(out.SHA256) {
-		return nil, RESTError{status: resp.StatusCode, s: "missing or invalid workflow run receipt"}
-	}
-	return &out, nil
+	org := &Organization{client: &Client{baseURL: in.BaseURL, httpClient: in.HTTPClient, options: ClientOptions{OID: in.OID}}}
+	return org.WorkflowStartWebhookRun(ctx, wf.StartWebhookRunRequest{Workflow: in.Workflow, ID: in.ID, Timestamp: strconv.FormatInt(ts.Unix(), 10), Body: string(in.Body), Signature: WorkflowWebhookSignature(in.Secret, ts.Unix(), in.OID, in.Workflow, in.ID, in.Body)})
+}
+
+var workflowTimeRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,11})$`)
+
+func (WorkflowWebhookRequest) Format(s fmt.State, _ rune) {
+	fmt.Fprint(s, "WorkflowWebhookRequest(redacted)")
 }

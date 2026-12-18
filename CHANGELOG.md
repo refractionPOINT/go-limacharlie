@@ -8,9 +8,23 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
-- **Experimental Workflows organization targeting replaced.** Nodes now carry an OID and controller-local API-key Secret reference, authorized by `WorkflowPolicy.OrganizationKeys`. Bulk calls declare explicit target pairs. Runs, child receipts and usage belong to the controller. New scope/parent fields, strict source checks and controller-only dispatch planning replace fleet/delegation records, remote mode and their sync helpers. Existing experimental configurations must be rewritten; retired syntax is not interpreted as local execution. Ordinary staged rollout helpers remain available.
-- **New permissions:** granting or publishing organization-key references, re-enabling a policy or extending its expiry requires `workflow_policy.set` and read access to every retained controller Secret (`secret.get` with its ACL). Target actions use the target API key's own permissions. Plans use controller `workflow.get`, `workflow_policy.get` and `workflow.run.get`; they never retrieve key values or verify target access.
+### Experimental Workflows v2 (breaking)
 
+The package and release API replaces all earlier experimental Workflows entries below, including inline sources, revisions and organization-key lists. The new `workflow` subpackage contains the generated models. The SDK supports publishing and transferring packages, explicit preparation and approval, runtime operations, evidence, monthly budgets, shared records and resumable staged delivery. Workflows mutations have a single HTTP attempt. Candidate-only sync clears policy selection. Policy updates need independent review pins and the current etag. Workflows sync refuses pruning and partial writes.
+
+Fleet execution requires a stable operation ID and durable per-organization checkpoints. Rollout files with a health gate must specify `min_runs`. Activation and rollback verify the live opaque release before and after delivery. A dry run cannot grant ownership of a policy change. Interrupted package publication supports same-key retries against create-only upload slots.
+
+Candidate config and library content follow Hive’s credential checks, including compact names and typed metadata. Hosted tests enforce the profile size limit. Replay creation and polling reject inconsistent comparisons. Staging retains accepted imports through offer expiry. Direct `UploadWorkflowBlobs` calls report `slot_exists` for HTTP 412. Only `WorkflowPublishPackage` continues to server verification.
+
+### New permissions for Workflows v2
+
+- Hosted source compilation uses `workflow.get` and `workflow.set`; the complete starter catalog uses `workflow.get`. Paginated hosted test reports and frozen release details require both `workflow.get` and `workflow_policy.get`. Compilation returns a build receipt and never edits Hive.
+- Source reads and writes use `workflow.get` and `workflow.set`. Cross-organization export adds `workflow.package.distribute` at the source. Import needs `workflow.package.distribute` and `workflow.set` at the destination.
+- Current release discovery uses `workflow_policy.get`. Hosted package tests require `workflow.get`, `workflow.set` and `workflow_policy.get`.
+- Release preparation requires `workflow.get`, `workflow_policy.get` and `workflow_policy.set`. Review uses `workflow.approve`, `workflow.get` and `workflow_policy.get`. Budget discovery uses `workflow_policy.get` and budget changes use `workflow_policy.set`. Fences require `workflow.revoke`.
+- Execution, approval, cancellation and operational reads use `workflow.exec`, `workflow.approve`, `workflow.cancel` and `workflow.run.get` as specified per method. Inspection adds `workflow_policy.get` and `workflow.evidence.get`. Consented reads require `workflow.get`, `workflow_policy.get`, `workflow.exec` and `workflow.evidence.get`.
+- Evidence access needs `workflow.evidence.get`. Replay also needs `workflow.evidence.replay` and `workflow.get`. Export also needs `workflow.evidence.export`. Deletion requires `workflow.evidence.del`.
+- No blanket sync permissions changed. Explicit candidate and library sync uses `workflow.get`, `workflow.get.mtd`, `workflow.set` and `workflow.set.mtd`. Policy, connection and table sync uses `workflow_policy.get`, `workflow_policy.get.mtd`, `workflow_policy.set` and `workflow_policy.set.mtd`. Granting Secret references requires `secret.get` and access to each referenced Secret. Fleet health needs `workflow.run.get`.
 
 ### Changed (breaking): `AISessions.StartSession` starts saved agents through the API
 
@@ -269,3 +283,5 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - **`SelectorSIDs.MatchedCount` is documented as what the server returns.** The docs said it was the size of the whole match set, greater than `len(SIDs)` when `Truncated` is true. The server returns `len(SIDs)`: it stops resolving once it has proven that more than `Limit` sensors match, so the total is never computed, and `Truncated` is what reports that more matched. `MockServer` now answers the same way, so a test against the mock no longer sees a count the real server never sends.
 
 - **`Dict` decodes every number `encoding/json` decodes.** A number written with an exponent (`1e-07`, `2E+21`), or an integer outside both 64-bit ranges, failed the decode of the whole response it arrived in. It now decodes as a `float64`. Integers that fit are still typed exactly, as `uint64` when non-negative and `int64` when negative. This matters most for Search result rows, which are `Dict`s holding arbitrary event bodies, but applies to every `Dict` and to `UnmarshalCleanJSON`.
+
+Workflows fleet recovery now preserves committed Hive receipts, supports discovery baselines, reconciliation without new writes, dispatch deadlines, and bounded snapshot health coverage. Direct candidate writes require an expected write version; reviewed policy approvals include the same precondition.

@@ -51,14 +51,15 @@ type HiveResp struct {
 }
 
 type SysMtd struct {
-	Etag        string `json:"etag" yaml:"etag"`
-	CreatedBy   string `json:"created_by" yaml:"created_by"`
-	CreatedAt   int64  `json:"created_at" yaml:"created_at"`
-	LastAuthor  string `json:"last_author" yaml:"last_author"`
-	LastMod     int64  `json:"last_mod" yaml:"last_mod"`
-	GUID        string `json:"guid" yaml:"guid"`
-	LastError   string `json:"last_error" yaml:"last_error"`
-	LastErrorTs int64  `json:"last_error_ts" yaml:"last_error_ts"`
+	WriteVersion string `json:"write_version,omitempty" yaml:"write_version,omitempty"`
+	Etag         string `json:"etag" yaml:"etag"`
+	CreatedBy    string `json:"created_by" yaml:"created_by"`
+	CreatedAt    int64  `json:"created_at" yaml:"created_at"`
+	LastAuthor   string `json:"last_author" yaml:"last_author"`
+	LastMod      int64  `json:"last_mod" yaml:"last_mod"`
+	GUID         string `json:"guid" yaml:"guid"`
+	LastError    string `json:"last_error" yaml:"last_error"`
+	LastErrorTs  int64  `json:"last_error_ts" yaml:"last_error_ts"`
 }
 type UIAction struct {
 	Label    string `json:"label" yaml:"label"`

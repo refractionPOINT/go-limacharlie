@@ -1,0 +1,528 @@
+// Package workflow defines the portable Workflows wire format. It has no
+// infrastructure dependencies and never opens a network connection.
+package workflow
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+//go:embed schema.json
+var schema []byte
+
+//go:embed catalog.json
+var catalog []byte
+
+//go:embed routes.json
+var routes []byte
+
+func DefaultCatalog() (c Catalog)  { mustJSON(catalog, &c); return }
+func Routes() (r map[string]Route) { mustJSON(routes, &r); return }
+func mustJSON(b []byte, v any) {
+	if err := json.Unmarshal(b, v); err != nil {
+		panic(err)
+	}
+}
+func Hash(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+func Digest(v any) (string, error) {
+	b, e := Canonical(v)
+	if e != nil {
+		return "", e
+	}
+	return Hash(b), nil
+}
+
+// Check Go strings before encoding/json can replace invalid bytes. Byte
+// slices represent exact binary blobs, except json.RawMessage.
+func stringsValid(v reflect.Value, depth int) bool {
+	if depth > 160 {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return stringsValid(v.Elem(), depth+1)
+		}
+	case reflect.Map:
+		it := v.MapRange()
+		for it.Next() {
+			if !stringsValid(it.Key(), depth+1) || !stringsValid(it.Value(), depth+1) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() && !stringsValid(v.Field(i), depth+1) {
+				return false
+			}
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return v.Type() != reflect.TypeFor[json.RawMessage]() || validUnicode(v.Bytes())
+		}
+		for i := 0; i < v.Len(); i++ {
+			if !stringsValid(v.Index(i), depth+1) {
+				return false
+			}
+		}
+	case reflect.String:
+		return utf8.ValidString(v.String())
+	}
+	return true
+}
+func Canonical(v any) ([]byte, error) {
+	if !stringsValid(reflect.ValueOf(v), 0) {
+		return nil, Invalid
+	}
+	b, e := json.Marshal(v)
+	if e != nil {
+		return nil, e
+	}
+	return CanonicalJSON(b)
+}
+func CanonicalJSON(b []byte) ([]byte, error) {
+	v, e := Parse(b)
+	if e != nil {
+		return nil, e
+	}
+	return appendJCS(nil, v), nil
+}
+
+var Invalid = errors.New("invalid")
+
+func validUnicode(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	// encoding/json silently replaces lone surrogates. Reject them before decoding.
+	for i := 0; i < len(b); i++ {
+		if b[i] != '\\' {
+			continue
+		}
+		i++
+		if i >= len(b) || b[i] != 'u' {
+			continue
+		}
+		if i+4 >= len(b) {
+			return false
+		}
+		n, e := strconv.ParseUint(string(b[i+1:i+5]), 16, 16)
+		if e != nil {
+			return false
+		}
+		i += 4
+		if n < 0xd800 || n > 0xdfff {
+			continue
+		}
+		if n > 0xdbff || i+6 >= len(b) || string(b[i+1:i+3]) != "\\u" {
+			return false
+		}
+		lo, e := strconv.ParseUint(string(b[i+3:i+7]), 16, 16)
+		if e != nil || lo < 0xdc00 || lo > 0xdfff {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+func Parse(b []byte) (any, error) {
+	if !validUnicode(b) {
+		return nil, Invalid
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var read func(int) (any, error)
+	read = func(depth int) (any, error) {
+		if depth > 64 {
+			return nil, Invalid
+		}
+		v, e := d.Token()
+		if e != nil {
+			return nil, Invalid
+		}
+		switch t := v.(type) {
+		case json.Delim:
+			if t == '{' {
+				m := Object{}
+				for d.More() {
+					k, e := d.Token()
+					s, ok := k.(string)
+					if e != nil || !ok {
+						return nil, Invalid
+					}
+					if _, ok = m[s]; ok {
+						return nil, Invalid
+					}
+					if m[s], e = read(depth + 1); e != nil {
+						return nil, e
+					}
+				}
+				if t, e := d.Token(); e != nil || t != json.Delim('}') {
+					return nil, Invalid
+				}
+				return m, nil
+			}
+			if t != '[' {
+				return nil, Invalid
+			}
+			a := []any{}
+			for d.More() {
+				x, e := read(depth + 1)
+				if e != nil {
+					return nil, e
+				}
+				a = append(a, x)
+			}
+			if t, e := d.Token(); e != nil || t != json.Delim(']') {
+				return nil, Invalid
+			}
+			return a, nil
+		case json.Number:
+			n, e := t.Float64()
+			if e != nil || math.Abs(n) > 9007199254740991 {
+				return nil, Invalid
+			}
+			// ParseFloat rounds values below the subnormal range to signed
+			// zero without reporting an error. Only a zero mantissa may become zero.
+			if n == 0 {
+				mantissa := t.String()
+				if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+					mantissa = mantissa[:i]
+				}
+				if strings.ContainsAny(mantissa, "123456789") {
+					return nil, Invalid
+				}
+			}
+			return n, nil
+		}
+		return v, nil
+	}
+	v, e := read(0)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = d.Token(); e != io.EOF {
+		return nil, Invalid
+	}
+	return v, nil
+}
+func appendJCS(b []byte, v any) []byte {
+	switch t := v.(type) {
+	case Object:
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, func(a, c string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(c))) })
+		b = append(b, '{')
+		for i, k := range keys {
+			if i != 0 {
+				b = append(b, ',')
+			}
+			b = appendJCS(b, k)
+			b = append(b, ':')
+			b = appendJCS(b, t[k])
+		}
+		return append(b, '}')
+	case []any:
+		b = append(b, '[')
+		for i, x := range t {
+			if i != 0 {
+				b = append(b, ',')
+			}
+			b = appendJCS(b, x)
+		}
+		return append(b, ']')
+	case string:
+		b = append(b, '"')
+		for _, r := range t {
+			switch r {
+			case '"', '\\':
+				b = append(b, '\\', byte(r))
+			case '\b', '\t', '\n', '\f', '\r':
+				b = append(b, '\\', map[rune]byte{'\b': 'b', '\t': 't', '\n': 'n', '\f': 'f', '\r': 'r'}[r])
+			default:
+				if r < 32 {
+					b = fmt.Appendf(b, "\\u%04x", r)
+				} else {
+					b = utf8.AppendRune(b, r)
+				}
+			}
+		}
+		return append(b, '"')
+	case float64:
+		if t == 0 {
+			return append(b, '0')
+		}
+	}
+	x, _ := json.Marshal(v)
+	return append(b, x...)
+}
+
+type shape struct {
+	MaxBytes                                                   int `json:"x-maxBytes"`
+	ContentEncoding                                            string
+	Ref                                                        string `json:"$ref"`
+	Type                                                       string
+	Properties                                                 map[string]*shape
+	Required                                                   []string
+	Additional                                                 json.RawMessage `json:"additionalProperties"`
+	PropertyNames                                              *shape
+	Items                                                      *shape
+	OneOf                                                      []*shape
+	Enum                                                       []string
+	Const                                                      any
+	Pattern                                                    string
+	Minimum, Maximum, MinLength, MaxLength, MinItems, MaxItems int64
+	MinProperties, MaxProperties                               int64
+	pattern                                                    *regexp.Regexp
+	extra                                                      *shape
+}
+
+var definitions map[string]*shape
+
+func init() {
+	var s struct {
+		Defs map[string]*shape `json:"$defs"`
+	}
+	mustJSON(schema, &s)
+	definitions = s.Defs
+	var prepare func(*shape)
+	prepare = func(d *shape) {
+		if d == nil {
+			return
+		}
+		if d.Pattern != "" {
+			d.pattern = regexp.MustCompile(strings.ReplaceAll(d.Pattern, "\\u0000", "\\x00"))
+		}
+		if len(d.Additional) > 0 && d.Additional[0] == '{' {
+			mustJSON(d.Additional, &d.extra)
+			prepare(d.extra)
+		}
+		for _, v := range d.Properties {
+			prepare(v)
+		}
+		for _, v := range d.OneOf {
+			prepare(v)
+		}
+		prepare(d.Items)
+		prepare(d.PropertyNames)
+	}
+	for _, d := range definitions {
+		prepare(d)
+	}
+}
+func (d *shape) check(v any, p string) error {
+	bad := func() error { return fmt.Errorf("%w at %s", Invalid, p) }
+	if d == nil {
+		return bad()
+	}
+	if d.Ref != "" {
+		return definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p)
+	}
+	if d.Const != nil && d.Const != v {
+		return bad()
+	}
+	if d.Enum != nil {
+		s, ok := v.(string)
+		if !ok || !slices.Contains(d.Enum, s) {
+			return bad()
+		}
+	}
+	if d.OneOf != nil {
+		count := 0
+		for _, a := range d.OneOf {
+			if a.check(v, p) == nil {
+				count++
+			}
+		}
+		if count != 1 {
+			return bad()
+		}
+	}
+	switch d.Type {
+	case "object":
+		m, ok := v.(Object)
+		if !ok || int64(len(m)) < d.MinProperties || d.MaxProperties > 0 && int64(len(m)) > d.MaxProperties {
+			return bad()
+		}
+		for _, k := range d.Required {
+			if _, ok := m[k]; !ok {
+				return fmt.Errorf("%w at %s/%s", Invalid, p, k)
+			}
+		}
+		for k, x := range m {
+			if d.PropertyNames != nil && d.PropertyNames.check(k, p) != nil {
+				return bad()
+			}
+			sub := d.Properties[k]
+			path := p + "/" + k
+			if sub == nil {
+				if len(d.Additional) == 0 {
+					continue
+				}
+				sub = d.extra
+				path = p + "/*"
+			}
+			if e := sub.check(x, path); e != nil {
+				return e
+			}
+		}
+	case "array":
+		a, ok := v.([]any)
+		if !ok || int64(len(a)) < d.MinItems || d.MaxItems > 0 && int64(len(a)) > d.MaxItems {
+			return bad()
+		}
+		for i, x := range a {
+			if e := d.Items.check(x, p+"/"+strconv.Itoa(i)); e != nil {
+				return e
+			}
+		}
+	case "string":
+		s, ok := v.(string)
+		if !ok || d.pattern != nil && !d.pattern.MatchString(s) || int64(utf8.RuneCountInString(s)) < d.MinLength || d.MaxLength > 0 && int64(utf8.RuneCountInString(s)) > d.MaxLength || d.MaxBytes > 0 && len(s) > d.MaxBytes {
+			return bad()
+		}
+		if d.ContentEncoding == "base64" {
+			b, e := base64.StdEncoding.Strict().DecodeString(s)
+			if e != nil || base64.StdEncoding.EncodeToString(b) != s {
+				return bad()
+			}
+		}
+	case "number":
+		if _, ok := v.(float64); !ok {
+			return bad()
+		}
+	case "integer":
+		n, ok := v.(float64)
+		if !ok || n != math.Trunc(n) || n < float64(d.Minimum) || n > float64(d.Maximum) {
+			return bad()
+		}
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			return bad()
+		}
+	}
+	return nil
+}
+
+// Validate checks the named $defs entry, rejecting duplicate and unknown keys,
+// malformed Unicode, non-interoperable numbers and case-folded field names.
+func Validate(name string, b []byte) error {
+	v, e := Parse(b)
+	if e != nil {
+		return e
+	}
+	return definitions[name].check(v, "")
+}
+
+// Decode validates a wire model before decoding it into a fresh value.
+func Decode[T any](b []byte) (T, error) {
+	var out T
+	v, e := Parse(b)
+	if e != nil {
+		return out, e
+	}
+	if e := definitions[reflect.TypeFor[T]().Name()].check(v, ""); e != nil {
+		return out, e
+	}
+	if e := json.Unmarshal(appendJCS(nil, v), &out); e != nil {
+		return out, Invalid
+	}
+	return out, nil
+}
+
+// A proposed Hive CAS must preserve explicit false, zero and empty settings.
+// Keep presence, never a second copy of the field's value.
+func decodeFields(b []byte, out any, present *map[string]bool) error {
+	var raw map[string]json.RawMessage
+	if e := json.Unmarshal(b, &raw); e != nil {
+		return e
+	}
+	*present = map[string]bool{}
+	for k, v := range raw {
+		if string(v) == "null" {
+			return Invalid
+		}
+		(*present)[k] = true
+	}
+	return json.Unmarshal(b, out)
+}
+func encodeFields(v any, present map[string]bool) ([]byte, error) {
+	b, e := json.Marshal(v)
+	if e != nil || len(present) == 0 {
+		return b, e
+	}
+	var raw map[string]json.RawMessage
+	if e = json.Unmarshal(b, &raw); e != nil {
+		return nil, e
+	}
+	t := reflect.TypeOf(v)
+	for i := 0; i < t.NumField(); i++ {
+		k, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		if k != "" && present[k] && raw[k] == nil {
+			raw[k], e = json.Marshal(reflect.ValueOf(v).Field(i).Interface())
+			if e != nil {
+				return nil, e
+			}
+		}
+	}
+	return json.Marshal(raw)
+}
+
+//go:embed vectors.json
+var vectors []byte
+
+func SchemaJSON() []byte  { return bytes.Clone(schema) }
+func VectorsJSON() []byte { return bytes.Clone(vectors) }
+
+var internalRoutes = Routes()
+
+// DecodeSuccess authenticates the routing echoes and validates the closed
+// operation-specific projection before the gateway unwraps it.
+func DecodeSuccess(b []byte, oid, operation string) (json.RawMessage, error) {
+	x, e := Decode[Success](b)
+	if e != nil || x.OID != oid || x.Operation != operation {
+		return nil, Invalid
+	}
+	route, ok := internalRoutes[operation]
+	if !ok || Validate(route.Response, x.Response) != nil {
+		return nil, Invalid
+	}
+	return x.Response, nil
+}
+
+// ScalarLeaf checks a projection against the same closed schema as Validate.
+func ScalarLeaf(name string, parts []string) bool {
+	d := definitions[name]
+	for d != nil {
+		if d.Ref != "" {
+			d = definitions[strings.TrimPrefix(d.Ref, "#/$defs/")]
+			continue
+		}
+		if len(parts) == 0 {
+			return d.Type == "string" || d.Type == "number" || d.Type == "integer" || d.Type == "boolean" || d.Type == "null"
+		}
+		if d.Type != "object" {
+			return false
+		}
+		d = d.Properties[parts[0]]
+		parts = parts[1:]
+	}
+	return false
+}

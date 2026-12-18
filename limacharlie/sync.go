@@ -21,6 +21,9 @@ const (
 // Describes which configuration
 // types to Sync.
 type SyncOptions struct {
+	// WorkflowApprovals are independently reviewed release pins. Never infer them from a backup.
+	WorkflowApprovals map[string]WorkflowApproval `json:"workflow_approvals,omitempty" yaml:"workflow_approvals,omitempty"`
+
 	// Force makes the remove Org an exact mirror of the
 	// configuration provided, adding and removing.
 	// Otherwise elements will only be added, not removed.
@@ -482,10 +485,11 @@ var OrgSyncOperationElementType = struct {
 }
 
 type OrgSyncOperation struct {
-	ElementType string `json:"type"`
-	ElementName string `json:"name"`
-	IsAdded     bool   `json:"is_added"`
-	IsRemoved   bool   `json:"is_removed"`
+	WorkflowPreparationUnverified bool   `json:"workflow_preparation_unverified,omitempty"`
+	ElementType                   string `json:"type"`
+	ElementName                   string `json:"name"`
+	IsAdded                       bool   `json:"is_added"`
+	IsRemoved                     bool   `json:"is_removed"`
 }
 
 func (o OrgSyncOperation) String() string {
@@ -827,6 +831,9 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 		return ops, err
 	}
 
+	if err := org.workflowCheckPush(conf, options); err != nil {
+		return ops, err
+	}
 	who, err := org.client.WhoAmI()
 	if err != nil {
 		return ops, err
@@ -907,7 +914,7 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 		newOps, err := org.syncHive(conf.Hives, options, state)
 		ops = append(ops, newOps...)
 		if err != nil {
-			return ops, fmt.Errorf("sync_hives: %+v ", err)
+			return ops, fmt.Errorf("sync_hives: %w", err)
 		}
 	}
 	if options.SyncInstallationKeys {

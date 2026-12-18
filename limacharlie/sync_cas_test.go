@@ -15,6 +15,9 @@ import (
 // The listing is the diff baseline, not a later Get of the changed record.
 func TestSyncNativeCASConflict(t *testing.T) {
 	for _, hive := range OptInSyncHives {
+		if hive == WorkflowPolicyHive {
+			continue
+		} // Policy CAS requires a live reviewed release, covered in the fleet suite.
 		t.Run(hive, func(t *testing.T) {
 			ms, org := setupMock(t)
 			key := hive + "/" + testOID
@@ -24,7 +27,7 @@ func TestSyncNativeCASConflict(t *testing.T) {
 				if req.Method == http.MethodGet && !strings.HasSuffix(req.URL.Path, "/data") {
 					w.Header().Set("Content-Type", "application/json")
 					// The store has advanced since the snapshot used for the diff.
-					w.Write([]byte(`{"default":{"data":{"value":"old"},"usr_mtd":{},"sys_mtd":{"etag":"listed-version"}}}`))
+					w.Write([]byte(`{"default":{"data":{"value":"old"},"usr_mtd":{},"sys_mtd":{"etag":"listed-version","write_version":"listed-stamp"}}}`))
 					return
 				}
 				if req.Method == http.MethodGet {
@@ -37,7 +40,7 @@ func TestSyncNativeCASConflict(t *testing.T) {
 				req.Body = io.NopCloser(bytes.NewReader(body))
 				ms.handleHive(w, req)
 			}
-			_, err := org.SyncPush(OrgConfig{Version: 3, Hives: orgSyncHives{hive: {"default": {Data: Dict{"value": "desired"}}}}}, SyncOptions{SyncHives: map[string]bool{hive: true}})
+			_, err := org.syncHive(orgSyncHives{hive: {"default": {Data: Dict{"value": "desired"}}}}, SyncOptions{SyncHives: map[string]bool{hive: true}}, nil)
 			require.ErrorContains(t, err, "ETAG_MISMATCH")
 			select {
 			case etag := <-forms:
@@ -60,8 +63,8 @@ func TestSyncNativeCASCreateAndUpdate(t *testing.T) {
 		record := ms.HiveStore[hive+"/"+testOID]["default"]
 		require.Equal(t, "original", record.Data["keep"])
 		// A stale version fails; the current one succeeds.
-		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, "stale"), "ETAG_MISMATCH")
-		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}}, record.SysMtd.Etag))
+		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}, writeVersion: record.SysMtd.WriteVersion}, "stale"), "ETAG_MISMATCH")
+		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}, writeVersion: record.SysMtd.WriteVersion}, record.SysMtd.Etag))
 	}
 }
 
@@ -121,8 +124,7 @@ func TestSyncNonCASHiveWriteProtocol(t *testing.T) {
 	}
 }
 
-// A timeout can hide a committed write. Replaying its old ETag must not
-// report a conflict unless the desired state differs or cannot be verified.
+// A timeout can hide a committed write. Verify the data and metadata without replay.
 func TestSyncCASTimeoutReadback(t *testing.T) {
 	for _, hive := range OptInSyncHives {
 		for _, scenario := range []string{"committed", "data changed", "metadata changed", "read denied"} {
@@ -131,7 +133,7 @@ func TestSyncCASTimeoutReadback(t *testing.T) {
 				ms, org := setupMock(t)
 				org.client.gatewayTimeoutRetryDelay = time.Millisecond
 				key := hive + "/" + testOID
-				ms.HiveStore[key] = map[string]HiveData{"default": {Data: Dict{"value": "old"}, SysMtd: SysMtd{Etag: "listed"}}}
+				ms.HiveStore[key] = map[string]HiveData{"default": {Data: Dict{"value": "old"}, SysMtd: SysMtd{Etag: "listed", WriteVersion: "listed-stamp"}}}
 				attempts := make(chan string, 4)
 				first := true
 				ms.CustomHandlers["/v1/hive/"] = func(w http.ResponseWriter, req *http.Request) {
@@ -163,14 +165,24 @@ func TestSyncCASTimeoutReadback(t *testing.T) {
 					}
 					ms.handleHive(w, req)
 				}
-				desired := SyncHiveData{Data: Dict{"value": "desired"}, UsrMtd: UsrMtd{Enabled: true, Expiry: 1900000000, Tags: []string{"fictional"}, Comment: "authored"}}
-				_, err := org.SyncPush(OrgConfig{Version: 3, Hives: orgSyncHives{hive: {"default": desired}}}, SyncOptions{SyncHives: map[string]bool{hive: true}})
-				if scenario == "committed" {
+				desired := SyncHiveData{writeVersion: "listed-stamp", Data: Dict{"value": "desired"}, UsrMtd: UsrMtd{Enabled: true, Expiry: 1900000000, Tags: []string{"fictional"}, Comment: "authored"}}
+				switch hive {
+				case WorkflowHive:
+					desired.Data = Dict{"version": 2, "candidate_artifact_sha256": strings.Repeat("a", 64), "profiles": Dict{}}
+				case WorkflowPolicyHive:
+					desired.Data = Dict{"version": 2, "approved_artifact_sha256": strings.Repeat("a", 64), "bindings_sha256": strings.Repeat("b", 64)}
+				}
+				err := org.writeCASHive(HiveArgs{HiveName: hive, PartitionKey: testOID, Key: "default"}, desired, "listed")
+				if scenario == "committed" && hive != WorkflowHive && hive != WorkflowPolicyHive {
 					require.NoError(t, err)
 				} else {
-					require.ErrorContains(t, err, "ETAG_MISMATCH")
+					require.True(t, IsWorkflowOutcomeUnknown(err))
 				}
-				for i, expected := range []string{"write", "write", "readback"} {
+				expectedCalls := []string{"write", "readback"}
+				if hive == WorkflowHive || hive == WorkflowPolicyHive {
+					expectedCalls = expectedCalls[:1]
+				}
+				for i, expected := range expectedCalls {
 					select {
 					case actual := <-attempts:
 						require.Equal(t, expected, actual)
@@ -185,7 +197,7 @@ func TestSyncCASTimeoutReadback(t *testing.T) {
 				if scenario == "data changed" {
 					require.Equal(t, "concurrent", stored.Data["value"])
 				} else {
-					require.Equal(t, "desired", stored.Data["value"])
+					require.True(t, workflowEqual(desired.Data, stored.Data))
 				}
 				if scenario == "metadata changed" {
 					require.Equal(t, "concurrent", stored.UsrMtd.Comment)

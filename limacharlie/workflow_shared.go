@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
 // Shared workflow records (experimental). Three hives hold what several
@@ -64,8 +66,7 @@ const (
 const (
 	// WorkflowMaxLibraryBytes bounds a workflow_library record's content.
 	WorkflowMaxLibraryBytes = 256 * 1024
-	// WorkflowMaxTestCases bounds the cases of a tests record.
-	WorkflowMaxTestCases = 32
+
 	// WorkflowMaxTableColumns bounds a workflow_table's columns.
 	WorkflowMaxTableColumns = 32
 	// WorkflowMinTableTTL and WorkflowMaxTableTTL bound a table's
@@ -99,33 +100,11 @@ type WorkflowLibraryItem struct {
 	Workflow string `json:"workflow,omitempty"`
 }
 
-// WorkflowTests is the content of a tests record.
+// WorkflowTests references a suite in an immutable package.
 type WorkflowTests struct {
-	// Version is 1.
-	Version int                `json:"version"`
-	Cases   []WorkflowTestCase `json:"cases"`
-	// Canvas is the editor layout, kept with the tests when the console
-	// saves both together. Optional.
-	Canvas map[string]any `json:"canvas,omitempty"`
-	// Suites group cases for the editor. Optional.
-	Suites []any `json:"suites,omitempty"`
-}
-
-// WorkflowTestCase is one test: run with Inputs and Mocks (as for
-// WorkflowSimulate), the run must end as Expect says.
-type WorkflowTestCase struct {
-	Name   string             `json:"name"`
-	Inputs map[string]any     `json:"inputs"`
-	Mocks  map[string]any     `json:"mocks"`
-	Expect WorkflowTestExpect `json:"expect"`
-}
-
-// WorkflowTestExpect is a test's expected outcome.
-type WorkflowTestExpect struct {
-	// State is the run's final state, such as "completed".
-	State string `json:"state"`
-	// Steps maps step ids to their expected state. Optional.
-	Steps map[string]string `json:"steps,omitempty"`
+	Version        int    `json:"version"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	SuiteSHA256    string `json:"suite_sha256"`
 }
 
 // WorkflowTable is a workflow_table record: a shared typed table's schema.
@@ -145,17 +124,66 @@ type WorkflowSharedRecord[T any] struct {
 	UsrMtd UsrMtd
 	// ETag is the record's version: pass it back to update it.
 	ETag string
+	// WriteVersion is the opaque committed version for workflow and workflow_policy.
+	WriteVersion string
+	GUID         string
+}
+
+// encoding/json also accepts case-folded aliases, including Unicode ones.
+func workflowExactJSON(v any, typ reflect.Type) bool {
+	if v == nil {
+		return false
+	}
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch x := v.(type) {
+	case wf.Object:
+		if typ.Kind() == reflect.Map {
+			for _, item := range x {
+				if !workflowExactJSON(item, typ.Elem()) {
+					return false
+				}
+			}
+			return true
+		}
+		if typ.Kind() != reflect.Struct {
+			return false
+		}
+		fields := reflect.VisibleFields(typ)
+		for k, item := range x {
+			found := false
+			for _, f := range fields {
+				if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name == k && name != "" && name != "-" {
+					found = workflowExactJSON(item, f.Type)
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	case []any:
+		if typ.Kind() != reflect.Slice {
+			return false
+		}
+		for _, item := range x {
+			if !workflowExactJSON(item, typ.Elem()) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // workflowStrictDecode decodes one JSON object into out, refusing unknown
 // fields, duplicate keys and trailing data.
 func workflowStrictDecode(raw []byte, out any) error {
-	if workflowJSONKind(raw) != '{' {
-		return errors.New("must be a JSON object")
+	parsed, err := wf.Parse(raw)
+	if _, ok := parsed.(wf.Object); err != nil || !ok || !workflowExactJSON(parsed, reflect.TypeOf(out)) {
+		return errors.New("must be a JSON object with exact field names and no nulls")
 	}
-	if workflowDuplicateKey(raw) {
-		return errors.New("must not repeat a key")
-	}
+
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
@@ -165,51 +193,6 @@ func workflowStrictDecode(raw []byte, out any) error {
 		return errors.New("must hold one JSON object")
 	}
 	return nil
-}
-
-// workflowDuplicateKey reports whether any object in a JSON document, at any
-// depth, holds a key twice: two parsers could read different values.
-func workflowDuplicateKey(raw []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var walk func() (bool, error)
-	walk = func() (bool, error) {
-		tok, err := dec.Token()
-		if err != nil {
-			return false, err
-		}
-		switch tok {
-		case json.Delim('{'):
-			seen := map[string]bool{}
-			for dec.More() {
-				kt, err := dec.Token()
-				if err != nil {
-					return false, err
-				}
-				k, _ := kt.(string)
-				if seen[k] {
-					return true, nil
-				}
-				seen[k] = true
-				if dup, err := walk(); dup || err != nil {
-					return dup, err
-				}
-			}
-			_, err = dec.Token()
-			return false, err
-		case json.Delim('['):
-			for dec.More() {
-				if dup, err := walk(); dup || err != nil {
-					return dup, err
-				}
-			}
-			_, err = dec.Token()
-			return false, err
-		}
-		return false, nil
-	}
-	dup, _ := walk()
-	return dup
 }
 
 func workflowDataJSON(d Dict) ([]byte, error) {
@@ -229,6 +212,9 @@ func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 		return err
 	}
 	if c.TestSecret != "" {
+		if c.TestSecret == c.Secret {
+			return ErrWorkflowRequest
+		}
 		if err := workflowSecretRef("connection.test_secret", c.TestSecret); err != nil {
 			return err
 		}
@@ -258,42 +244,44 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 	return nil
 }
 
-// workflowRowNumber reports whether v is a number a row may hold: any Go
-// integer or float kind (named types included) that is finite, or a
-// json.Number that is a JSON number literal within float64 range.
 func workflowRowNumber(v any) bool {
+	// encoding/json silently writes an empty json.Number as 0.
 	if n, ok := v.(json.Number); ok {
-		s := string(n)
-		if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) || !json.Valid([]byte(s)) {
+		if n == "" {
 			return false
 		}
-		_, err := n.Float64()
-		return err == nil
+	} else {
+		switch reflect.TypeOf(v).Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		default:
+			return false
+		}
 	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return true
-	case reflect.Float32, reflect.Float64:
-		f := rv.Float()
-		return !math.IsInf(f, 0) && !math.IsNaN(f)
+	b, err := json.Marshal(v)
+	if err != nil {
+		return false
 	}
-	return false
+	n, err := wf.Parse(b)
+	_, ok := n.(float64)
+	return err == nil && ok
 }
 
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
-// every field a column, of the column's type (a timestamp an RFC 3339
-// string; detection, case and run ids non-empty strings). Errors name the
-// column, never the value.
+// all columns are required. Timestamps use RFC 3339, run IDs are SHA-256
+// digests, and detection and case references use the engine ID alphabet.
+// Errors name the column, never the value.
 func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
+	if b, e := wf.Canonical(value); e != nil || len(b) > 8192 || len(value) != len(t.Columns) || ValidateWorkflowTable(t) != nil {
+		return ErrWorkflowRequest
+	}
 	for col, v := range value {
 		typ, ok := t.Columns[col]
 		if !ok {
 			return fmt.Errorf("value.%s is not a column of the table", col)
 		}
-		if v == nil {
-			continue
+		if v == nil || workflowProtected.MatchString(col) {
+			return ErrWorkflowRequest
 		}
 		bad := false
 		switch typ {
@@ -302,20 +290,18 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 		case WorkflowColumnBoolean:
 			_, isBool := v.(bool)
 			bad = !isBool
-		case WorkflowColumnTimestamp:
-			s, isStr := v.(string)
-			if isStr {
-				_, err := time.Parse(time.RFC3339, s)
-				bad = err != nil
-			} else {
-				bad = true
-			}
-		case WorkflowColumnDetection, WorkflowColumnCase, WorkflowColumnRun:
-			s, isStr := v.(string)
-			bad = !isStr || s == ""
 		default:
-			_, isStr := v.(string)
-			bad = !isStr
+			s, ok := v.(string)
+			bad = !ok || !utf8.ValidString(s) || len(s) > 2048 || strings.Contains(s, "://") || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) || workflowProtected.MatchString(s)
+			switch typ {
+			case WorkflowColumnTimestamp:
+				_, err := time.Parse(time.RFC3339Nano, s)
+				bad = bad || err != nil
+			case WorkflowColumnRun:
+				bad = bad || !workflowSHA256Re.MatchString(s)
+			case WorkflowColumnDetection, WorkflowColumnCase:
+				bad = bad || !workflowIDRe.MatchString(s)
+			}
 		}
 		if bad {
 			return fmt.Errorf("value.%s must be a %s", col, typ)
@@ -324,49 +310,10 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 	return nil
 }
 
-// workflowSensitiveKeyParts: a library key holding one of these names a
-// credential, which never belongs in shared content.
-var workflowSensitiveKeyParts = []string{"password", "passwd", "secret", "token", "api_key", "apikey", "api-key", "authorization", "credential", "private_key", "cookie"}
-
-// workflowContentCredential reports whether decoded content carries a Hive
-// secret reference anywhere, or a non-empty string under a key that names a
-// credential.
-func workflowContentCredential(v any, depth int) bool {
-	if depth > 64 {
-		return true
-	}
-	switch t := v.(type) {
-	case string:
-		return strings.Contains(strings.ToLower(t), workflowSecretPrefix)
-	case map[string]any:
-		for k, child := range t {
-			if strings.Contains(strings.ToLower(k), workflowSecretPrefix) {
-				return true
-			}
-			lk := strings.ToLower(k)
-			for _, part := range workflowSensitiveKeyParts {
-				if s, ok := child.(string); ok && s != "" && strings.Contains(lk, part) {
-					return true
-				}
-			}
-			if workflowContentCredential(child, depth+1) {
-				return true
-			}
-		}
-	case []any:
-		for _, child := range t {
-			if workflowContentCredential(child, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // ValidateWorkflowLibraryItem checks a workflow_library record named name
 // locally: a known kind, content a JSON object of at most
 // WorkflowMaxLibraryBytes with no repeated key, no Hive secret reference
-// and no credential-named string; tests and canvas name their workflow, and
+// and no credentials or retired workflow fields; tests and canvas name their workflow, and
 // a tests record is named after it and holds valid WorkflowTests. Errors
 // never quote the content.
 func ValidateWorkflowLibraryItem(name string, it WorkflowLibraryItem) error {
@@ -385,25 +332,23 @@ func ValidateWorkflowLibraryItem(name string, it WorkflowLibraryItem) error {
 	default:
 		return fmt.Errorf("kind must be tests, template or canvas")
 	}
-	if it.Kind == WorkflowLibraryTests && name != it.Workflow {
-		return fmt.Errorf("a tests record must be named after its workflow")
+	if (it.Kind == WorkflowLibraryTests || it.Kind == WorkflowLibraryCanvas) && name != it.Workflow {
+		return fmt.Errorf("a tests or canvas record must be named after its workflow")
 	}
 	if len(it.Content) == 0 || len(it.Content) > WorkflowMaxLibraryBytes || !utf8.ValidString(it.Content) {
 		return fmt.Errorf("content must be a JSON object of 1 to %d bytes", WorkflowMaxLibraryBytes)
 	}
 	raw := []byte(it.Content)
-	if workflowJSONKind(raw) != '{' {
+	if !workflowObject(raw) {
 		return fmt.Errorf("content must be a JSON object")
 	}
 	var decoded any
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		return fmt.Errorf("content must be a JSON object")
 	}
-	if workflowDuplicateKey(raw) {
-		return fmt.Errorf("content must not repeat a key")
-	}
-	if workflowContentCredential(decoded, 0) {
-		return fmt.Errorf("content must not hold a credential or a %s reference", workflowSecretPrefix)
+
+	if !workflowSafeAuthoring(decoded, false, false, true) {
+		return fmt.Errorf("content contains credentials or retired workflow fields")
 	}
 	if it.Kind == WorkflowLibraryTests {
 		var tests WorkflowTests
@@ -416,37 +361,12 @@ func ValidateWorkflowLibraryItem(name string, it WorkflowLibraryItem) error {
 }
 
 func (t WorkflowTests) validate() error {
-	if t.Version != 1 {
-		return fmt.Errorf("content.version must be 1")
-	}
-	if len(t.Cases) == 0 || len(t.Cases) > WorkflowMaxTestCases {
-		return fmt.Errorf("content.cases must hold 1 to %d cases", WorkflowMaxTestCases)
-	}
-	names := map[string]bool{}
-	for i, c := range t.Cases {
-		if err := workflowDisplayString(fmt.Sprintf("content.cases[%d].name", i), c.Name, workflowMaxShortString); err != nil {
-			return err
-		}
-		if names[c.Name] {
-			return fmt.Errorf("content.cases[%d].name repeats an earlier case", i)
-		}
-		names[c.Name] = true
-		if c.Inputs == nil || c.Mocks == nil {
-			return fmt.Errorf("content.cases[%d] needs inputs and mocks objects ({} when empty)", i)
-		}
-		if c.Expect.State == "" || !workflowNameRe.MatchString(c.Expect.State) {
-			return fmt.Errorf("content.cases[%d].expect.state must be a run state", i)
-		}
-		for step, state := range c.Expect.Steps {
-			if !workflowNameRe.MatchString(step) || !workflowNameRe.MatchString(state) {
-				return fmt.Errorf("content.cases[%d].expect.steps must map step ids to states", i)
-			}
-		}
+	if t.Version != 2 || !workflowSHA256Re.MatchString(t.ArtifactSHA256) || !workflowSHA256Re.MatchString(t.SuiteSHA256) {
+		return ErrWorkflowRequest
 	}
 	return nil
 }
 
-// workflowSharedRead reads a shared record and decodes it strictly.
 func workflowSharedRead[T any](org *Organization, hive, name string, check func(T) error) (*WorkflowSharedRecord[T], error) {
 	hd, err := org.workflowGet(hive, name)
 	if err != nil {
@@ -613,7 +533,7 @@ func checkWorkflowSharedSyncConfig(conf OrgConfig, add func(path, code, msg stri
 		}
 		tables[name] = true
 	}
-	tests := map[string]bool{}
+
 	for name, rec := range conf.Hives[WorkflowLibraryHive] {
 		path := "hives." + WorkflowLibraryHive + "." + name
 		var it WorkflowLibraryItem
@@ -624,9 +544,7 @@ func checkWorkflowSharedSyncConfig(conf OrgConfig, add func(path, code, msg stri
 			add(path+".data", "library_invalid", err.Error())
 			continue
 		}
-		if it.Kind == WorkflowLibraryTests {
-			tests[it.Workflow] = true
-		}
+
 		if it.Workflow != "" {
 			if _, inConfig := conf.Hives[WorkflowHive]; inConfig {
 				if _, ok := conf.Hives[WorkflowHive][it.Workflow]; !ok {
@@ -637,12 +555,15 @@ func checkWorkflowSharedSyncConfig(conf OrgConfig, add func(path, code, msg stri
 	}
 	_, haveConnections := conf.Hives[WorkflowConnectionHive]
 	_, haveTables := conf.Hives[WorkflowTableHive]
-	_, haveLibrary := conf.Hives[WorkflowLibraryHive]
+
 	for name, rec := range conf.Hives[WorkflowPolicyHive] {
 		path := "hives." + WorkflowPolicyHive + "." + name
-		p := workflowPolicyFromData(rec.Data)
+		p, err := workflowPolicy(rec.Data, "")
+		if err != nil {
+			continue
+		}
 		hosts := map[string]bool{}
-		for _, h := range p.HTTPHosts {
+		for _, h := range p.HttpHosts {
 			hosts[h] = true
 		}
 		for alias, slug := range p.SharedConnections {
@@ -661,9 +582,6 @@ func checkWorkflowSharedSyncConfig(conf OrgConfig, add func(path, code, msg stri
 			if haveTables && !tables[slug] {
 				add(path+".data.tables."+slug, "table_not_in_config", "the configuration has no valid workflow_table record of that name")
 			}
-		}
-		if p.RequireTests && haveLibrary && !tests[name] {
-			add(path+".data.require_tests", "tests_missing", "the policy requires tests but the configuration has no valid tests record for this workflow: new starts are refused")
 		}
 	}
 }
