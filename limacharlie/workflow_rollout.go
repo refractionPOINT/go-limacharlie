@@ -123,7 +123,7 @@ func (r WorkflowRollout) Validate() error {
 			ids[t.OID] = true
 		}
 		if g := s.Health; g != nil {
-			if !slices.Contains([]string{"1h", "24h", "7d", "30d"}, g.Window) || g.MinRuns < 0 || g.MaxBadRuns < 0 || g.MaxUnknown < 0 || g.MaxPages < 0 || g.MaxPages > 10000 {
+			if g.duration() == 0 || g.MinRuns < 0 || g.MaxBadRuns < 0 || g.MaxUnknown < 0 || g.MaxPages < 0 || g.MaxPages > 10000 {
 				return ErrWorkflowRequest
 			}
 		}
@@ -307,5 +307,9 @@ func (f *WorkflowFleet) StageOrgs(stage string) ([]string, error) {
 }
 
 func (g WorkflowHealthGate) duration() time.Duration {
-	return map[string]time.Duration{"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour}[g.Window]
+	return map[string]time.Duration{
+		"5s": 5 * time.Second, "10s": 10 * time.Second, "30s": 30 * time.Second,
+		"1m": time.Minute, "5m": 5 * time.Minute, "15m": 15 * time.Minute, "30m": 30 * time.Minute,
+		"1h": time.Hour, "24h": 24 * time.Hour, "7d": 7 * 24 * time.Hour, "30d": 30 * 24 * time.Hour,
+	}[g.Window]
 }

@@ -11,6 +11,46 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestWorkflowHealthWindowIsExact(t *testing.T) {
+	for _, window := range []string{"5s", "10s", "30s", "1m", "5m", "15m", "30m", "1h", "24h", "7d", "30d"} {
+		t.Run(window, func(t *testing.T) {
+			f, stores, approvals := fleetFixture(t, 2)
+			r := f.Rollout()
+			r.Stages[0].Health.Window = window
+			var err error
+			f, err = NewWorkflowFleet(r, f.orgs)
+			require.NoError(t, err)
+			s := stores[workflowTestOID(1)]
+			s.policy.SysMtd.LastMod = time.Now().Add(-31 * 24 * time.Hour).UnixMilli()
+			opts := fleetOptions(t, f, approvals)
+			_, err = f.Promote(t.Context(), "pilot", opts)
+			require.NoError(t, err)
+			var request wf.ObserveRunsRequest
+			f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
+				if !strings.HasSuffix(r.URL.Path, "/runs/observe") {
+					return s.handle(r)
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					return nil, err
+				}
+				return workflowResponse(200, testHealthPage(request, nil, ""))
+			})
+			health, err := f.CheckHealth(t.Context(), "pilot", opts)
+			require.NoError(t, err)
+			require.False(t, health.Passed) // A shorter window never bypasses MinRuns.
+			require.Equal(t, "health_gate", health.Orgs[0].Error)
+			require.Equal(t, uint64(r.Stages[0].Health.duration().Milliseconds()), request.UntilMS-request.FromMS)
+			require.Equal(t, int64(request.UntilMS), health.Orgs[0].CoveredThroughMS)
+		})
+	}
+	f, _, _ := fleetFixture(t, 2)
+	for _, window := range []string{"", "0s", "1s", "-5s", "5.0s", "5S", "31d", "999999999999h"} {
+		r := f.Rollout()
+		r.Stages[0].Health.Window = window
+		require.ErrorIs(t, r.Validate(), ErrWorkflowRequest, window)
+	}
+}
+
 func TestWorkflowHealthRequiresCompleteSnapshot(t *testing.T) {
 	for _, fault := range []string{"valid", "partial_watermark", "missing_watermark", "snapshot_changed", "wrong_window", "old_row", "future_row", "duplicate", "wrong_release"} {
 		t.Run(fault, func(t *testing.T) {
