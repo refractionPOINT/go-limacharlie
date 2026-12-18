@@ -27,14 +27,28 @@ func (org *Organization) {name}(ctx context.Context, in wf.{route['request']}) (
 }}
 """
     if "cursor" in schemas[result]["properties"]:
+        identity_decl, identity_check = "", ""
+        if result == "BuildReport":
+            identity_decl = "var identity [3]string\n"
+            identity_check = '''current := [3]string{page.BuildID, page.ArtifactSHA256, page.Revision}
+        if identity != ([3]string{}) && identity != current { return "", &WorkflowError{Code: "invalid_response"} }
+        identity = current
+'''
+        if result == "RunHealthPage":
+            identity_decl = "var snapshot string\n"
+            identity_check = '''if snapshot != "" && snapshot != page.SnapshotAt { return "", &WorkflowError{Code: "invalid_response"} }
+        snapshot = page.SnapshotAt
+'''
         out += f"""
 // {name}Pages follows even empty pages until the cursor ends or the budget is exhausted.
 func (org *Organization) {name}Pages(ctx context.Context, in wf.{route['request']}, maxPages int, visit func(*wf.{result}) error) error {{
     if visit == nil {{ return ErrWorkflowRequest }}
+    {identity_decl}
     return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {{
         in.Cursor = cursor
         page, err := org.{name}(ctx, in)
         if err != nil {{ return "", err }}
+        {identity_check}
         next := page.Cursor
         return next, visit(page)
     }})

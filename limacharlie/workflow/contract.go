@@ -289,6 +289,7 @@ type shape struct {
 	Const                                                      any
 	Pattern                                                    string
 	Minimum, Maximum, MinLength, MaxLength, MinItems, MaxItems int64
+	MinProperties, MaxProperties                               int64
 	pattern                                                    *regexp.Regexp
 	extra                                                      *shape
 }
@@ -357,7 +358,7 @@ func (d *shape) check(v any, p string) error {
 	switch d.Type {
 	case "object":
 		m, ok := v.(Object)
-		if !ok {
+		if !ok || int64(len(m)) < d.MinProperties || d.MaxProperties > 0 && int64(len(m)) > d.MaxProperties {
 			return bad()
 		}
 		for _, k := range d.Required {

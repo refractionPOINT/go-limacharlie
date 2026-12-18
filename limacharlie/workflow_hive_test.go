@@ -96,7 +96,7 @@ func TestWorkflowPinAndPolicySync(t *testing.T) {
 		w.WriteHeader(resp.StatusCode)
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	a := WorkflowApproval{Profile: "default", ReleaseSHA256: s.after.ReleaseSHA256, ProofSHA256: s.after.ProofSHA256, Revision: "2", PolicyETag: "policy"}
+	a := WorkflowApproval{Profile: "default", ReleaseSHA256: s.after.ReleaseSHA256, ProofSHA256: s.after.ProofSHA256, Revision: "2", PolicyETag: "policy", ExpectedVersion: "policy-v1"}
 	var data Dict
 	b, _ := json.Marshal(s.after.Policy)
 	require.NoError(t, json.Unmarshal(b, &data))
@@ -124,6 +124,7 @@ func TestWorkflowPinAndPolicySync(t *testing.T) {
 	stored := ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"]
 	require.True(t, workflowEqual(stored.Data, s.after.Policy))
 	a.PolicyETag = stored.SysMtd.Etag
+	a.ExpectedVersion = stored.SysMtd.WriteVersion
 	opts.WorkflowApprovals["triage"] = a
 	_, e = org.SyncPush(conf, opts)
 	require.NoError(t, e)

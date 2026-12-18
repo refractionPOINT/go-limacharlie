@@ -30,9 +30,17 @@ const (
 )
 
 type WorkflowFleetOptions struct {
-	Mode        WorkflowFleetMode
-	OperationID string
-	Plan        *WorkflowRolloutPlan
+	// StageBaseline binds staging to a prior complete discovery, allowing only
+	// a missing destination package as a discovery blocker.
+	StageBaseline *WorkflowRolloutPlan
+	// ReconcileOnly permits recovery of Prior promotions, without preparation
+	// or new source/policy writes. Untouched tenants are omitted from the result.
+	ReconcileOnly bool
+	// DispatchDeadline limits new policy sends after durable intent storage.
+	DispatchDeadline time.Time
+	Mode             WorkflowFleetMode
+	OperationID      string
+	Plan             *WorkflowRolloutPlan
 	// PlanSHA256 must come from the authenticated approval, separately from Plan.
 	PlanSHA256 string
 	// Prior contains the latest authenticated checkpoint for each attempted OID.
@@ -93,49 +101,53 @@ type WorkflowRolloutPlan struct {
 }
 
 type WorkflowOrgChange struct {
-	SourceVersion         string             `json:"source_version,omitempty"`
-	PolicyVersion         string             `json:"policy_version,omitempty"`
-	PromotionETag         string             `json:"promotion_etag,omitempty"`
-	OriginalCandidate     string             `json:"original_candidate,omitempty"`
-	Phase                 string             `json:"phase"`
-	Step                  string             `json:"step"`
-	DryRun                bool               `json:"dry_run,omitempty"`
-	PreparationUnverified bool               `json:"preparation_unverified,omitempty"`
-	BaseWorkflowETag      string             `json:"base_workflow_etag,omitempty"`
-	BasePolicyETag        string             `json:"base_policy_etag,omitempty"`
-	BaseSHA256            string             `json:"base_sha256,omitempty"`
-	ExpectedSourceSHA256  string             `json:"expected_source_sha256,omitempty"`
-	ExpectedPolicySHA256  string             `json:"expected_policy_sha256,omitempty"`
-	Predecessor           WorkflowReleasePin `json:"predecessor"`
-	Destination           WorkflowReleasePin `json:"destination"`
-	PrepareKey            string             `json:"prepare_key,omitempty"`
-	ReconcileKey          string             `json:"reconcile_key,omitempty"`
-	SourceAttempted       bool               `json:"source_attempted,omitempty"`
-	SourceAcknowledged    bool               `json:"source_acknowledged,omitempty"`
-	PolicyAcknowledged    bool               `json:"policy_acknowledged,omitempty"`
-	Unattributed          bool               `json:"unattributed,omitempty"`
-	TransferKey           string             `json:"transfer_key,omitempty"`
-	TransferState         string             `json:"transfer_state,omitempty"`
-	TransferExpiryMS      uint64             `json:"transfer_expiry_ms,omitempty"`
-	TransferArtifact      string             `json:"transfer_artifact,omitempty"`
-	OID                   string             `json:"oid"`
-	OperationID           string             `json:"operation_id"`
-	PlanSHA256            string             `json:"plan_sha256,omitempty"`
-	Outcome               string             `json:"outcome"`
-	Error                 string             `json:"error,omitempty"`
-	Unknown               bool               `json:"unknown,omitempty"`
-	SourceWritten         bool               `json:"source_written,omitempty"`
-	Reconciled            bool               `json:"reconciled,omitempty"`
-	PolicyAttempted       bool               `json:"policy_attempted,omitempty"`
-	PolicyWritten         bool               `json:"policy_written,omitempty"`
-	WorkflowETag          string             `json:"workflow_etag,omitempty"`
-	PolicyETag            string             `json:"policy_etag,omitempty"`
-	ReleaseSHA256         string             `json:"release_sha256,omitempty"`
-	ProofSHA256           string             `json:"proof_sha256,omitempty"`
-	Revision              string             `json:"revision,omitempty"`
-	PreviousReleaseSHA256 string             `json:"previous_release_sha256,omitempty"`
-	TransferID            string             `json:"transfer_id,omitempty"`
-	SourceOID             string             `json:"source_oid,omitempty"`
+	StageBaselineSHA256   string                `json:"stage_baseline_sha256,omitempty"`
+	BaseSourceVersion     string                `json:"base_source_version,omitempty"`
+	SourceReceipt         *WorkflowWriteReceipt `json:"source_receipt,omitempty"`
+	PolicyReceipt         *WorkflowWriteReceipt `json:"policy_receipt,omitempty"`
+	SourceVersion         string                `json:"source_version,omitempty"`
+	PolicyVersion         string                `json:"policy_version,omitempty"`
+	PromotionETag         string                `json:"promotion_etag,omitempty"`
+	OriginalCandidate     string                `json:"original_candidate,omitempty"`
+	Phase                 string                `json:"phase"`
+	Step                  string                `json:"step"`
+	DryRun                bool                  `json:"dry_run,omitempty"`
+	PreparationUnverified bool                  `json:"preparation_unverified,omitempty"`
+	BaseWorkflowETag      string                `json:"base_workflow_etag,omitempty"`
+	BasePolicyETag        string                `json:"base_policy_etag,omitempty"`
+	BaseSHA256            string                `json:"base_sha256,omitempty"`
+	ExpectedSourceSHA256  string                `json:"expected_source_sha256,omitempty"`
+	ExpectedPolicySHA256  string                `json:"expected_policy_sha256,omitempty"`
+	Predecessor           WorkflowReleasePin    `json:"predecessor"`
+	Destination           WorkflowReleasePin    `json:"destination"`
+	PrepareKey            string                `json:"prepare_key,omitempty"`
+	ReconcileKey          string                `json:"reconcile_key,omitempty"`
+	SourceAttempted       bool                  `json:"source_attempted,omitempty"`
+	SourceAcknowledged    bool                  `json:"source_acknowledged,omitempty"`
+	PolicyAcknowledged    bool                  `json:"policy_acknowledged,omitempty"`
+	Unattributed          bool                  `json:"unattributed,omitempty"`
+	TransferKey           string                `json:"transfer_key,omitempty"`
+	TransferState         string                `json:"transfer_state,omitempty"`
+	TransferExpiryMS      uint64                `json:"transfer_expiry_ms,omitempty"`
+	TransferArtifact      string                `json:"transfer_artifact,omitempty"`
+	OID                   string                `json:"oid"`
+	OperationID           string                `json:"operation_id"`
+	PlanSHA256            string                `json:"plan_sha256,omitempty"`
+	Outcome               string                `json:"outcome"`
+	Error                 string                `json:"error,omitempty"`
+	Unknown               bool                  `json:"unknown,omitempty"`
+	SourceWritten         bool                  `json:"source_written,omitempty"`
+	Reconciled            bool                  `json:"reconciled,omitempty"`
+	PolicyAttempted       bool                  `json:"policy_attempted,omitempty"`
+	PolicyWritten         bool                  `json:"policy_written,omitempty"`
+	WorkflowETag          string                `json:"workflow_etag,omitempty"`
+	PolicyETag            string                `json:"policy_etag,omitempty"`
+	ReleaseSHA256         string                `json:"release_sha256,omitempty"`
+	ProofSHA256           string                `json:"proof_sha256,omitempty"`
+	Revision              string                `json:"revision,omitempty"`
+	PreviousReleaseSHA256 string                `json:"previous_release_sha256,omitempty"`
+	TransferID            string                `json:"transfer_id,omitempty"`
+	SourceOID             string                `json:"source_oid,omitempty"`
 }
 
 type WorkflowStageResult struct {
@@ -296,6 +308,9 @@ func (f *WorkflowFleet) read(ctx context.Context, id string, capabilities bool) 
 	if e != nil {
 		return s, e
 	}
+	if !validWorkflowWriteVersion(workflowVersion(s.src)) || !validWorkflowWriteVersion(workflowVersion(s.pol)) {
+		return s, &WorkflowError{Code: "write_version_unsupported"}
+	}
 	if !workflowEnabled(s.src) || !workflowEnabled(s.pol) {
 		return s, &WorkflowError{Code: "disabled"}
 	}
@@ -363,11 +378,13 @@ func (f *WorkflowFleet) read(ctx context.Context, id string, capabilities bool) 
 	return s, nil
 }
 
-// Content etags can recur. Bind the record incarnation and modification
-// time too, so a later independent edit back to the same data is detected.
+// The server generates a non-repeating version for every committed mutation,
+// including equal-content and metadata-only writes.
 func workflowVersion(h *HiveData) string {
-	d, _ := wf.Digest([]any{h.SysMtd.GUID, h.SysMtd.LastMod, h.SysMtd.Etag})
-	return d
+	if h == nil {
+		return ""
+	}
+	return h.SysMtd.WriteVersion
 }
 
 func workflowRecordHash(data any, m UsrMtd) string {
@@ -431,7 +448,7 @@ func (f *WorkflowFleet) planRow(ctx context.Context, id string, a WorkflowApprov
 		_, e = f.orgs[id].WorkflowGetPackage(ctx, wf.GetPackageRequest{ArtifactSHA256: f.rollout.ArtifactSHA256})
 		return row, e
 	}
-	if row.CandidateArtifactSHA256 != f.rollout.ArtifactSHA256 || a.Profile != t.Profile || a.PolicyETag != row.PolicyETag {
+	if row.CandidateArtifactSHA256 != f.rollout.ArtifactSHA256 || a.Profile != t.Profile || a.PolicyETag != row.PolicyETag || a.ExpectedVersion != row.PolicyVersion {
 		return row, ErrWorkflowRecordChanged
 	}
 	desired, e := f.orgs[id].workflowGate(ctx, f.rollout.Workflow, a.ReleaseSHA256)

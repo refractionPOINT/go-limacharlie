@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "5ad57ef22381ae4e6822d6cec37079707c35eed9bb9fc5da91c6ef3a7a1fb6b0", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
+	hashes := map[string]string{"schema": "994e98666ace35686b90734bc17d303d56b62811bf5f7e85efa837c1775e11a4", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -42,7 +42,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 55, count)
+	require.Equal(t, 60, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)

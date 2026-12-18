@@ -318,14 +318,16 @@ func TestWorkflowHealthClockAndPages(t *testing.T) {
 		skew  int
 		state string
 		pass  bool
-	}{{-2, "completed", true}, {2, "completed", true}, {2, "failed", false}, {60, "completed", false}} {
+	}{{-2, "completed", true}, {2, "completed", false}, {2, "failed", false}, {60, "completed", false}} {
 		f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
 			if strings.Contains(r.URL.Path, "/releases/current/") {
 				clock = clock.Add(time.Second)
 			}
-			if strings.HasSuffix(r.URL.Path, "/runs/search") {
+			if strings.HasSuffix(r.URL.Path, "/runs/observe") {
 				run := wf.Run{RunID: oldArtifact, Workflow: "triage", State: tc.state, Revision: "1", CreatedMS: uint64(clock.Add(time.Duration(tc.skew) * time.Second).UnixMilli()), ReleaseSHA256: s.after.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: s.after.BindingsSHA256}
-				return workflowResponse(200, wf.RunPage{Items: []wf.Run{run}})
+				var in wf.ObserveRunsRequest
+				_ = json.NewDecoder(r.Body).Decode(&in)
+				return workflowResponse(200, testHealthPage(in, []wf.Run{run}, ""))
 			}
 			return s.handle(r)
 		})
@@ -562,6 +564,8 @@ func TestWorkflowFirstPinAndStandalonePrepareRetry(t *testing.T) {
 	s := stores[workflowTestOID(1)]
 	a := approvals[s.oid]
 	a.PolicyETag = "0"
+	a.ExpectedVersion = ""
+	s.policy.SysMtd.WriteVersion = ""
 	s.policy.SysMtd.Etag = "0"
 	var keys []string
 	org := workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
@@ -606,8 +610,10 @@ func TestWorkflowHealthMinimumAndMissingReceipt(t *testing.T) {
 	etag := s.policy.SysMtd.Etag
 
 	f.orgs[s.oid] = workflowTestOrg(s.oid, func(r *http.Request) (*http.Response, error) {
-		if strings.HasSuffix(r.URL.Path, "/runs/search") {
-			return workflowResponse(200, wf.RunPage{Items: []wf.Run{}})
+		if strings.HasSuffix(r.URL.Path, "/runs/observe") {
+			var in wf.ObserveRunsRequest
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			return workflowResponse(200, testHealthPage(in, nil, ""))
 		}
 		return s.handle(r)
 	})

@@ -132,23 +132,29 @@ func TestWorkflowMutationSuccessEcho(t *testing.T) {
 }
 
 func TestWorkflowHiveAckAndNoOp(t *testing.T) {
-	for _, fault := range []string{"guid", "partition", "hive", "name", "empty"} {
-		ack := HiveResp{Guid: workflowTestOID(1), Hive: HiveInfo{Name: WorkflowHive, Partition: testOID}, Name: "triage"}
+	for _, fault := range []string{"valid", "guid", "partition", "hive", "name", "empty", "same_version", "missing_version"} {
+		ack := WorkflowWriteReceipt{RecordID: RecordID{GUID: GlobalID(workflowTestOID(1)), Hive: HiveID{Name: WorkflowHive, Partition: PartitionID(testOID)}, Name: "triage"}, ETag: "etag", WriteVersion: "commit"}
 		switch fault {
 		case "guid":
-			ack.Guid = "bad"
+			ack.RecordID.GUID = "bad"
 		case "partition":
-			ack.Hive.Partition = workflowTestOID(42)
+			ack.RecordID.Hive.Partition = PartitionID(workflowTestOID(42))
 		case "hive":
-			ack.Hive.Name = WorkflowPolicyHive
+			ack.RecordID.Hive.Name = WorkflowPolicyHive
 		case "name":
-			ack.Name = "other"
+			ack.RecordID.Name = "other"
 		case "empty":
-			ack = HiveResp{}
+			ack = WorkflowWriteReceipt{}
+		case "same_version", "missing_version":
+			ack.WriteVersion = ""
 		}
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, ack) })
-		err := org.WorkflowPutCandidate(t.Context(), "triage", WorkflowCandidate{Version: 2, CandidateArtifactSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, "", nil)
-		require.True(t, IsWorkflowOutcomeUnknown(err))
+		err := org.WorkflowPutCandidate(t.Context(), "triage", WorkflowCandidate{Version: 2, CandidateArtifactSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, "", "", nil)
+		if fault == "valid" {
+			require.NoError(t, err)
+		} else {
+			require.True(t, IsWorkflowOutcomeUnknown(err))
+		}
 	}
 	f, stores, a := fleetFixture(t, 2)
 	s := stores[workflowTestOID(1)]
@@ -158,6 +164,7 @@ func TestWorkflowHiveAckAndNoOp(t *testing.T) {
 	require.NotNil(t, s.policy.UsrMtd.Tags)
 	approval := a[s.oid]
 	approval.PolicyETag = s.policy.SysMtd.Etag
+	approval.ExpectedVersion = s.policy.SysMtd.WriteVersion
 	err = f.orgs[s.oid].WorkflowPinPolicy(t.Context(), "triage", s.after.Policy, approval, &meta)
 	require.NoError(t, err)
 	require.Equal(t, 1, s.writes)

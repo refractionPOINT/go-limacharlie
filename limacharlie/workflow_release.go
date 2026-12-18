@@ -125,12 +125,15 @@ func (org *Organization) WorkflowPinPolicy(ctx context.Context, name string, p w
 	if e != nil || json.Unmarshal(raw, &data) != nil {
 		return ErrWorkflowRequest
 	}
-	if _, e := ParseWorkflowPolicy(raw, org.GetOID()); e != nil || !ValidWorkflowName(a.Profile) || a.PolicyETag == "" || p.Paused {
+	if _, e := ParseWorkflowPolicy(raw, org.GetOID()); e != nil || !ValidWorkflowName(a.Profile) || a.PolicyETag == "" || (a.PolicyETag == "0" && a.ExpectedVersion != "") || (a.PolicyETag != "0" && !validWorkflowWriteVersion(a.ExpectedVersion)) || p.Paused {
 		return ErrWorkflowRequest
 	}
 	candidate, e := org.workflowRead(ctx, WorkflowHive, name)
 	if e != nil {
 		return e
+	}
+	if !validWorkflowWriteVersion(candidate.SysMtd.WriteVersion) {
+		return &WorkflowError{Code: "write_version_unsupported"}
 	}
 	profiles, _ := candidate.Data["profiles"].(wf.Object)
 	if !workflowEnabled(candidate) || profiles[a.Profile] == nil || candidate.Data["candidate_artifact_sha256"] != p.ApprovedArtifactSHA256 {
@@ -144,7 +147,7 @@ func (org *Organization) WorkflowPinPolicy(ctx context.Context, name string, p w
 		if e != nil {
 			return e
 		}
-		if stored.SysMtd.Etag != a.PolicyETag {
+		if stored.SysMtd.Etag != a.PolicyETag || stored.SysMtd.WriteVersion != a.ExpectedVersion {
 			return ErrWorkflowRecordChanged
 		}
 		meta = stored.UsrMtd
@@ -197,11 +200,12 @@ func (org *Organization) WorkflowPinPolicy(ctx context.Context, name string, p w
 		if etag == "0" {
 			etag = ""
 		}
-		if e = org.workflowCAS(ctx, WorkflowPolicyHive, name, p, etag, meta); e != nil {
-			return e
+		ack, err := org.workflowVersionedCAS(ctx, WorkflowPolicyHive, name, p, etag, a.ExpectedVersion, meta)
+		if err != nil {
+			return err
 		}
 		stored, e = org.workflowRead(ctx, WorkflowPolicyHive, name)
-		if e != nil || stored.SysMtd.Etag == etag || !workflowEqual(stored.Data, p) || !workflowMetadataEqual(stored.UsrMtd, meta) {
+		if e != nil || stored.SysMtd.Etag != ack.ETag || stored.SysMtd.WriteVersion != ack.WriteVersion || stored.SysMtd.GUID != string(ack.RecordID.GUID) || !workflowEqual(stored.Data, p) || !workflowMetadataEqual(stored.UsrMtd, meta) {
 			return &WorkflowError{Code: "outcome_unknown", Unknown: true}
 		}
 	}

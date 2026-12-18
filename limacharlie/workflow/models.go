@@ -389,6 +389,74 @@ type Build struct {
 	Diagnostics     []Diagnostic `json:"diagnostics,omitempty"`
 	InventorySHA256 string       `json:"inventory_sha256,omitempty"`
 }
+type Starter struct {
+	Name  string            `json:"name"`
+	Files map[string][]byte `json:"files"`
+}
+type AuthoringCatalog struct {
+	Runtime  Runtime         `json:"runtime"`
+	Compiler Tool            `json:"compiler"`
+	Catalog  Blob            `json:"catalog"`
+	Adapters map[string]Tool `json:"adapters"`
+	Starters []Starter       `json:"starters"`
+}
+type Issue struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Span    *Span  `json:"span,omitempty"`
+}
+type CaseReport struct {
+	Phase        string      `json:"phase"`
+	SuiteID      string      `json:"suite_id"`
+	CaseID       string      `json:"case_id"`
+	State        string      `json:"state"`
+	Passed       bool        `json:"passed"`
+	ClockMS      uint64      `json:"clock_ms"`
+	Issues       []Issue     `json:"issues"`
+	FirstFailure *Occurrence `json:"first_failure,omitempty"`
+	Steps        []Step      `json:"steps"`
+	Offset       uint64      `json:"offset"`
+	More         bool        `json:"more"`
+}
+type BuildReport struct {
+	BuildID        string       `json:"build_id"`
+	ArtifactSHA256 string       `json:"artifact_sha256"`
+	Revision       string       `json:"revision"`
+	Items          []CaseReport `json:"items"`
+	Cursor         string       `json:"cursor,omitempty"`
+}
+type BindingDetail struct {
+	Kind           string `json:"kind"`
+	Alias          string `json:"alias"`
+	Name           string `json:"name"`
+	Guid           string `json:"guid,omitempty"`
+	Adapter        string `json:"adapter,omitempty"`
+	Account        string `json:"account,omitempty"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	ArtifactSHA256 string `json:"artifact_sha256,omitempty"`
+	ReleaseSHA256  string `json:"release_sha256,omitempty"`
+}
+type ReleaseGate struct {
+	Reviewer string `json:"reviewer,omitempty"`
+	Approved bool   `json:"approved"`
+	Revoked  bool   `json:"revoked"`
+}
+type ReleaseDetails struct {
+	ReleaseSHA256  string          `json:"release_sha256"`
+	ArtifactSHA256 string          `json:"artifact_sha256"`
+	BindingsSHA256 string          `json:"bindings_sha256"`
+	ProofSHA256    string          `json:"proof_sha256"`
+	Revision       string          `json:"revision"`
+	Profile        string          `json:"profile"`
+	Author         string          `json:"author"`
+	Config         Object          `json:"config"`
+	Tested         bool            `json:"tested"`
+	TestBuildID    string          `json:"test_build_id,omitempty"`
+	Bindings       []BindingDetail `json:"bindings"`
+	Gate           ReleaseGate     `json:"gate"`
+	Cursor         string          `json:"cursor,omitempty"`
+}
 type Artifact struct {
 	ArtifactSHA256   string   `json:"artifact_sha256"`
 	Manifest         Manifest `json:"manifest"`
@@ -619,6 +687,16 @@ type Run struct {
 	DeadlineMS     uint64 `json:"deadline_ms"`
 	Reason         string `json:"reason,omitempty"`
 }
+type RunHealthPage struct {
+	Workflow         string `json:"workflow"`
+	ReleaseSHA256    string `json:"release_sha256"`
+	FromMS           uint64 `json:"from_ms"`
+	UntilMS          uint64 `json:"until_ms"`
+	SnapshotAt       string `json:"snapshot_at"`
+	CoveredThroughMS uint64 `json:"covered_through_ms"`
+	Items            []Run  `json:"items"`
+	Cursor           string `json:"cursor,omitempty"`
+}
 type Job struct {
 	JobID        string     `json:"job_id"`
 	ParentID     string     `json:"parent_id,omitempty"`
@@ -838,8 +916,25 @@ type CreateBuildRequest struct {
 	RuntimeID        string `json:"runtime_id"`
 	IdempotencyKey   string `json:"idempotency_key"`
 }
+type CompileProjectRequest struct {
+	UploadID           string `json:"upload_id"`
+	ProjectSHA256      string `json:"project_sha256"`
+	SourceTreeSHA256   string `json:"source_tree_sha256"`
+	LockSHA256         string `json:"lock_sha256"`
+	SuiteSHA256        string `json:"suite_sha256"`
+	RuntimeID          string `json:"runtime_id"`
+	BaseArtifactSHA256 string `json:"base_artifact_sha256,omitempty"`
+	IdempotencyKey     string `json:"idempotency_key"`
+}
+type GetAuthoringCatalogRequest struct {
+}
 type GetBuildRequest struct {
 	BuildID string `json:"build_id"`
+}
+type GetBuildReportRequest struct {
+	BuildID string `json:"build_id"`
+	Cursor  string `json:"cursor,omitempty"`
+	Limit   uint64 `json:"limit,omitempty"`
 }
 type CancelBuildRequest struct {
 	BuildID          string `json:"build_id"`
@@ -871,6 +966,12 @@ type ReconcileReleaseRequest struct {
 }
 type GetReleaseRequest struct {
 	ReleaseSHA256 string `json:"release_sha256"`
+}
+type GetReleaseDetailsRequest struct {
+	ReleaseSHA256    string `json:"release_sha256"`
+	ExpectedRevision string `json:"expected_revision"`
+	Cursor           string `json:"cursor,omitempty"`
+	Limit            uint64 `json:"limit,omitempty"`
 }
 type GetCurrentReleaseRequest struct {
 	Workflow string `json:"workflow"`
@@ -948,6 +1049,14 @@ type ListRunsRequest struct {
 	Workflow      string `json:"workflow,omitempty"`
 	State         string `json:"state,omitempty"`
 	ReleaseSHA256 string `json:"release_sha256,omitempty"`
+	Cursor        string `json:"cursor,omitempty"`
+	Limit         uint64 `json:"limit,omitempty"`
+}
+type ObserveRunsRequest struct {
+	Workflow      string `json:"workflow"`
+	ReleaseSHA256 string `json:"release_sha256"`
+	FromMS        uint64 `json:"from_ms"`
+	UntilMS       uint64 `json:"until_ms"`
 	Cursor        string `json:"cursor,omitempty"`
 	Limit         uint64 `json:"limit,omitempty"`
 }

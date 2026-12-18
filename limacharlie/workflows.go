@@ -218,6 +218,8 @@ func (org *Organization) workflowToken(ctx context.Context) (string, error) {
 
 func workflowLimit(response string) int64 {
 	switch response {
+	case "AuthoringCatalog", "BuildReport", "ReleaseDetails":
+		return 512 << 10
 	case "Upload":
 		return 8 << 20
 	case "PackageChunk", "ExportChunk":
@@ -302,6 +304,12 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 			}
 			if json.Unmarshal(raw, &m) == nil {
 				switch {
+				case m.Error == "WRITE_OUTCOME_UNKNOWN":
+					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
+				case m.Error == "WRITE_VERSION_MISMATCH":
+					return nil, ErrWorkflowRecordChanged
+				case m.Error == "WRITE_VERSION_UNSUPPORTED":
+					return nil, &WorkflowError{Code: "write_version_unsupported", Status: resp.StatusCode}
 				case strings.Contains(m.Error, "ETAG_MISMATCH"):
 					return nil, ErrWorkflowRecordChanged
 				case strings.Contains(m.Error, "UNKNOWN_HIVE"):
@@ -488,7 +496,7 @@ func workflowScalars(x any, table bool) bool {
 }
 
 func workflowEcho(m, out wf.Object) bool {
-	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "transfer_id", "source_oid", "target_oid", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at"} {
+	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "transfer_id", "source_oid", "target_oid", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
 		want, has := m[k]
 		got, ok := out[k]
 		if has && ok && !reflect.DeepEqual(want, got) {
@@ -559,6 +567,18 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		}
 	}
 	switch v := result.(type) {
+	case *wf.RunHealthPage:
+		return workflowHealthPage(v)
+	case *wf.AuthoringCatalog:
+		return workflowAuthoringCatalog(v)
+	case *wf.BuildReport:
+		for _, item := range v.Items {
+			if item.Passed && len(item.Issues) != 0 {
+				return false
+			}
+		}
+	case *wf.ReleaseDetails:
+		return workflowReleaseDetails(m, v)
 	case *wf.Release:
 		if v.BindingsSHA256 != v.Policy.BindingsSHA256 || v.ArtifactSHA256 != v.Policy.ApprovedArtifactSHA256 || !workflowValidGrants(v.Policy, out["policy"].(wf.Object), oid) {
 			return false

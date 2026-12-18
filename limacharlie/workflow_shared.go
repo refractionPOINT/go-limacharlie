@@ -124,6 +124,9 @@ type WorkflowSharedRecord[T any] struct {
 	UsrMtd UsrMtd
 	// ETag is the record's version: pass it back to update it.
 	ETag string
+	// WriteVersion is the opaque committed version for workflow and workflow_policy.
+	WriteVersion string
+	GUID         string
 }
 
 // encoding/json also accepts case-folded aliases, including Unicode ones.

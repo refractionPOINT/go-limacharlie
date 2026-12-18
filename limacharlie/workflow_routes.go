@@ -51,6 +51,11 @@ func (org *Organization) WorkflowCloseReadSession(ctx context.Context, in wf.Clo
 	return workflowCall[wf.ReadSession](ctx, org, "close_read_session", in)
 }
 
+// WorkflowCompileProject sends POST /packages/compile once. Requires workflow.get, workflow.set.
+func (org *Organization) WorkflowCompileProject(ctx context.Context, in wf.CompileProjectRequest) (*wf.Build, error) {
+	return workflowCall[wf.Build](ctx, org, "compile_project", in)
+}
+
 // WorkflowCreateBuild sends POST /packages/builds once. Requires workflow.set.
 func (org *Organization) WorkflowCreateBuild(ctx context.Context, in wf.CreateBuildRequest) (*wf.Build, error) {
 	return workflowCall[wf.Build](ctx, org, "create_build", in)
@@ -101,6 +106,11 @@ func (org *Organization) WorkflowGetApproval(ctx context.Context, in wf.GetAppro
 	return workflowCall[wf.ApprovalDetail](ctx, org, "get_approval", in)
 }
 
+// WorkflowGetAuthoringCatalog sends GET /packages/authoring/catalog once. Requires workflow.get.
+func (org *Organization) WorkflowGetAuthoringCatalog(ctx context.Context, in wf.GetAuthoringCatalogRequest) (*wf.AuthoringCatalog, error) {
+	return workflowCall[wf.AuthoringCatalog](ctx, org, "get_authoring_catalog", in)
+}
+
 // WorkflowGetBlob sends POST /packages/{artifact_sha256}/blobs/{sha256} once. Requires workflow.get.
 func (org *Organization) WorkflowGetBlob(ctx context.Context, in wf.GetBlobRequest) (*wf.PackageChunk, error) {
 	return workflowCall[wf.PackageChunk](ctx, org, "get_blob", in)
@@ -109,6 +119,35 @@ func (org *Organization) WorkflowGetBlob(ctx context.Context, in wf.GetBlobReque
 // WorkflowGetBuild sends GET /packages/builds/{build_id} once. Requires workflow.get.
 func (org *Organization) WorkflowGetBuild(ctx context.Context, in wf.GetBuildRequest) (*wf.Build, error) {
 	return workflowCall[wf.Build](ctx, org, "get_build", in)
+}
+
+// WorkflowGetBuildReport sends POST /packages/builds/{build_id}/report once. Requires workflow.get, workflow_policy.get.
+func (org *Organization) WorkflowGetBuildReport(ctx context.Context, in wf.GetBuildReportRequest) (*wf.BuildReport, error) {
+	return workflowCall[wf.BuildReport](ctx, org, "get_build_report", in)
+}
+
+// WorkflowGetBuildReportPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowGetBuildReportPages(ctx context.Context, in wf.GetBuildReportRequest, maxPages int, visit func(*wf.BuildReport) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	var identity [3]string
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowGetBuildReport(ctx, in)
+		if err != nil {
+			return "", err
+		}
+		current := [3]string{page.BuildID, page.ArtifactSHA256, page.Revision}
+		if identity != ([3]string{}) && identity != current {
+			return "", &WorkflowError{Code: "invalid_response"}
+		}
+		identity = current
+
+		next := page.Cursor
+		return next, visit(page)
+	})
 }
 
 // WorkflowGetCurrentRelease sends GET /releases/current/{workflow} once. Requires workflow_policy.get.
@@ -139,6 +178,29 @@ func (org *Organization) WorkflowGetReadSession(ctx context.Context, in wf.GetRe
 // WorkflowGetRelease sends GET /releases/{release_sha256} once. Requires workflow_policy.get.
 func (org *Organization) WorkflowGetRelease(ctx context.Context, in wf.GetReleaseRequest) (*wf.Release, error) {
 	return workflowCall[wf.Release](ctx, org, "get_release", in)
+}
+
+// WorkflowGetReleaseDetails sends POST /releases/{release_sha256}/details once. Requires workflow.get, workflow_policy.get.
+func (org *Organization) WorkflowGetReleaseDetails(ctx context.Context, in wf.GetReleaseDetailsRequest) (*wf.ReleaseDetails, error) {
+	return workflowCall[wf.ReleaseDetails](ctx, org, "get_release_details", in)
+}
+
+// WorkflowGetReleaseDetailsPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowGetReleaseDetailsPages(ctx context.Context, in wf.GetReleaseDetailsRequest, maxPages int, visit func(*wf.ReleaseDetails) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowGetReleaseDetails(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
 }
 
 // WorkflowGetReplay sends GET /replays/{replay_id} once. Requires workflow.get, workflow.evidence.get.
@@ -186,12 +248,14 @@ func (org *Organization) WorkflowListEventsPages(ctx context.Context, in wf.List
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListEvents(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -207,12 +271,14 @@ func (org *Organization) WorkflowListJobsPages(ctx context.Context, in wf.ListJo
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListJobs(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -228,12 +294,14 @@ func (org *Organization) WorkflowListMonitorsPages(ctx context.Context, in wf.Li
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListMonitors(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -249,12 +317,14 @@ func (org *Organization) WorkflowListObligationsPages(ctx context.Context, in wf
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListObligations(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -270,12 +340,42 @@ func (org *Organization) WorkflowListRunsPages(ctx context.Context, in wf.ListRu
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListRuns(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
+// WorkflowObserveRuns sends POST /runs/observe once. Requires workflow.run.get.
+func (org *Organization) WorkflowObserveRuns(ctx context.Context, in wf.ObserveRunsRequest) (*wf.RunHealthPage, error) {
+	return workflowCall[wf.RunHealthPage](ctx, org, "observe_runs", in)
+}
+
+// WorkflowObserveRunsPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowObserveRunsPages(ctx context.Context, in wf.ObserveRunsRequest, maxPages int, visit func(*wf.RunHealthPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	var snapshot string
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowObserveRuns(ctx, in)
+		if err != nil {
+			return "", err
+		}
+		if snapshot != "" && snapshot != page.SnapshotAt {
+			return "", &WorkflowError{Code: "invalid_response"}
+		}
+		snapshot = page.SnapshotAt
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -336,12 +436,14 @@ func (org *Organization) WorkflowSearchEvidencePages(ctx context.Context, in wf.
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowSearchEvidence(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})
@@ -357,12 +459,14 @@ func (org *Organization) WorkflowSearchRecordsPages(ctx context.Context, in wf.S
 	if visit == nil {
 		return ErrWorkflowRequest
 	}
+
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowSearchRecords(ctx, in)
 		if err != nil {
 			return "", err
 		}
+
 		next := page.Cursor
 		return next, visit(page)
 	})

@@ -113,6 +113,10 @@ func (f *WorkflowFleet) install(j *workflowJournal, c *WorkflowOrgChange, s work
 		if e = j.save(c, "export_intent"); e != nil {
 			return false, e
 		}
+		if _, e = f.stageRead(ctx, c, j.rows[c.OID]); e != nil {
+			c.Unknown = false
+			return false, e
+		}
 		v, e := source.WorkflowExportPackage(ctx, wf.ExportPackageRequest{TargetOID: c.OID, ArtifactSHA256: artifact, IdempotencyKey: c.TransferKey})
 		if e != nil {
 			c.Unknown = IsWorkflowOutcomeUnknown(e)
@@ -138,6 +142,10 @@ func (f *WorkflowFleet) install(j *workflowJournal, c *WorkflowOrgChange, s work
 	c.TransferState = "importing"
 	c.Unknown = true
 	if e := j.save(c, "import_intent"); e != nil {
+		return false, e
+	}
+	if _, e := f.stageRead(ctx, c, j.rows[c.OID]); e != nil {
+		c.Unknown = false
 		return false, e
 	}
 	v, e := org.WorkflowImportPackage(ctx, wf.ImportPackageRequest{SourceOID: c.SourceOID, ArtifactSHA256: artifact, TransferID: c.TransferID, IdempotencyKey: wf.Hash([]byte("import/" + c.TransferKey))})

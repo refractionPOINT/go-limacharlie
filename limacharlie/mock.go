@@ -1193,6 +1193,15 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		versioned := form.Has("expected_version") && (hiveName == WorkflowHive || hiveName == WorkflowPolicyHive)
+		if versioned {
+			existing, exists := ms.HiveStore[storeKey][key]
+			if (exists && (existing.SysMtd.WriteVersion == "" || existing.SysMtd.WriteVersion != form.Get("expected_version"))) || (!exists && form.Get("expected_version") != "") {
+				ms.writeError(w, 409, "WRITE_VERSION_MISMATCH")
+				return
+			}
+		}
+
 		// Parse uncompressed data (for Update)
 		if dataStr := form.Get("data"); dataStr != "" && data == nil {
 			_ = json.Unmarshal([]byte(dataStr), &data)
@@ -1228,19 +1237,31 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 
 		guid := uuid.New().String()
 		etag := uuid.New().String()
+		writeVersion := ""
+		if hiveName == WorkflowHive || hiveName == WorkflowPolicyHive {
+			writeVersion = uuid.New().String()
+		}
+		if prior, exists := ms.HiveStore[storeKey][key]; exists && prior.SysMtd.GUID != "" {
+			guid = prior.SysMtd.GUID
+		}
 		usrMtd.Tags = mockStampServerTags(hiveName, data, usrMtd.Tags)
 
 		ms.HiveStore[storeKey][key] = HiveData{
 			Data:   data,
 			UsrMtd: usrMtd,
 			SysMtd: SysMtd{
-				Etag:       etag,
-				GUID:       guid,
-				CreatedBy:  "mock",
-				CreatedAt:  time.Now().Unix(),
-				LastAuthor: "mock",
-				LastMod:    time.Now().Unix(),
+				Etag:         etag,
+				WriteVersion: writeVersion,
+				GUID:         guid,
+				CreatedBy:    "mock",
+				CreatedAt:    time.Now().Unix(),
+				LastAuthor:   "mock",
+				LastMod:      time.Now().Unix(),
 			},
+		}
+		if versioned {
+			ms.writeJSON(w, WorkflowWriteReceipt{RecordID: RecordID{Hive: HiveID{Name: hiveName, Partition: PartitionID(partition)}, Name: RecordName(key), GUID: GlobalID(guid)}, ETag: etag, WriteVersion: writeVersion})
+			return
 		}
 		ms.writeJSON(w, HiveResp{
 			Guid: guid,

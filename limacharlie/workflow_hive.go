@@ -85,13 +85,14 @@ type WorkflowProfile struct {
 
 type WorkflowApproval struct {
 	// Supply these only for an explicit retry of the same request.
-	PrepareKey    string `json:"prepare_key,omitempty"`
-	ReconcileKey  string `json:"reconcile_key,omitempty"`
-	Profile       string `json:"profile"`
-	ReleaseSHA256 string `json:"release_sha256"`
-	ProofSHA256   string `json:"proof_sha256"`
-	Revision      string `json:"revision"`
-	PolicyETag    string `json:"policy_etag"`
+	PrepareKey      string `json:"prepare_key,omitempty"`
+	ReconcileKey    string `json:"reconcile_key,omitempty"`
+	Profile         string `json:"profile"`
+	ReleaseSHA256   string `json:"release_sha256"`
+	ProofSHA256     string `json:"proof_sha256"`
+	Revision        string `json:"revision"`
+	PolicyETag      string `json:"policy_etag"`
+	ExpectedVersion string `json:"expected_version"`
 }
 
 type WorkflowIssue struct {
@@ -311,7 +312,7 @@ func (org *Organization) WorkflowGetCandidate(ctx context.Context, name string) 
 	if e != nil {
 		return nil, e
 	}
-	return &WorkflowSharedRecord[WorkflowCandidate]{Name: name, Data: c, ETag: h.SysMtd.Etag, UsrMtd: h.UsrMtd}, nil
+	return &WorkflowSharedRecord[WorkflowCandidate]{Name: name, Data: c, ETag: h.SysMtd.Etag, WriteVersion: h.SysMtd.WriteVersion, GUID: h.SysMtd.GUID, UsrMtd: h.UsrMtd}, nil
 }
 
 func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowSharedRecord[wf.Policy], error) {
@@ -323,7 +324,7 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowSharedRecord[w
 	if e != nil {
 		return nil, e
 	}
-	return &WorkflowSharedRecord[wf.Policy]{Name: name, Data: p, ETag: h.SysMtd.Etag, UsrMtd: h.UsrMtd}, nil
+	return &WorkflowSharedRecord[wf.Policy]{Name: name, Data: p, ETag: h.SysMtd.Etag, WriteVersion: h.SysMtd.WriteVersion, GUID: h.SysMtd.GUID, UsrMtd: h.UsrMtd}, nil
 }
 
 func workflowEnabled(h *HiveData) bool {
@@ -343,7 +344,7 @@ func workflowMetadataEqual(a, b UsrMtd) bool {
 // The direct Hive endpoint accepts a form with JSON data and metadata. The
 // etag always comes from the planned read, never from a retry.
 func (org *Organization) workflowCAS(ctx context.Context, hive, name string, data any, etag string, mtd UsrMtd) error {
-	if !isWorkflowHive(hive) || !ValidWorkflowName(name) || etag == "0" {
+	if !isWorkflowHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive || !ValidWorkflowName(name) || etag == "0" {
 		return ErrWorkflowRequest
 	}
 	create := etag == ""
@@ -398,7 +399,7 @@ func (org *Organization) workflowPut(hive, name string, data Dict, etag string, 
 	return org.workflowSave(context.Background(), hive, name, data, etag, mtd)
 }
 
-func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, c WorkflowCandidate, etag string, mtd *UsrMtd) error {
+func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, c WorkflowCandidate, etag, expectedVersion string, mtd *UsrMtd) error {
 	b, e := wf.Canonical(c)
 	if e != nil {
 		return ErrWorkflowRequest
@@ -406,7 +407,22 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 	if _, e := ParseWorkflowCandidate(b, org.GetOID()); e != nil {
 		return e
 	}
-	return org.workflowSave(ctx, WorkflowHive, name, c, etag, mtd)
+	meta := UsrMtd{Enabled: true}
+	if etag != "" {
+		h, err := org.workflowRead(ctx, WorkflowHive, name)
+		if err != nil {
+			return err
+		}
+		if h.SysMtd.Etag != etag || h.SysMtd.WriteVersion != expectedVersion {
+			return ErrWorkflowRecordChanged
+		}
+		meta = h.UsrMtd
+	}
+	if mtd != nil {
+		meta = *mtd
+	}
+	_, e = org.workflowVersionedCAS(ctx, WorkflowHive, name, c, etag, expectedVersion, meta)
+	return e
 }
 
 func (a WorkflowApproval) matches(r *wf.Release) bool {
@@ -494,7 +510,7 @@ func (org *Organization) workflowCheckPush(conf OrgConfig, opts SyncOptions) err
 			if e != nil {
 				return e
 			}
-			if h.SysMtd.Etag != a.PolicyETag || !workflowEnabled(h) {
+			if h.SysMtd.Etag != a.PolicyETag || h.SysMtd.WriteVersion != a.ExpectedVersion || !validWorkflowWriteVersion(a.ExpectedVersion) || !workflowEnabled(h) {
 				return ErrWorkflowRecordChanged
 			}
 			current, e := org.workflowCurrent(context.Background(), name, h)
@@ -535,7 +551,7 @@ func (org *Organization) workflowSyncWrite(opts SyncOptions, ha HiveArgs, hd Syn
 		etag = "0"
 	}
 	a := opts.WorkflowApprovals[ha.Key]
-	if a.PolicyETag != etag {
+	if a.PolicyETag != etag || a.ExpectedVersion != hd.writeVersion {
 		return ErrWorkflowRecordChanged
 	}
 	p, e := workflowPolicy(hd.Data, org.GetOID())

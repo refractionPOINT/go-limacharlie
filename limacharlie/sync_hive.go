@@ -80,9 +80,10 @@ func orderedSyncHiveNames(hives orgSyncHives) []string {
 type SyncHiveConfigData map[string]SyncHiveData
 type SyncHiveData struct {
 	// Apply-time version only; never serialized into Git.
-	etag   string
-	Data   map[string]interface{} `json:"data" yaml:"data,omitempty"`
-	UsrMtd UsrMtd                 `json:"usr_mtd" yaml:"usr_mtd"`
+	writeVersion string
+	etag         string
+	Data         map[string]interface{} `json:"data" yaml:"data,omitempty"`
+	UsrMtd       UsrMtd                 `json:"usr_mtd" yaml:"usr_mtd"`
 }
 
 // syncFetchHive reads every hive enabled in syncHiveOpts, concurrently.
@@ -297,6 +298,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					IsAdded:                       false,
 					IsRemoved:                     false,
 				}
+				ncd.writeVersion = curData.writeVersion
 				if equals {
 					if hiveName == WorkflowPolicyHive && !opts.IsDryRun {
 						ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
@@ -589,6 +591,7 @@ func (org *Organization) fetchHiveConfigData(args HiveArgs) (SyncHiveConfigData,
 			if isCASSyncHive(args.HiveName) {
 				rec := currentHiveDataConfig[k]
 				rec.etag = v.SysMtd.Etag
+				rec.writeVersion = v.SysMtd.WriteVersion
 				rec.UsrMtd.UIActions = v.UsrMtd.UIActions
 				currentHiveDataConfig[k] = rec
 			}
@@ -775,6 +778,10 @@ func isCASSyncHive(hive string) bool {
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
 	if ha.PartitionKey != org.GetOID() {
 		return ErrWorkflowRequest
+	}
+	if ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive {
+		_, err := org.workflowVersionedCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.writeVersion, hd.UsrMtd)
+		return err
 	}
 	err := org.workflowCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.UsrMtd)
 	if failure, ok := err.(*WorkflowError); ok && failure.Status == http.StatusOK && failure.Code == "invalid_response" {
