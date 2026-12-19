@@ -8,6 +8,16 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows adapter actions
+
+- The portable contract includes `adapter.disable@1` and `adapter.enable@1`,
+  with `AdapterInput` and `AdapterResult`. Each is an independent configuration
+  action, requiring `cloudsensor.get.mtd` and `cloudsensor.set.mtd` plus current
+  workflow grants. Users compose delays and approvals; cancellation does not
+  automatically re-enable an adapter. A successful result is not a health or
+  restoration-ownership receipt. Use matching engine/gateway builds, rebuild
+  incompatible experimental package locks, and do not retry uncertain writes.
+
 ### Experimental Workflows v2 (breaking)
 
 The package and release API replaces all earlier experimental Workflows entries below, including inline sources, revisions and organization-key lists. The new `workflow` subpackage contains the generated models. The SDK supports publishing and transferring packages, explicit preparation and approval, runtime operations, evidence, monthly budgets, shared records and resumable staged delivery. Workflows mutations have a single HTTP attempt. Candidate-only sync clears policy selection. Policy updates need independent review pins and the current etag. Workflows sync refuses pruning and partial writes.

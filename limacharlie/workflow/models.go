@@ -291,6 +291,14 @@ type AdapterOperation struct {
 	Lookup       string `json:"lookup,omitempty"`
 	Confirmation string `json:"confirmation,omitempty"`
 }
+type AdapterInput struct {
+	Name string `json:"name"`
+}
+type AdapterResult struct {
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Changed bool   `json:"changed"`
+}
 type SensorInput struct {
 	Sid string `json:"sid"`
 }

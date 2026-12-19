@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"strings"
 
 	"testing"
 )
@@ -152,5 +153,32 @@ func TestConnectionPresence(t *testing.T) {
 		if err != nil || marshalErr != nil || string(got) != string(want) {
 			t.Fatalf("presence changed: %s -> %s (%v, %v)", want, got, err, marshalErr)
 		}
+	}
+}
+
+func TestAdapterEffects(t *testing.T) {
+	for _, name := range []string{"adapter.disable@1", "adapter.enable@1"} {
+		op := DefaultCatalog().Operations[name]
+		if op != (AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterInput", Outputs: "AdapterResult", Receipt: "none"}) {
+			t.Fatal("unexpected operation descriptor", name)
+		}
+	}
+	for _, name := range []string{"a", "...", "a.", ".a", "..a", " /?#&+:%2F 🦊 ", strings.Repeat("é", 512)} {
+		b, err := Canonical(AdapterInput{Name: name})
+		if err != nil || Validate("AdapterInput", b) != nil {
+			t.Fatal("rejected valid adapter name")
+		}
+	}
+	for _, name := range []string{"", ".", "..", "\x00", "line\n", "x\x1fy", "\x7f", strings.Repeat("é", 512) + "a"} {
+		b, err := Canonical(AdapterInput{Name: name})
+		if err != nil || Validate("AdapterInput", b) == nil {
+			t.Fatal("accepted invalid adapter name")
+		}
+	}
+	if Validate("AdapterInput", []byte(`{"name":"x","enabled":true}`)) == nil ||
+		Validate("AdapterResult", []byte(`{"name":"x","enabled":true}`)) == nil ||
+		Validate("AdapterResult", []byte(`{"name":"x","enabled":true,"changed":false,"healthy":true}`)) == nil ||
+		Validate("AdapterResult", []byte(`{"name":"x","enabled":false,"changed":false}`)) != nil {
+		t.Fatal("open adapter contract")
 	}
 }
