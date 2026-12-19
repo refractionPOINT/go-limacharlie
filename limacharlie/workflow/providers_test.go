@@ -77,3 +77,53 @@ func TestEntityRead(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderEffectInputs(t *testing.T) {
+	const id = "bad82409-8f86-457e-a892-fea660a34fa0"
+	const stamp = "2026-11-01T01:00:00Z"
+	quota := QuotaRaiseInput{Increment: 20, Headroom: 10, Ceiling: 200, CooldownSeconds: 60, EventID: "change", Revision: "1", ExpectedQuota: 100, Desired: 120}
+	mail := MailQuarantineInput{MsgUuid: id, Provider: "m365", MailboxID: "account", ExpectedUpdatedAt: stamp, Reason: "reviewed", EventID: "dispatch", Placement: "organization_policy"}
+	account := OktaSuspendInput{UserID: "00u12345678901234567", OrgID: "00o12345678901234567", PrincipalID: "00u22345678901234567", ExpectedRevision: stamp, ExpectedStatus: "ACTIVE", EventID: "suspend"}
+	sync := TicketSync{Link: TicketLink{CaseNumber: 1, CaseID: id, ProjectID: "12", IssueID: "34", Origin: "jira", Field: "comment", SourceID: "56"}, Plan: TicketPlan{Decision: "send", Cursor: "0", CaseRevision: Hash(nil), JiraRevision: Hash([]byte("v1")), ContentSHA256: Hash([]byte("public")), CaseStatus: "new", JiraStatus: "2"}, EventID: "note"}
+	invalid := func(v any, key, change string) string {
+		t.Helper()
+		raw, err := Canonical(v)
+		if err != nil || !strings.Contains(string(raw), key) {
+			t.Fatal("missing field", key, err)
+		}
+		return strings.Replace(string(raw), key, change, 1)
+	}
+	checkProviderInput(t, quota, invalid(quota, `"revision":"1"`, `"revision":"-1"`))
+	checkProviderInput(t, mail, invalid(mail, "organization_policy", "other"))
+	checkProviderInput(t, account, invalid(account, "ACTIVE", "INVALID"))
+	checkProviderInput(t, sync, invalid(sync, `"origin":"jira"`, `"origin":"other"`))
+}
+
+func TestReleaseReservation(t *testing.T) {
+	h := Hash([]byte("effect"))
+	at := Occurrence{StepID: "apply", Attempt: 1, Path: []PathItem{}}
+	for _, kind := range []string{"sensor_quota", "ticket_pair"} {
+		job := Job{JobID: h, EffectID: h, At: at, State: "needs_resolution", Revision: "1", HeldReservation: kind}
+		raw, err := Canonical(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Decode[Job](raw); err != nil || got.HeldReservation != kind {
+			t.Fatal("job", err)
+		}
+		if Validate("Job", []byte(strings.Replace(string(raw), kind, "invalid", 1))) == nil {
+			t.Fatal("invalid reservation")
+		}
+	}
+	in := ReconcileRunRequest{JobID: h, RunID: h, EffectID: h, At: at, ExpectedRevision: "1", Outcome: "release_reservation", EvidenceRef: "ops-42", IdempotencyKey: "release"}
+	raw, err := Canonical(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode[ReconcileRunRequest](raw); err != nil || got.Outcome != in.Outcome || got.EvidenceRef != in.EvidenceRef {
+		t.Fatal(err)
+	}
+	if Validate("ReconcileRunRequest", []byte(strings.Replace(string(raw), in.Outcome, "retry", 1))) == nil {
+		t.Fatal("accepted automatic retry")
+	}
+}

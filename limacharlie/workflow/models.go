@@ -850,16 +850,17 @@ type RunHealthPage struct {
 	Cursor           string `json:"cursor,omitempty"`
 }
 type Job struct {
-	JobID        string     `json:"job_id"`
-	ParentID     string     `json:"parent_id,omitempty"`
-	At           Occurrence `json:"at"`
-	State        string     `json:"state"`
-	Revision     string     `json:"revision"`
-	Reason       string     `json:"reason,omitempty"`
-	DueMS        uint64     `json:"due_ms,omitempty"`
-	ApprovalID   string     `json:"approval_id,omitempty"`
-	EffectID     string     `json:"effect_id,omitempty"`
-	IntentSHA256 string     `json:"intent_sha256,omitempty"`
+	JobID           string     `json:"job_id"`
+	ParentID        string     `json:"parent_id,omitempty"`
+	At              Occurrence `json:"at"`
+	State           string     `json:"state"`
+	Revision        string     `json:"revision"`
+	Reason          string     `json:"reason,omitempty"`
+	DueMS           uint64     `json:"due_ms,omitempty"`
+	ApprovalID      string     `json:"approval_id,omitempty"`
+	EffectID        string     `json:"effect_id,omitempty"`
+	IntentSHA256    string     `json:"intent_sha256,omitempty"`
+	HeldReservation string     `json:"held_reservation,omitempty"`
 }
 type Event struct {
 	JobID       string     `json:"job_id"`
