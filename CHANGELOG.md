@@ -8,6 +8,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflow provider actions
+
+- Added typed sensor quota, mail quarantine, Okta suspension and Jira synchronization inputs and results to the portable Workflows catalog. Each new write requires approval. The catalog describes operations supported by matching engine builds.
+- Added validation for inconsistent host identity evidence.
+
 ### Workflows host identity lookup
 
 - Use `entity.resolve@1` with a hostname or sensor ID and an organization

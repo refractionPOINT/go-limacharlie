@@ -421,6 +421,24 @@ func (d *shape) check(v any, p string) error {
 	return nil
 }
 
+// Full resolver results have relationships between fields that the scalar
+// schema cannot express. Recorded projections are validated separately.
+func validateModel(name string, v any) error {
+	if err := definitions[name].check(v, ""); err != nil || name != "EntityResult" {
+		return err
+	}
+	obj := v.(Object)
+	matches := obj["match_count"].(float64)
+	if obj["ambiguous"] != (matches > 1) || obj["stale_source_count"].(float64) > obj["source_count"].(float64) {
+		return Invalid
+	}
+	resolved := obj["index_ready"] == true && matches == 1
+	if (obj["entity_id"] != "") != resolved || (obj["confidence"] != "none") != resolved || !resolved && obj["approximate"] == true {
+		return Invalid
+	}
+	return nil
+}
+
 // Validate checks the named $defs entry, rejecting duplicate and unknown keys,
 // malformed Unicode, non-interoperable numbers and case-folded field names.
 func Validate(name string, b []byte) error {
@@ -428,7 +446,7 @@ func Validate(name string, b []byte) error {
 	if e != nil {
 		return e
 	}
-	return definitions[name].check(v, "")
+	return validateModel(name, v)
 }
 
 // Decode validates a wire model before decoding it into a fresh value.
@@ -438,7 +456,7 @@ func Decode[T any](b []byte) (T, error) {
 	if e != nil {
 		return out, e
 	}
-	if e := definitions[reflect.TypeFor[T]().Name()].check(v, ""); e != nil {
+	if e := validateModel(reflect.TypeFor[T]().Name(), v); e != nil {
 		return out, e
 	}
 	if e := json.Unmarshal(appendJCS(nil, v), &out); e != nil {

@@ -308,6 +308,133 @@ type EntityResult struct {
 	StaleSourceCount uint64      `json:"stale_source_count"`
 	ObservedAtMS     uint64      `json:"observed_at_ms"`
 }
+type TicketLink struct {
+	CaseNumber   uint64 `json:"case_number"`
+	CaseID       string `json:"case_id"`
+	ProjectID    string `json:"project_id"`
+	IssueID      string `json:"issue_id"`
+	Origin       string `json:"origin"`
+	Field        string `json:"field"`
+	SourceID     string `json:"source_id,omitempty"`
+	CaseStatus   string `json:"case_status,omitempty"`
+	JiraStatus   string `json:"jira_status,omitempty"`
+	TransitionID string `json:"transition_id,omitempty"`
+}
+type TicketPlan struct {
+	Decision      string `json:"decision"`
+	Cursor        string `json:"cursor"`
+	CaseRevision  string `json:"case_revision"`
+	JiraRevision  string `json:"jira_revision"`
+	CaseStatus    string `json:"case_status"`
+	JiraStatus    string `json:"jira_status"`
+	PeerID        string `json:"peer_id"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+type TicketSync struct {
+	Link    TicketLink `json:"link"`
+	Plan    TicketPlan `json:"plan"`
+	EventID string     `json:"event_id"`
+}
+type TicketReceipt struct {
+	Cursor        string `json:"cursor"`
+	Origin        string `json:"origin"`
+	Field         string `json:"field"`
+	CaseRevision  string `json:"case_revision"`
+	JiraRevision  string `json:"jira_revision"`
+	NoteID        string `json:"note_id"`
+	CommentID     string `json:"comment_id"`
+	ContentSHA256 string `json:"content_sha256"`
+}
+type OktaUserInput struct {
+	UserID string `json:"user_id"`
+}
+type OktaUser struct {
+	UserID      string `json:"user_id"`
+	OrgID       string `json:"org_id"`
+	PrincipalID string `json:"principal_id"`
+	Revision    string `json:"revision"`
+	Status      string `json:"status"`
+}
+type OktaSuspendInput struct {
+	UserID           string `json:"user_id"`
+	OrgID            string `json:"org_id"`
+	PrincipalID      string `json:"principal_id"`
+	ExpectedRevision string `json:"expected_revision"`
+	ExpectedStatus   string `json:"expected_status"`
+	EventID          string `json:"event_id"`
+}
+type OktaDispatch struct {
+	UserID       string `json:"user_id"`
+	OrgID        string `json:"org_id"`
+	PrincipalID  string `json:"principal_id"`
+	Revision     string `json:"revision"`
+	Acknowledged bool   `json:"acknowledged"`
+}
+type MailInput struct {
+	MsgUuid string `json:"msg_uuid"`
+}
+type MailMessage struct {
+	MsgUuid   string `json:"msg_uuid"`
+	Provider  string `json:"provider"`
+	MailboxID string `json:"mailbox_id"`
+	UpdatedAt string `json:"updated_at"`
+	Verdict   string `json:"verdict"`
+}
+type MailQuarantineInput struct {
+	MsgUuid           string `json:"msg_uuid"`
+	Provider          string `json:"provider"`
+	MailboxID         string `json:"mailbox_id"`
+	ExpectedUpdatedAt string `json:"expected_updated_at"`
+	Reason            string `json:"reason"`
+	EventID           string `json:"event_id"`
+	Placement         string `json:"placement"`
+}
+type MailDispatch struct {
+	MsgUuid  string `json:"msg_uuid"`
+	ActionID string `json:"action_id"`
+	Result   string `json:"result"`
+}
+type MailActionInput struct {
+	Request  MailQuarantineInput `json:"request"`
+	ActionID string              `json:"action_id"`
+}
+type MailObservation struct {
+	MsgUuid     string `json:"msg_uuid"`
+	ActionID    string `json:"action_id"`
+	Result      string `json:"result"`
+	Placement   string `json:"placement"`
+	CompletedAt string `json:"completed_at"`
+}
+type QuotaPlanInput struct {
+	Increment       uint64 `json:"increment"`
+	Headroom        uint64 `json:"headroom"`
+	Ceiling         uint64 `json:"ceiling"`
+	CooldownSeconds uint64 `json:"cooldown_seconds"`
+}
+type QuotaPlanResult struct {
+	Usage           uint64 `json:"usage"`
+	Quota           uint64 `json:"quota"`
+	ObservedAtMS    uint64 `json:"observed_at_ms"`
+	LastRequested   uint64 `json:"last_requested"`
+	Revision        string `json:"revision"`
+	CooldownUntilMS uint64 `json:"cooldown_until_ms"`
+	Pending         bool   `json:"pending"`
+	Decision        string `json:"decision"`
+	Desired         uint64 `json:"desired"`
+}
+type QuotaRaiseInput struct {
+	Increment       uint64 `json:"increment"`
+	Headroom        uint64 `json:"headroom"`
+	Ceiling         uint64 `json:"ceiling"`
+	CooldownSeconds uint64 `json:"cooldown_seconds"`
+	EventID         string `json:"event_id"`
+	Revision        string `json:"revision"`
+	ExpectedQuota   uint64 `json:"expected_quota"`
+	Desired         uint64 `json:"desired"`
+}
+type QuotaRaiseResult struct {
+	Requested uint64 `json:"requested"`
+}
 type AdapterInput struct {
 	Name string `json:"name"`
 }
