@@ -8,6 +8,14 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows host identity lookup
+
+- Use `entity.resolve@1` with a hostname or sensor ID and an organization
+  identity with `cloudsec.get`. A ready index and a single strong match
+  are required to return a host ID. The observation timestamp records the
+  lookup time. Keep the event time separately for backfills.
+- Rebuild experimental locks against the matching catalog and engine.
+
 ### Workflows adapter actions
 
 - The portable contract includes `adapter.disable@1` and `adapter.enable@1`,

@@ -182,3 +182,32 @@ func TestAdapterEffects(t *testing.T) {
 		t.Fatal("open adapter contract")
 	}
 }
+
+func TestEntityRead(t *testing.T) {
+	op := DefaultCatalog().Operations["entity.resolve@1"]
+	if op != (AdapterOperation{Adapter: "lc", Version: "1", Kind: "read", Inputs: "EntityInput", Outputs: "EntityResult", Receipt: "none"}) {
+		t.Fatal("unexpected identity lookup descriptor")
+	}
+	v := EntityResult{Input: EntityInput{Type: "hostname", Value: strings.Repeat("é", 512)}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}
+	b, err := Canonical(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Decode[EntityResult](b); err != nil || got != v {
+		t.Fatal("weak match round trip", err)
+	}
+	for _, mutate := range []func(*EntityResult){
+		func(r *EntityResult) { r.Input.Value += "x" },
+		func(r *EntityResult) { r.Input.Type = "ip" },
+		func(r *EntityResult) { r.PossibleCount = 17 },
+		func(r *EntityResult) { r.EntityID = "eu_wrong" },
+		func(r *EntityResult) { r.Confidence = "possible" },
+	} {
+		bad := v
+		mutate(&bad)
+		raw, err := Canonical(bad)
+		if err != nil || Validate("EntityResult", raw) == nil {
+			t.Fatal("expected malformed resolver evidence to fail validation")
+		}
+	}
+}

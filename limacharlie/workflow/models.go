@@ -291,6 +291,23 @@ type AdapterOperation struct {
 	Lookup       string `json:"lookup,omitempty"`
 	Confirmation string `json:"confirmation,omitempty"`
 }
+type EntityInput struct {
+	Type  string `json:"type"`
+	Value string `json:"value"`
+}
+type EntityResult struct {
+	Input            EntityInput `json:"input"`
+	IndexReady       bool        `json:"index_ready"`
+	MatchCount       uint64      `json:"match_count"`
+	PossibleCount    uint64      `json:"possible_count"`
+	Ambiguous        bool        `json:"ambiguous"`
+	EntityID         string      `json:"entity_id"`
+	Confidence       string      `json:"confidence"`
+	Approximate      bool        `json:"approximate"`
+	SourceCount      uint64      `json:"source_count"`
+	StaleSourceCount uint64      `json:"stale_source_count"`
+	ObservedAtMS     uint64      `json:"observed_at_ms"`
+}
 type AdapterInput struct {
 	Name string `json:"name"`
 }

@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "cacbfee94b738abc97d3f05a17d8ef038ebc93f74677caeb530339a3aafb7045", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
+	hashes := map[string]string{"schema": "a99cfe9ff97755d17578158c72d07dc487eef8d8ccc15011ce1bedea1f864aec", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -134,7 +134,7 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 	require.NoError(t, e)
 	id, e := wf.Digest(b.Manifest)
 	require.NoError(t, e)
-	require.Equal(t, "5cae89ee31478f7226726663ab1fec2e3f580be319bc68e88202077956251364", id)
+	require.Equal(t, "77fb1dbb7135febb7912dd891cdf3da157274263a4196c69e689aee64d04e6b4", id)
 	var mu sync.Mutex
 	uploaded := map[string][]byte{}
 	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
