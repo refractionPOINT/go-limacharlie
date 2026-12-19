@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows recovery
+
+- Jobs can report a held sensor quota or ticket pair reservation. A signed-in operator can submit `release_reservation` with evidence through `WorkflowReconcileRun` to allow future separately approved changes. The original action stays unresolved.
+
 ### Workflow provider actions
 
 - Added typed sensor quota, mail quarantine, Okta suspension and Jira synchronization inputs and results to the portable Workflows catalog. Each new write requires approval. The catalog describes operations supported by matching engine builds.
