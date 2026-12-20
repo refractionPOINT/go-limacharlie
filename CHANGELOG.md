@@ -50,9 +50,19 @@ of releases, transfers and receipt-based fleet rollout. Use `PackageSHA256`,
 with verification and grant delivery to the selected organizations.
 
 Sync uses the listed etag and any advertised write version for conditional
-updates across hives. Forced removals follow writes in reverse hive order.
-Hive writes and batches avoid ambiguous retries. Structured gateway details
-are available on `RESTError`, `BatchResponse` and `SyncRefusedRecord`.
+updates across hives; a create of a `workflow` or `workflow_policy` record
+also takes the versioned path. Forced removals follow writes in reverse hive
+order. Sync's conditional writes, and `HiveBatch.Execute` batches whose
+mutations carry an etag or write version in `sys_mtd`, are sent once (only a
+401 or 429 is retried) and a conditional write fails with
+`ErrHiveWriteOutcomeUnknown` when the API does not acknowledge it with a
+complete receipt for that record. Plain `HiveClient.Add`, `Update` and
+unconditional batches keep the client's usual retries and accept the
+acknowledgement as given. Structured gateway details (`error_code`,
+`reason_code`, `field`) are available on `RESTError`, `BatchResponse` and
+`SyncRefusedRecord`. A push that stops at a record the API refused returns a
+`*SyncRecordRefusedError` whose `Record` names the hive, key, operation and
+those codes; its text and error chain are the API error's.
 
 ### New permissions for Workflows v3
 

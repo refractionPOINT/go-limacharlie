@@ -111,6 +111,35 @@ func (e *SyncRecordsNotAppliedError) Error() string {
 
 func (e *SyncRecordsNotAppliedError) Unwrap() error { return ErrSyncRecordsNotApplied }
 
+// SyncRecordRefusedError is the error a push returns when it stops at a hive
+// record the API refused (a push without ContinuePastRefusedRecords, or a
+// refused write of a secret, yara or lookup record, which always stops it).
+// Record carries the API's codes and the field it names; the error's text
+// and its chain (errors.Is, errors.As) are those of the API error.
+type SyncRecordRefusedError struct {
+	Record SyncRefusedRecord
+	err    error
+}
+
+func (e *SyncRecordRefusedError) Error() string { return e.err.Error() }
+
+func (e *SyncRecordRefusedError) Unwrap() error { return e.err }
+
+// asRecordRefused returns err as a *SyncRecordRefusedError when it is the API
+// refusing the record hive/key, else err unchanged.
+func asRecordRefused(hive, key, operation string, err error) error {
+	code, msg, ok := recordRefusal(err)
+	if !ok {
+		return err
+	}
+	var rest RESTError
+	errors.As(err, &rest)
+	return &SyncRecordRefusedError{
+		Record: SyncRefusedRecord{APIErrorDetails: rest.APIErrorDetails, Hive: hive, Key: key, Operation: operation, Code: code, Error: msg},
+		err:    err,
+	}
+}
+
 // maxSummaryRecords bounds how many records Summary names; the report holds
 // them all.
 const maxSummaryRecords = 20

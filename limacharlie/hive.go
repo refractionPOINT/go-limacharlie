@@ -515,7 +515,7 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 		reqDict["arl"] = args.ARL
 	}
 
-	return h.set(args, target, reqDict)
+	return h.set(args, target, reqDict, false)
 }
 
 func compressedHiveData(data Dict) (string, error) {
@@ -537,12 +537,29 @@ func compressedHiveData(data Dict) (string, error) {
 	return zDat.String(), nil
 }
 
-func (h *HiveClient) set(args HiveArgs, target string, form Dict) (*HiveResp, error) {
+// set posts one record write. A plain write (Add, Update) keeps the client's
+// usual retries and returns the acknowledgement as the API gave it. A
+// conditional write (conditional true: sync's etag and write-version CAS) is
+// sent once, because a replay of a create-only or versioned write that already
+// landed answers ETAG_MISMATCH, and its acknowledgement must be a complete
+// receipt for this record, else the outcome is reported as unknown.
+func (h *HiveClient) set(args HiveArgs, target string, form Dict, conditional bool) (*HiveResp, error) {
 	var resp HiveResp
-	req := makeDefaultRequest(&resp).withFormData(form).withTimeout(30 * time.Second).withoutAmbiguousRetry()
+	req := makeDefaultRequest(&resp).withFormData(form).withTimeout(30 * time.Second)
+	if conditional {
+		req = req.withoutAmbiguousRetry()
+	}
 	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
 		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
 		return nil, err
+	}
+	if !conditional {
+		if id := resp.RecordID; id != nil && resp.Guid == "" {
+			resp.Guid = string(id.GUID)
+			resp.Name = string(id.Name)
+			resp.Hive = HiveInfo{Name: id.Hive.Name, Partition: string(id.Hive.Partition)}
+		}
+		return &resp, nil
 	}
 	if id := resp.RecordID; id != nil {
 		if resp.ETag == "" || resp.WriteVersion == "" || resp.WriteVersion == form["expected_version"] {
@@ -611,7 +628,7 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 		reqData["etag"] = existing.SysMtd.Etag
 	}
 
-	return h.set(args, target, reqData)
+	return h.set(args, target, reqData, false)
 }
 
 func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveData, error)) (*HiveResp, error) {
@@ -790,6 +807,21 @@ func (b *HiveBatch) DelRecord(record RecordID) {
 	})
 }
 
+// conditional reports whether a mutation of the batch is conditional: it
+// carries an etag or a write version in its sys_mtd.
+func (b *HiveBatch) conditional() bool {
+	for _, req := range b.requests {
+		if m, ok := req["set_record"].(MutationRequest); ok && m.Config.SysMtd != nil &&
+			(m.Config.SysMtd.Etag != "" || m.Config.SysMtd.WriteVersion != "") {
+			return true
+		}
+		if m, ok := req["set_record_mtd"].(MtdMutationRequest); ok && (m.SysMtd.Etag != "" || m.SysMtd.WriteVersion != "") {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 	// An empty batch is already successfully applied. Avoid sending a request
 	// without any "request" form values, which the Hive endpoint rejects.
@@ -806,7 +838,12 @@ func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 		reqs.Add("request", string(d))
 	}
 	resp := hiveBatchResponses{}
-	req := makeDefaultRequest(&resp).withURLValues(reqs).withTimeout(5 * time.Minute).withoutAmbiguousRetry()
+	req := makeDefaultRequest(&resp).withURLValues(reqs).withTimeout(5 * time.Minute)
+	if b.conditional() {
+		// A replayed conditional mutation that already landed would answer
+		// ETAG_MISMATCH, hiding that it was applied.
+		req = req.withoutAmbiguousRetry()
+	}
 	if err := b.h.Organization.client.reliableRequest(context.Background(), http.MethodPost, "hive", req); err != nil {
 		return nil, err
 	}

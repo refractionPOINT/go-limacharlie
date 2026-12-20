@@ -260,7 +260,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					if writeFailed(SyncRecordAdd, err) {
 						continue
 					}
-					return orgOps, err
+					return orgOps, asRecordRefused(hiveName, hiveKey, SyncRecordAdd, err)
 				}
 				orgOps = append(orgOps, op)
 			} else {
@@ -298,7 +298,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 						if writeFailed(SyncRecordUpdate, err) {
 							continue
 						}
-						return orgOps, err
+						return orgOps, asRecordRefused(hiveName, hiveKey, SyncRecordUpdate, err)
 					}
 					op.IsAdded = true
 					orgOps = append(orgOps, op)
@@ -653,7 +653,8 @@ func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string)
 	}
 	form := Dict{"usr_mtd": hd.UsrMtd}
 	target := "data"
-	if etag == "" {
+	creating := etag == ""
+	if creating {
 		etag = "create-only: the record must not exist"
 		compressed, err := compressedHiveData(hd.Data)
 		if err != nil {
@@ -668,8 +669,12 @@ func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string)
 	form["etag"] = etag
 	if hd.writeVersion != "" {
 		form["expected_version"] = hd.writeVersion
+	} else if creating && (ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive) {
+		// A Workflows create takes the versioned path, so its
+		// acknowledgement is a committed write receipt.
+		form["expected_version"] = ""
 	}
-	_, err := NewHiveClient(org).set(ha, target, form)
+	_, err := NewHiveClient(org).set(ha, target, form, true)
 	if err != nil {
 		return fmt.Errorf("%s/%s: %w", ha.HiveName, ha.Key, err)
 	}
@@ -701,7 +706,7 @@ func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, cur
 		}
 
 		if err := org.removeHiveConfigData(HiveArgs{Key: k, PartitionKey: oid, HiveName: hiveName}); err != nil {
-			return orgOps, err
+			return orgOps, asRecordRefused(hiveName, k, SyncRecordRemove, err)
 		}
 		orgOps = append(orgOps, op)
 	}

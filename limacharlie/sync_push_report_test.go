@@ -677,3 +677,54 @@ func TestHiveTypedRefusals(t *testing.T) {
 		require.Equal(t, true, rows[1].Data["ok"])
 	}
 }
+
+// A push that stops at a refused record returns it as a
+// *SyncRecordRefusedError carrying the API's structured codes, while the API
+// error stays reachable in the chain.
+func TestSyncPushStopsWithRefusedRecordDetails(t *testing.T) {
+	cfg := OrgConfig{Version: 3, Hives: orgSyncHives{
+		"cloudsec_query": SyncHiveConfigData{
+			"a": {Data: Dict{"n": "a"}, UsrMtd: UsrMtd{Enabled: true}},
+			"b": {Data: Dict{"n": "b"}, UsrMtd: UsrMtd{Enabled: true}},
+		},
+	}}
+	ms, org := setupMock(t)
+	log := &hiveReplyLog{}
+	log.install(ms, []string{"cloudsec_query"}, func(method, hive, key string) (int, string) {
+		if key == "a" {
+			return http.StatusBadRequest, `{"error":"cloudsec_query/a: severity must be one of low, medium, high","error_code":"INVALID_RECORD","reason_code":"policy_enum","field":"data.severity"}`
+		}
+		return 0, ""
+	})
+	opts := continueOpts("cloudsec_query")
+	opts.ContinuePastRefusedRecords = false
+	ops, report, err := org.SyncPushWithReport(cfg, opts)
+	require.Error(t, err)
+	require.Empty(t, ops)
+	require.False(t, report.IsPartial())
+	require.Empty(t, log.list(), "the push stops at the refused record")
+
+	var refused *SyncRecordRefusedError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, SyncRefusedRecord{
+		APIErrorDetails: APIErrorDetails{ErrorCode: "INVALID_RECORD", ReasonCode: "policy_enum", Field: "data.severity"},
+		Hive:            "cloudsec_query",
+		Key:             "a",
+		Operation:       SyncRecordAdd,
+		Code:            "policy_enum",
+		Error:           "cloudsec_query/a: severity must be one of low, medium, high",
+	}, refused.Record)
+	var rest RESTError
+	require.ErrorAs(t, err, &rest)
+	require.Equal(t, http.StatusBadRequest, rest.StatusCode())
+	require.Contains(t, err.Error(), "severity must be one of low, medium, high")
+
+	// A failure that is not a verdict on the record is not one.
+	ms2, org2 := setupMock(t)
+	(&hiveReplyLog{}).install(ms2, []string{"cloudsec_query"}, func(method, hive, key string) (int, string) {
+		return http.StatusForbidden, `{"error":"lc_error_code:UNAUTHORIZED - missing permission"}`
+	})
+	_, err = org2.SyncPush(cfg, opts)
+	require.Error(t, err)
+	require.False(t, errors.As(err, &refused))
+}

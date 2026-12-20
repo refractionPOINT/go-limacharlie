@@ -1276,7 +1276,7 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 }
 
 // mockStampServerTags mirrors the tags Hive writes onto a record itself
-// (legion_config_hive PreIngestMailSecProvider): a mailsec_provider record is
+// (the Hive service's mailsec provider pre-ingest step): a mailsec_provider record is
 // tagged "mailsec:provider:<provider>", replacing any tag with that prefix the
 // writer sent, on data and metadata writes alike.
 func mockStampServerTags(hiveName string, data map[string]interface{}, tags []string) []string {
