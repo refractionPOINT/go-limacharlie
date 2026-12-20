@@ -136,15 +136,16 @@ func TestWorkflowReleaseInbox(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		in   wf.ListReleasesRequest
+		body string
 		edit func(*wf.ReleasePage)
 		ok   bool
 	}{
-		{"default state", wf.ListReleasesRequest{}, nil, true},
-		{"workflow", wf.ListReleasesRequest{Workflow: "triage", Limit: 1}, nil, true},
-		{"other state", wf.ListReleasesRequest{State: "approved"}, nil, false},
-		{"other workflow", wf.ListReleasesRequest{Workflow: "other"}, nil, false},
-		{"over limit", wf.ListReleasesRequest{Limit: 1}, func(p *wf.ReleasePage) { p.Items = append(p.Items, p.Items[0]) }, false},
-		{"approved", wf.ListReleasesRequest{State: "approved"}, func(p *wf.ReleasePage) { p.Items[0].Review = "approved"; p.Items[0].Blockers = []string{} }, true},
+		{"default state", wf.ListReleasesRequest{}, `{}`, nil, true},
+		{"workflow", wf.ListReleasesRequest{Workflow: "triage", Limit: 1}, `{"limit":1,"workflow":"triage"}`, nil, true},
+		{"other state", wf.ListReleasesRequest{State: "approved"}, `{"state":"approved"}`, nil, false},
+		{"other workflow", wf.ListReleasesRequest{Workflow: "other"}, `{"workflow":"other"}`, nil, false},
+		{"over limit", wf.ListReleasesRequest{Limit: 1}, `{"limit":1}`, func(p *wf.ReleasePage) { p.Items = append(p.Items, p.Items[0]) }, false},
+		{"approved", wf.ListReleasesRequest{State: "approved", Cursor: "c1"}, `{"cursor":"c1","state":"approved"}`, func(p *wf.ReleasePage) { p.Items[0].Review = "approved"; p.Items[0].Blockers = []string{} }, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := wf.ReleasePage{Items: []wf.ReleaseSummary{item}, Cursor: "next"}
@@ -154,6 +155,9 @@ func TestWorkflowReleaseInbox(t *testing.T) {
 			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 				require.Equal(t, "POST", r.Method)
 				require.Equal(t, "/v1/workflows/"+testOID+"/releases/search", r.URL.Path)
+				sent, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				require.JSONEq(t, tc.body, string(sent))
 				return workflowResponse(200, page)
 			})
 			got, err := org.WorkflowListReleases(t.Context(), tc.in)
