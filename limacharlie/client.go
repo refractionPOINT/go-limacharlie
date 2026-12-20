@@ -104,6 +104,11 @@ type restRequest struct {
 	// expired-token 401 still refreshes the JWT and retries, and a 429 still
 	// waits and retries.
 	noAmbiguousRetry bool
+	// ambiguousRetry, when set, is set to true when reliableRequest sends
+	// the request again after an attempt whose outcome is unknown (a
+	// transport error or a 5xx): the server may have acted on the earlier
+	// attempt, so the answer to a later one can describe that effect.
+	ambiguousRetry *bool
 	// tokenFresh tells reliableRequest the client's JWT was fetched for this
 	// very call (by the caller, before it), so a 401 is a refusal and fetching
 	// another token cannot cure it.
@@ -404,9 +409,14 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 	}
 
 	request.nRetries++
+	lastAmbiguous := false
 	for request.nRetries > 0 {
+		if lastAmbiguous && request.ambiguousRetry != nil {
+			*request.ambiguousRetry = true
+		}
 		var statusCode int
 		statusCode, err = c.request(ctx, verb, path, request)
+		lastAmbiguous = err != nil && (statusCode == 0 || statusCode >= 500)
 		if err == nil && isSuccessStatus(statusCode) {
 			break
 		}

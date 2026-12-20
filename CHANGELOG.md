@@ -52,17 +52,37 @@ with verification and grant delivery to the selected organizations.
 Sync uses the listed etag and any advertised write version for conditional
 updates across hives; a create of a `workflow` or `workflow_policy` record
 also takes the versioned path. Forced removals follow writes in reverse hive
-order. Sync's conditional writes, and `HiveBatch.Execute` batches whose
-mutations carry an etag or write version in `sys_mtd`, are sent once (only a
-401 or 429 is retried) and a conditional write fails with
-`ErrHiveWriteOutcomeUnknown` when the API does not acknowledge it with a
-complete receipt for that record. Plain `HiveClient.Add`, `Update` and
-unconditional batches keep the client's usual retries and accept the
-acknowledgement as given. Structured gateway details (`error_code`,
-`reason_code`, `field`) are available on `RESTError`, `BatchResponse` and
-`SyncRefusedRecord`. A push that stops at a record the API refused returns a
-`*SyncRecordRefusedError` whose `Record` names the hive, key, operation and
-those codes; its text and error chain are the API error's.
+order, and a removal that finds the record already gone (`RECORD_NOT_FOUND`)
+counts as done.
+
+Hive write retries:
+
+- Sync's conditional writes are sent once: only a 401 or 429 is retried.
+  Their acknowledgement must name the record and, for a versioned write,
+  carry a new etag and write version; otherwise the write fails with
+  `ErrHiveWriteOutcomeUnknown`.
+- `HiveBatch.Execute` sends a batch once (only a 401 or 429 is retried) when
+  any `set_record` or `set_record_mtd` in it carries an etag or write version
+  in `sys_mtd`. Its answers are returned as given; they are not checked.
+  Other batches keep the client's usual retries.
+- `HiveClient.Add` and `Update` keep the client's usual retries and return
+  the acknowledgement as given. `Update` always sends the etag it read, and
+  `Add` sends `HiveArgs.ETag` when set (`UpdateTx` does). When such a write
+  is sent again after an unanswered attempt (a transport error or a 5xx) and
+  the API answers `ETAG_MISMATCH`, the earlier attempt may have applied it:
+  the error is `ErrHiveWriteOutcomeUnknown`, wrapping the API's answer.
+  `UpdateTx` returns that error instead of running its transaction again.
+
+Structured gateway details (`error_code`, `reason_code`, `field`) are
+available on `RESTError`, `BatchResponse` and `SyncRefusedRecord`. A push
+that stops at a record the API refused returns a `*SyncRecordRefusedError`
+whose `Record` names the hive, key, operation and those codes; its text and
+error chain are the API error's.
+
+The bundled contract schema bounds every policy `limits` member: counts are
+at least 1 and decimal budgets positive (`"0"` and `"01"` are refused), as
+Hive requires. A typed `workflow.Limits` refuses a member present with a
+zero value when decoding or encoding, instead of dropping it.
 
 ### New permissions for Workflows v3
 

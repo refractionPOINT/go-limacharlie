@@ -1358,8 +1358,18 @@ func (v Monitor) MarshalJSON() ([]byte, error)  { return encodeFields(rawMonitor
 
 type rawLimits Limits
 
-func (v *Limits) UnmarshalJSON(b []byte) error { return decodeFields(b, (*rawLimits)(v), &v.present) }
-func (v Limits) MarshalJSON() ([]byte, error)  { return encodeFields(rawLimits(v), v.present) }
+func (v *Limits) UnmarshalJSON(b []byte) error {
+	if e := decodeFields(b, (*rawLimits)(v), &v.present); e != nil {
+		return e
+	}
+	return v.checkPresent()
+}
+func (v Limits) MarshalJSON() ([]byte, error) {
+	if e := v.checkPresent(); e != nil {
+		return nil, e
+	}
+	return encodeFields(rawLimits(v), v.present)
+}
 
 type rawPolicyConnection PolicyConnection
 

@@ -537,23 +537,36 @@ func compressedHiveData(data Dict) (string, error) {
 	return zDat.String(), nil
 }
 
-// set posts one record write. A plain write (Add, Update) keeps the client's
-// usual retries and returns the acknowledgement as the API gave it. A
-// conditional write (conditional true: sync's etag and write-version CAS) is
-// sent once, because a replay of a create-only or versioned write that already
-// landed answers ETAG_MISMATCH, and its acknowledgement must be a complete
-// receipt for this record, else the outcome is reported as unknown.
-func (h *HiveClient) set(args HiveArgs, target string, form Dict, conditional bool) (*HiveResp, error) {
+// set posts one record write.
+//
+// Add and Update (single false) keep the client's usual retries, and return
+// the acknowledgement as the API gave it. Both can carry an etag (Update
+// always sends the one it read; Add sends HiveArgs.ETag, as UpdateTx does).
+// When such a write was sent again after an attempt whose outcome is unknown
+// (a transport error or a 5xx) and the API answers ETAG_MISMATCH, the earlier
+// attempt may be the one that changed the etag: the error is then
+// ErrHiveWriteOutcomeUnknown, wrapping the API's answer.
+//
+// Sync's conditional writes (single true) are sent once (only a 401 or 429 is
+// retried), and their acknowledgement must be a complete receipt for this
+// record, else the error is ErrHiveWriteOutcomeUnknown.
+func (h *HiveClient) set(args HiveArgs, target string, form Dict, single bool) (*HiveResp, error) {
 	var resp HiveResp
+	retried := false
 	req := makeDefaultRequest(&resp).withFormData(form).withTimeout(30 * time.Second)
-	if conditional {
+	if single {
 		req = req.withoutAmbiguousRetry()
+	} else {
+		req.ambiguousRetry = &retried
 	}
 	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
 		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
+		if retried && isEtagMismatch(err) {
+			return nil, fmt.Errorf("%w: a write sent again after an unanswered attempt got: %w", ErrHiveWriteOutcomeUnknown, err)
+		}
 		return nil, err
 	}
-	if !conditional {
+	if !single {
 		if id := resp.RecordID; id != nil && resp.Guid == "" {
 			resp.Guid = string(id.GUID)
 			resp.Name = string(id.Name)
@@ -577,8 +590,17 @@ func (h *HiveClient) set(args HiveArgs, target string, form Dict, conditional bo
 	return &resp, nil
 }
 
-// ErrHiveWriteOutcomeUnknown indicates an invalid acknowledgement after a write.
-var ErrHiveWriteOutcomeUnknown = errors.New("hive write outcome unknown: invalid receipt")
+// ErrHiveWriteOutcomeUnknown means a write may or may not have been applied:
+// a conditional write's acknowledgement was not a complete receipt, or a
+// write sent again after an unanswered attempt was refused for its etag.
+// Read the record before deciding what to do.
+var ErrHiveWriteOutcomeUnknown = errors.New("hive write outcome unknown")
+
+// isEtagMismatch reports whether err is the API refusing a write for its etag.
+func isEtagMismatch(err error) bool {
+	var rest RESTError
+	return errors.As(err, &rest) && strings.Contains(rest.Error(), "ETAG_MISMATCH")
+}
 
 func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 	if args.Key == "" {
@@ -674,7 +696,9 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 			Comment:      &newRec.UsrMtd.Comment,
 		})
 		if err != nil {
-			if !strings.Contains(err.Error(), "ETAG_MISMATCH") {
+			// A write whose outcome is unknown may have applied this tx:
+			// running tx again could apply it twice.
+			if errors.Is(err, ErrHiveWriteOutcomeUnknown) || !strings.Contains(err.Error(), "ETAG_MISMATCH") {
 				return nil, err
 			}
 			updResp = nil
