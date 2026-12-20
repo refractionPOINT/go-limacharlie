@@ -1,5 +1,5 @@
 The portable Workflows contract comes from legion_workflows commit
-`ee75073039b6fbf3ad4f5a54c687b0eb86694c6b`, directory `contract/`.
+`b97cb116c731ecb1b130abd8b3671529c439833a`, directory `contract/`.
 Copy the four JSON assets and four Go files together. Rename the Go package
 to workflow, update the package comment and remove the engine-only go:generate
 directive. Apply gofmt. Run `sha256sum contract.go contract_test.go entity_test.go models.go *.json > SHA256SUMS` here, then `go generate`

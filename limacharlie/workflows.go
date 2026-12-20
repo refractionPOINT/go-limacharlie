@@ -522,6 +522,14 @@ func workflowEcho(m, out wf.Object) bool {
 	return true
 }
 
+// The review inbox defaults to releases awaiting review.
+func workflowReviewState(m wf.Object) any {
+	if state, ok := m["state"]; ok {
+		return state
+	}
+	return "awaiting_review"
+}
+
 func workflowSuccessor(v any, next string) bool {
 	s, _ := v.(string)
 	n, err := strconv.ParseUint(s, 10, 63)
@@ -556,6 +564,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 			if op == "list_runs" && m["state"] != nil && m["state"] != item["state"] {
+				return false
+			}
+			if op == "list_releases" && item["review"] != workflowReviewState(m) {
 				return false
 			}
 			if op == "search_records" && !workflowScalars(item["value"], true) {

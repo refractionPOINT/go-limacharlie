@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows review inbox
+
+- `WorkflowListReleases` and `WorkflowListReleasesPages` list the organization's releases in one review state: `awaiting_review` (default), `approved`, `denied` or `revoked`. You can narrow the list to one workflow. Items come newest prepared first and carry the revision that `WorkflowAddReview` expects, the author, the reviewer, the review-gate blockers and whether the caller may review. Requires `workflow.get` and `workflow_policy.get`. A page whose items do not match the requested state is refused as `invalid_response`.
+
 ### Workflows recovery
 
 - Jobs can report a held sensor quota or ticket pair reservation. A signed-in operator can submit `release_reservation` with evidence through `WorkflowReconcileRun` to allow future separately approved changes. The original action stays unresolved.
