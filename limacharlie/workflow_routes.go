@@ -330,6 +330,29 @@ func (org *Organization) WorkflowListObligationsPages(ctx context.Context, in wf
 	})
 }
 
+// WorkflowListReleases sends POST /releases/search once. Requires workflow.get, workflow_policy.get.
+func (org *Organization) WorkflowListReleases(ctx context.Context, in wf.ListReleasesRequest) (*wf.ReleasePage, error) {
+	return workflowCall[wf.ReleasePage](ctx, org, "list_releases", in)
+}
+
+// WorkflowListReleasesPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListReleasesPages(ctx context.Context, in wf.ListReleasesRequest, maxPages int, visit func(*wf.ReleasePage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListReleases(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowListRuns sends POST /runs/search once. Requires workflow.run.get.
 func (org *Organization) WorkflowListRuns(ctx context.Context, in wf.ListRunsRequest) (*wf.RunPage, error) {
 	return workflowCall[wf.RunPage](ctx, org, "list_runs", in)

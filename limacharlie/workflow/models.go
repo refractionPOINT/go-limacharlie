@@ -594,6 +594,25 @@ type ReleaseGate struct {
 	Approved bool   `json:"approved"`
 	Revoked  bool   `json:"revoked"`
 }
+type ReleaseSummary struct {
+	Workflow       string   `json:"workflow"`
+	ReleaseSHA256  string   `json:"release_sha256"`
+	ArtifactSHA256 string   `json:"artifact_sha256"`
+	BindingsSHA256 string   `json:"bindings_sha256"`
+	ProofSHA256    string   `json:"proof_sha256"`
+	Revision       string   `json:"revision"`
+	Profile        string   `json:"profile"`
+	Author         string   `json:"author"`
+	Reviewer       string   `json:"reviewer,omitempty"`
+	Review         string   `json:"review"`
+	CanReview      bool     `json:"can_review"`
+	Blockers       []string `json:"blockers"`
+	PreparedMS     uint64   `json:"prepared_ms"`
+}
+type ReleasePage struct {
+	Items  []ReleaseSummary `json:"items"`
+	Cursor string           `json:"cursor,omitempty"`
+}
 type ReleaseDetails struct {
 	ReleaseSHA256  string          `json:"release_sha256"`
 	ArtifactSHA256 string          `json:"artifact_sha256"`
@@ -1128,6 +1147,12 @@ type GetReleaseDetailsRequest struct {
 }
 type GetCurrentReleaseRequest struct {
 	Workflow string `json:"workflow"`
+}
+type ListReleasesRequest struct {
+	State    string `json:"state,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
 }
 type AddReviewRequest struct {
 	ReleaseSHA256    string `json:"release_sha256"`
