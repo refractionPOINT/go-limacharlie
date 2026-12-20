@@ -345,7 +345,8 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 }
 
 // Publish uploads all source inputs and locked wheels once for the specified
-// regional targets, then waits for verification. Omit targets for this org.
+// regional targets, then waits for verification and grant delivery. Omit targets
+// for this org. An explicit list grants access only to those organizations.
 // Use a context deadline. On polling failure the last build is returned too.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
@@ -407,14 +408,14 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			return build, &WorkflowError{Code: "package_mismatch"}
 		}
 		switch build.State {
-		case "verified", "completed":
+		case "completed":
 			if build.ArtifactSHA256 == "" {
 				return build, ErrWorkflowIncomplete
 			}
 			return build, nil
 		case "failed", "cancelled":
 			return build, &WorkflowError{Code: "build_" + build.State}
-		case "queued", "building", "testing":
+		case "queued", "building":
 		default:
 			return build, &WorkflowError{Code: "invalid_response"}
 		}

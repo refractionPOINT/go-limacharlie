@@ -601,7 +601,11 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return workflowID(v.BuildID)
 	case *wf.Upload:
 		req := in.(wf.CreateUploadRequest)
-		return slices.Equal(req.Targets, v.Targets) && workflowSlots(req.Files, *v) == nil
+		// The engine canonicalizes the recipient order. Both arrays have
+		// already passed the uniqueItems check. Preserve the caller's slice.
+		want := slices.Sorted(slices.Values(req.Targets))
+		got := slices.Sorted(slices.Values(v.Targets))
+		return slices.Equal(want, got) && workflowSlots(req.Files, *v) == nil
 	case *wf.PackageChunk:
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
 	case *wf.ExportChunk:

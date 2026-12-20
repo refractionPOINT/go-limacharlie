@@ -105,6 +105,10 @@ func TestWorkflowPublicationFailure(t *testing.T) {
 	require.Equal(t, "failed", last.State)
 	_, err = org.waitForPublication(t.Context(), job, newArtifact)
 	require.Equal(t, "package_mismatch", WorkflowErrorCode(err))
+	for _, state := range []string{"verified", "testing"} {
+		_, err = org.waitForPublication(t.Context(), &wf.Build{State: state, PackageSHA256: oldArtifact, ArtifactSHA256: newArtifact}, oldArtifact)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = org.waitForPublication(ctx, job, oldArtifact)

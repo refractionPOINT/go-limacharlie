@@ -1,4 +1,4 @@
-The portable Workflows engine contract is pinned at `f22fd22`.
+The portable Workflows engine contract is pinned at `7f0a792`.
 Copy contract.go, models.go, digests.go, the corresponding contract, entity
 and digest tests, schema.json, routes.json, catalog.json and
 testdata/vectors.json together. Rename the Go package to workflow, update

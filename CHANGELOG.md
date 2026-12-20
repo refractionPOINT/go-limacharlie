@@ -46,6 +46,8 @@ hive explicitly in `SyncHives`. Writing an enabled policy is activation.
 Review is optional. Removed approval payloads, preparation, reconciliation
 of releases, transfers and receipt-based fleet rollout. Use `PackageSHA256`,
 `ProfileSHA256` and `Publish` to render and publish complete source packages.
+`Publish` accepts recipients in any order and waits for a completed build
+with verification and grant delivery to the selected organizations.
 
 Sync uses the listed etag and any advertised write version for conditional
 updates across hives. Forced removals follow writes in reverse hive order.

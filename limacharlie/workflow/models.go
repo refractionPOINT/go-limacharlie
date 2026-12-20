@@ -535,6 +535,9 @@ type Upload struct {
 	Slots       []Slot   `json:"slots"`
 	Targets     []string `json:"targets,omitempty"`
 }
+type UploadTargets struct {
+	Targets []string `json:"targets"`
+}
 type Build struct {
 	BuildID         string       `json:"build_id"`
 	State           string       `json:"state"`
@@ -1085,6 +1088,9 @@ type CreateUploadRequest struct {
 	Files          []UploadFile `json:"files"`
 	Targets        []string     `json:"targets,omitempty"`
 	IdempotencyKey string       `json:"idempotency_key"`
+}
+type GetUploadTargetsRequest struct {
+	UploadID string `json:"upload_id"`
 }
 type CompileProjectRequest struct {
 	UploadID         string `json:"upload_id"`

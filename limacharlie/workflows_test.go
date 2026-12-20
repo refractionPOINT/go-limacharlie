@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "f420ad8ed67cf41c569c6dc9b237e33de39b63f4e900bddde52c985c0bfc7b25", "vectors": "1fae93c2c698b74846ceee933c74394d9411d256f3134685cc7db04444fb3faa"}
+	hashes := map[string]string{"schema": "25e831180f5490ce84da348080674f96c256d0975480a2f6ac3e5b6d87b4d06c", "vectors": "1fae93c2c698b74846ceee933c74394d9411d256f3134685cc7db04444fb3faa"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -171,8 +171,8 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 			distinct, e := workflowInventory(req.Files)
 			require.NoError(t, e)
 			require.Less(t, len(distinct), len(req.Files))
-			require.Equal(t, []string{workflowTestOID(2)}, req.Targets)
-			u := wf.Upload{Targets: req.Targets, UploadID: "example", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
+			require.Equal(t, []string{workflowTestOID(3), workflowTestOID(2)}, req.Targets)
+			u := wf.Upload{Targets: []string{workflowTestOID(2), workflowTestOID(3)}, UploadID: "example", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
 			for i, f := range distinct {
 				u.Slots = append(u.Slots, wf.Slot{Slot: fmt.Sprint(i), URL: objects.URL + "/" + f.SHA256 + "?private=capability", SHA256: f.SHA256, Size: f.Size})
 			}
@@ -194,7 +194,7 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 			require.Equal(t, tree, uploaded[req.SourceTreeSHA256])
 			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1", PackageSHA256: digest})
 		case strings.HasSuffix(path, "/builds/build"):
-			return workflowResponse(200, wf.Build{BuildID: "build", State: "verified", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
+			return workflowResponse(200, wf.Build{BuildID: "build", State: "completed", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
 		case strings.Contains(path, "/blobs/"):
 			h := path[strings.LastIndex(path, "/")+1:]
 			data := b.Blobs[h]
@@ -208,9 +208,11 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 			return workflowResponse(200, wf.Artifact{ArtifactSHA256: id, Manifest: b.Manifest, ProvenanceSHA256: oldArtifact})
 		}
 	})
-	result, e := org.Publish(ctx, b, nil, "build-key", workflowTestOID(2))
+	targets := []string{workflowTestOID(3), workflowTestOID(2)}
+	result, e := org.Publish(ctx, b, nil, "build-key", targets...)
+	require.Equal(t, []string{workflowTestOID(3), workflowTestOID(2)}, targets)
 	require.NoError(t, e)
-	require.Equal(t, "verified", result.State)
+	require.Equal(t, "completed", result.State)
 	fetched, e := org.WorkflowDownloadPackage(ctx, id)
 	require.NoError(t, e)
 	require.Equal(t, b, *fetched)
@@ -235,6 +237,16 @@ func TestWorkflowNoRedirectOrPartialUpload(t *testing.T) {
 	other.Kind = "source"
 	files := []wf.UploadFile{file, other}
 	upload := wf.Upload{UploadID: "upload", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli()), Slots: []wf.Slot{{Slot: "slot", SHA256: file.SHA256, Size: 1, URL: server.URL + "/object?secret=private"}}}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		reply := upload
+		reply.Targets = []string{workflowTestOID(2), workflowTestOID(4)}
+		return workflowResponse(200, reply)
+	})
+	_, mismatch := org.WorkflowCreateUpload(t.Context(), wf.CreateUploadRequest{
+		Files: files, Targets: []string{workflowTestOID(3), workflowTestOID(2)}, IdempotencyKey: "upload",
+	})
+	require.Equal(t, "invalid_response", WorkflowErrorCode(mismatch))
+	require.Zero(t, calls.Load())
 	blobs := map[string][]byte{file.SHA256: []byte("x")}
 	err := UploadWorkflowBlobs(t.Context(), files, upload, blobs)
 	require.Error(t, err)
@@ -384,7 +396,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 			}
 			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1", PackageSHA256: digest})
 		case strings.HasSuffix(path, "/builds/build"):
-			return workflowResponse(200, wf.Build{BuildID: "build", State: "verified", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
+			return workflowResponse(200, wf.Build{BuildID: "build", State: "completed", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
 		case strings.Contains(path, "/blobs/"):
 			h := path[strings.LastIndex(path, "/")+1:]
 			data := b.Blobs[h]

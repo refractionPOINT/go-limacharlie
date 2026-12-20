@@ -110,8 +110,10 @@ An inconsistent create response leaves the outcome unknown.
    Keep signed URLs private.
 2. Call `org.Publish(ctx, bundle, wheelsByDigest, key, targets...)` with a
    deadline. Omit targets for this org or specify up to 2048 distinct orgs
-   in one region. Each needs `workflow.set`. Publish sends all source inputs
-   and locked wheels once, compiles remotely and waits for verification.
+   in one region. An explicit list includes the caller only if listed.
+   Each target needs `workflow.set`. Publish sends all source inputs and
+   locked wheels once. A `completed` build means the regional suite passed
+   and grants were delivered. You can write the policy immediately.
    Save the returned `PackageSHA256`. For interrupted uploads reuse the same
    key and bytes. Server verification is required even for existing slots.
    On a lost compile reply, `WorkflowError.BuildRequest` holds the exact
