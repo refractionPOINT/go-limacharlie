@@ -66,7 +66,7 @@ func TestWorkflowHostedAuthoring(t *testing.T) {
 			require.Equal(t, 1, calls)
 		})
 	}
-	in := wf.CompileProjectRequest{UploadID: "source-upload", ProjectSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, LockSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "runtime", IdempotencyKey: "compile-once", BaseArtifactSHA256: newArtifact}
+	in := wf.CompileProjectRequest{UploadID: "source-upload", ProjectSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, LockSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "runtime", IdempotencyKey: "compile-once"}
 	calls := 0
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		calls++
@@ -110,12 +110,12 @@ func TestWorkflowHostedReportPaging(t *testing.T) {
 
 func TestWorkflowHostedReleaseDetails(t *testing.T) {
 	for _, change := range []string{"valid", "revision", "proof", "endpoint", "limit"} {
-		details := wf.ReleaseDetails{ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "7", Profile: "default", Author: "author", Config: wf.Object{}, Tested: true, TestBuildID: "tests", Bindings: []wf.BindingDetail{{Kind: "connection", Alias: "tickets", Name: "tickets", Endpoint: "https://tickets.invalid"}}, Gate: wf.ReleaseGate{Approved: true}}
+		details := wf.ReleaseDetails{ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "7", Profile: "default", Author: "author", Config: wf.Object{}, Tested: true, PackageSHA256: oldArtifact, IntentSHA256: newArtifact, Bindings: []wf.BindingDetail{{Kind: "connection", Alias: "tickets", Name: "tickets", Endpoint: "https://tickets.invalid"}}, Gate: wf.ReleaseGate{Approved: true}}
 		switch change {
 		case "revision":
 			details.Revision = "8"
 		case "proof":
-			details.TestBuildID = ""
+			details.ProofSHA256 = ""
 		case "endpoint":
 			details.Bindings[0].Endpoint += "/private/path"
 		case "limit":
@@ -132,7 +132,7 @@ func TestWorkflowHostedReleaseDetails(t *testing.T) {
 }
 
 func TestWorkflowReleaseInbox(t *testing.T) {
-	item := wf.ReleaseSummary{Workflow: "triage", ReleaseSHA256: oldArtifact, ArtifactSHA256: oldArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "1", Profile: "default", Author: "apikey:automation", Review: "awaiting_review", CanReview: true, Blockers: []string{"review_required"}, PreparedMS: 1800000000000}
+	item := wf.ReleaseSummary{Workflow: "triage", ReleaseSHA256: oldArtifact, ArtifactSHA256: oldArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "1", Profile: "default", Author: "apikey:automation", Review: "awaiting_review", CanReview: true, Blockers: []string{"review_required"}, PackageSHA256: oldArtifact, IntentSHA256: newArtifact, FrozenMS: 1800000000000}
 	for _, tc := range []struct {
 		name string
 		in   wf.ListReleasesRequest

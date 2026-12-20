@@ -45,9 +45,12 @@ type HiveInfo struct {
 }
 
 type HiveResp struct {
-	Guid string   `json:"guid"`
-	Hive HiveInfo `json:"hive"`
-	Name string   `json:"name"`
+	RecordID     *RecordID `json:"record_id,omitempty"`
+	ETag         string    `json:"etag,omitempty"`
+	WriteVersion string    `json:"write_version,omitempty"`
+	Guid         string    `json:"guid"`
+	Hive         HiveInfo  `json:"hive"`
+	Name         string    `json:"name"`
 }
 
 type SysMtd struct {
@@ -133,6 +136,7 @@ type hiveBatchResponses struct {
 	Responses []BatchResponse `json:"responses"`
 }
 type BatchResponse struct {
+	APIErrorDetails
 	Data  Dict   `json:"data"`
 	Error string `json:"error"`
 }
@@ -494,23 +498,12 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 		userMtd.Comment = *args.Comment
 	}
 
-	// Compress and encode the data since we're
-	// likely to handle large amounts of it.
-	zDat := &bytes.Buffer{}
-	b64 := base64.NewEncoder(base64.StdEncoding, zDat)
-	z := gzip.NewWriter(b64)
-	if err := json.NewEncoder(z).Encode(args.Data); err != nil {
+	compressed, err := compressedHiveData(args.Data)
+	if err != nil {
 		return nil, err
 	}
-	if err := z.Close(); err != nil {
-		return nil, err
-	}
-	if err := b64.Close(); err != nil {
-		return nil, err
-	}
-
 	reqDict := Dict{
-		"gzdata":  zDat.String(),
+		"gzdata":  compressed,
 		"usr_mtd": userMtd,
 	}
 
@@ -522,15 +515,53 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 		reqDict["arl"] = args.ARL
 	}
 
-	var hiveResp HiveResp
-	req := makeDefaultRequest(&hiveResp).withFormData(reqDict).withTimeout(30 * time.Second)
+	return h.set(args, target, reqDict)
+}
+
+func compressedHiveData(data Dict) (string, error) {
+	// Compress and encode the data since we're
+	// likely to handle large amounts of it.
+	zDat := &bytes.Buffer{}
+	b64 := base64.NewEncoder(base64.StdEncoding, zDat)
+	z := gzip.NewWriter(b64)
+	if err := json.NewEncoder(z).Encode(data); err != nil {
+		return "", err
+	}
+	if err := z.Close(); err != nil {
+		return "", err
+	}
+	if err := b64.Close(); err != nil {
+		return "", err
+	}
+
+	return zDat.String(), nil
+}
+
+func (h *HiveClient) set(args HiveArgs, target string, form Dict) (*HiveResp, error) {
+	var resp HiveResp
+	req := makeDefaultRequest(&resp).withFormData(form).withTimeout(30 * time.Second).withoutAmbiguousRetry()
 	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
 		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
 		return nil, err
 	}
-
-	return &hiveResp, nil
+	if id := resp.RecordID; id != nil {
+		if resp.ETag == "" || resp.WriteVersion == "" || resp.WriteVersion == form["expected_version"] {
+			return nil, ErrHiveWriteOutcomeUnknown
+		}
+		resp.Guid = string(id.GUID)
+		resp.Name = string(id.Name)
+		resp.Hive = HiveInfo{Name: id.Hive.Name, Partition: string(id.Hive.Partition)}
+	} else if form["expected_version"] != nil {
+		return nil, ErrHiveWriteOutcomeUnknown
+	}
+	if resp.Hive.Name != args.HiveName || resp.Hive.Partition != args.PartitionKey || resp.Name != args.Key || resp.Guid == "" {
+		return nil, ErrHiveWriteOutcomeUnknown
+	}
+	return &resp, nil
 }
+
+// ErrHiveWriteOutcomeUnknown indicates an invalid acknowledgement after a write.
+var ErrHiveWriteOutcomeUnknown = errors.New("hive write outcome unknown: invalid receipt")
 
 func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 	if args.Key == "" {
@@ -580,14 +611,7 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 		reqData["etag"] = existing.SysMtd.Etag
 	}
 
-	var updateResp HiveResp
-	req := makeDefaultRequest(&updateResp).withFormData(reqData)
-	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
-		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
-		return nil, err
-	}
-
-	return &updateResp, nil
+	return h.set(args, target, reqData)
 }
 
 func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveData, error)) (*HiveResp, error) {
@@ -782,7 +806,7 @@ func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 		reqs.Add("request", string(d))
 	}
 	resp := hiveBatchResponses{}
-	req := makeDefaultRequest(&resp).withURLValues(reqs).withTimeout(5 * time.Minute)
+	req := makeDefaultRequest(&resp).withURLValues(reqs).withTimeout(5 * time.Minute).withoutAmbiguousRetry()
 	if err := b.h.Organization.client.reliableRequest(context.Background(), http.MethodPost, "hive", req); err != nil {
 		return nil, err
 	}

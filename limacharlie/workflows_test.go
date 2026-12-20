@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "5f85cdfad8839f463da1742cdaa10bb689ad63234366657a291801552cae1f48", "vectors": "0e4d22cc1cd98e45c3d7cae55974f45f9a2956b462b11907dcd35bdd9bf857ba"}
+	hashes := map[string]string{"schema": "f420ad8ed67cf41c569c6dc9b237e33de39b63f4e900bddde52c985c0bfc7b25", "vectors": "1fae93c2c698b74846ceee933c74394d9411d256f3134685cc7db04444fb3faa"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -42,7 +42,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 61, count)
+	require.Equal(t, 58, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)
@@ -128,10 +128,20 @@ func TestWorkflowWebhookAndGraph(t *testing.T) {
 	require.Equal(t, 3, calls)
 }
 
+func testSourceInventory(t *testing.T, b wf.Bundle) ([]wf.UploadFile, map[string][]byte, wf.CompileProjectRequest, string) {
+	t.Helper()
+	files, blobs, build, err := workflowBundle(b.Manifest, true, func(f wf.Blob) ([]byte, error) { return b.Blobs[f.SHA256], nil })
+	require.NoError(t, err)
+	inputs, digest, err := workflowSourceInventory(b.Manifest.Source, files)
+	require.NoError(t, err)
+	return inputs, blobs, build, digest
+}
+
 func TestWorkflowPackageRoundTrip(t *testing.T) {
 	ctx := t.Context()
 	b, e := wf.Decode[wf.Bundle](decisionPackage)
 	require.NoError(t, e)
+	_, _, _, digest := testSourceInventory(t, b)
 	id, e := wf.Digest(b.Manifest)
 	require.NoError(t, e)
 	require.Equal(t, "6bdab4191a53662b86488747019c0ae1be1fe0df71332048889cc144da6dbfb4", id)
@@ -161,23 +171,30 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 			distinct, e := workflowInventory(req.Files)
 			require.NoError(t, e)
 			require.Less(t, len(distinct), len(req.Files))
-			u := wf.Upload{UploadID: "example", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
+			require.Equal(t, []string{workflowTestOID(2)}, req.Targets)
+			u := wf.Upload{Targets: req.Targets, UploadID: "example", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
 			for i, f := range distinct {
 				u.Slots = append(u.Slots, wf.Slot{Slot: fmt.Sprint(i), URL: objects.URL + "/" + f.SHA256 + "?private=capability", SHA256: f.SHA256, Size: f.Size})
 			}
 			return workflowResponse(int(workflowRoutes["create_upload"].SuccessStatus), u)
-		case strings.HasSuffix(path, "/builds"):
-			var req wf.CreateBuildRequest
+		case strings.HasSuffix(path, "/compile"):
+			var req wf.CompileProjectRequest
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			mu.Lock()
 			defer mu.Unlock()
 			for h, data := range b.Blobs {
+				if h == b.Manifest.Plan.SHA256 || h == b.Manifest.SourceMap.SHA256 {
+					require.NotContains(t, uploaded, h)
+					continue
+				}
 				require.Equal(t, data, uploaded[h])
 			}
 			require.Equal(t, "example", req.UploadID)
 			tree, _ := wf.Canonical(b.Manifest.Source)
 			require.Equal(t, tree, uploaded[req.SourceTreeSHA256])
-			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
+			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1", PackageSHA256: digest})
+		case strings.HasSuffix(path, "/builds/build"):
+			return workflowResponse(200, wf.Build{BuildID: "build", State: "verified", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
 		case strings.Contains(path, "/blobs/"):
 			h := path[strings.LastIndex(path, "/")+1:]
 			data := b.Blobs[h]
@@ -191,9 +208,9 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 			return workflowResponse(200, wf.Artifact{ArtifactSHA256: id, Manifest: b.Manifest, ProvenanceSHA256: oldArtifact})
 		}
 	})
-	result, e := org.WorkflowPublishPackage(ctx, b, nil, "build-key")
+	result, e := org.Publish(ctx, b, nil, "build-key", workflowTestOID(2))
 	require.NoError(t, e)
-	require.Equal(t, "queued", result.State)
+	require.Equal(t, "verified", result.State)
 	fetched, e := org.WorkflowDownloadPackage(ctx, id)
 	require.NoError(t, e)
 	require.Equal(t, b, *fetched)
@@ -201,7 +218,7 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 		require.Equal(t, data, fetched.Blobs[h])
 	}
 	b.Blobs[b.Manifest.Plan.SHA256] = []byte("tampered")
-	_, e = org.WorkflowPublishPackage(ctx, b, nil, "build-key")
+	_, e = org.Publish(ctx, b, nil, "build-key", workflowTestOID(2))
 	require.Error(t, e)
 }
 
@@ -237,38 +254,8 @@ func TestWorkflowNoRedirectOrPartialUpload(t *testing.T) {
 	require.Equal(t, int32(1), calls.Load())
 }
 
-func TestWorkflowTransferAndEvidenceBinding(t *testing.T) {
+func TestWorkflowEvidenceBinding(t *testing.T) {
 	ctx := t.Context()
-	targetID := workflowTestOID(2)
-	offer := wf.Transfer{SourceOID: testOID, TargetOID: targetID, ArtifactSHA256: newArtifact, TransferID: oldArtifact, State: "offered", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli())}
-	source := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
-		require.Equal(t, "Bearer "+testOID, r.Header.Get("Authorization"))
-		require.True(t, strings.HasSuffix(r.URL.Path, newArtifact+"/export"))
-		return workflowResponse(int(workflowRoutes["export_package"].SuccessStatus), offer)
-	})
-	calls := 0
-	target := workflowTestOrg(targetID, func(r *http.Request) (*http.Response, error) {
-		calls++
-		require.Equal(t, "Bearer "+targetID, r.Header.Get("Authorization"))
-		var req wf.ImportPackageRequest
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
-		require.Equal(t, offer.TransferID, req.TransferID)
-		require.Equal(t, testOID, req.SourceOID)
-		queued := offer
-		queued.State = "queued"
-		return workflowResponse(202, queued)
-	})
-	x, e := target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
-	require.NoError(t, e)
-	require.Equal(t, "queued", x.State)
-	offer.TargetOID = workflowTestOID(3)
-	_, e = target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
-	require.Error(t, e)
-	offer.TargetOID = targetID
-	offer.ExpiresAtMS = 1
-	_, e = target.WorkflowInstallPackage(ctx, source, newArtifact, "x")
-	require.Error(t, e)
-	require.Equal(t, 1, calls)
 	exp := wf.Export{ExportID: oldArtifact, EvidenceID: newArtifact, State: "ready", ExpiresAtMS: uint64(time.Now().Add(time.Hour).UnixMilli())}
 	for _, bad := range []string{"", "evidence", "digest", "expiry", "length"} {
 		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
@@ -331,6 +318,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 	empty := wf.Hash(nil)
 	b.Manifest.Source = append(b.Manifest.Source, wf.File{Path: "zz.py", Blob: wf.Blob{SHA256: empty, MediaType: "text/plain"}})
 	b.Blobs[empty] = []byte{}
+	_, _, _, digest := testSourceInventory(t, b)
 	id, e := wf.Digest(b.Manifest)
 	require.NoError(t, e)
 	stored := map[string][]byte{}
@@ -358,7 +346,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 	defer objects.Close()
 	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", objects.URL)
 	upload := wf.Upload{UploadID: "upload", ExpiresAtMS: uint64(time.Now().Add(time.Hour).UnixMilli())}
-	var firstBuild wf.CreateBuildRequest
+	var firstBuild wf.CompileProjectRequest
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -375,8 +363,8 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 				}
 			}
 			return workflowResponse(int(workflowRoutes["create_upload"].SuccessStatus), upload)
-		case strings.HasSuffix(path, "/builds"):
-			var req wf.CreateBuildRequest
+		case strings.HasSuffix(path, "/compile"):
+			var req wf.CompileProjectRequest
 			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 			builds++
 			if builds == 1 {
@@ -394,7 +382,9 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 			if builds == 1 {
 				return nil, io.ErrUnexpectedEOF
 			}
-			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
+			return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1", PackageSHA256: digest})
+		case strings.HasSuffix(path, "/builds/build"):
+			return workflowResponse(200, wf.Build{BuildID: "build", State: "verified", Revision: "2", PackageSHA256: digest, ArtifactSHA256: id})
 		case strings.Contains(path, "/blobs/"):
 			h := path[strings.LastIndex(path, "/")+1:]
 			data := b.Blobs[h]
@@ -403,7 +393,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 		return workflowResponse(200, wf.Artifact{ArtifactSHA256: id, Manifest: b.Manifest, ProvenanceSHA256: oldArtifact})
 	})
 	for attempt := range 2 {
-		_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+		_, e = org.Publish(t.Context(), b, nil, "same")
 		require.True(t, IsWorkflowOutcomeUnknown(e))
 		if attempt == 1 {
 			var failure *WorkflowError
@@ -411,7 +401,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 			require.Equal(t, &firstBuild, failure.BuildRequest)
 		}
 	}
-	_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+	_, e = org.Publish(t.Context(), b, nil, "same")
 	require.NoError(t, e)
 	require.Equal(t, 2, builds)
 	require.Equal(t, 1+len(upload.Slots), exists)
@@ -425,7 +415,7 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 	mu.Lock()
 	stored["/"+empty] = []byte("bad")
 	mu.Unlock()
-	_, e = org.WorkflowPublishPackage(t.Context(), b, nil, "same")
+	_, e = org.Publish(t.Context(), b, nil, "same")
 	require.Equal(t, "conflict", WorkflowErrorCode(e))
 }
 

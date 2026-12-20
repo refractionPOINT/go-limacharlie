@@ -2,10 +2,9 @@ package limacharlie
 
 import (
 	"container/heap"
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -56,7 +55,8 @@ func withoutServerManagedTags(hive string, tags []string) []string {
 // orderedSyncHiveNames returns the hives of a configuration in the order
 // syncHive applies them: KnownHives order first (which puts a product's
 // provider records before the records that use them), then OptInSyncHives
-// (a workflow's source before its policy), then any other hive by name. Map order would make which hive fails first, and what was already
+// in dependency order, then any other hive by name. Map order would make
+// which hive fails first, and what was already
 // applied when it does, differ from one run to the next.
 func orderedSyncHiveNames(hives orgSyncHives) []string {
 	names := make([]string, 0, len(hives))
@@ -208,16 +208,6 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			if cur, ok := currentConfigData[hiveKey]; ok {
 				stored = &cur
 			}
-			// A dry run must reject the same stale approval as a write.
-			if hiveName == WorkflowPolicyHive {
-				expected := "0"
-				if stored != nil {
-					expected = stored.etag
-				}
-				if expected == "" || opts.WorkflowApprovals[hiveKey].PolicyETag != expected {
-					return orgOps, ErrWorkflowRecordChanged
-				}
-			}
 			// writeFailed reports whether the push goes on past a failed
 			// write of this record: it does when the API refused the record
 			// and the push continues past refusals.
@@ -229,7 +219,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				if !refused {
 					return false
 				}
-				state.refuse(hiveName, hiveKey, operation, code, msg, stored)
+				state.refuse(hiveName, hiveKey, operation, code, msg, stored, err)
 				return true
 			}
 			// heldBack reports whether the record waits on a record of this
@@ -252,11 +242,10 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			// new data needs to be added
 			if _, ok := currentConfigData[hiveKey]; !ok {
 				op := OrgSyncOperation{
-					ElementType:                   OrgSyncOperationElementType.Hives,
-					ElementName:                   hiveName + "/" + hiveKey,
-					WorkflowPreparationUnverified: opts.IsDryRun && hiveName == WorkflowPolicyHive,
-					IsAdded:                       true,
-					IsRemoved:                     false,
+					ElementType: OrgSyncOperationElementType.Hives,
+					ElementName: hiveName + "/" + hiveKey,
+					IsAdded:     true,
+					IsRemoved:   false,
 				}
 				if opts.IsDryRun {
 					orgOps = append(orgOps, op)
@@ -266,11 +255,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					continue
 				}
 				ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-				if isCASSyncHive(hiveName) {
-					err = org.workflowSyncWrite(opts, ha, ncd, "")
-				} else {
-					err = org.addHiveConfigData(ha, ncd)
-				}
+				err = org.writeCASHive(ha, ncd, "")
 				if err != nil {
 					if writeFailed(SyncRecordAdd, err) {
 						continue
@@ -282,30 +267,18 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				// if new config data exists in current config
 				// check to see if data is equal if not update
 				curData := currentConfigData[hiveKey]
-				var equals bool
-				if isWorkflowHive(hiveName) {
-					equals = workflowEqual(ncd.Data, curData.Data) && workflowMetadataEqual(ncd.UsrMtd, curData.UsrMtd)
-				} else {
-					equals, err = ncd.Equals(curData)
-				}
+				equals, err := ncd.Equals(curData)
 				if err != nil {
 					return orgOps, err
 				}
 				op := OrgSyncOperation{
-					ElementType:                   OrgSyncOperationElementType.Hives,
-					ElementName:                   hiveName + "/" + hiveKey,
-					WorkflowPreparationUnverified: opts.IsDryRun && hiveName == WorkflowPolicyHive,
-					IsAdded:                       false,
-					IsRemoved:                     false,
+					ElementType: OrgSyncOperationElementType.Hives,
+					ElementName: hiveName + "/" + hiveKey,
+					IsAdded:     false,
+					IsRemoved:   false,
 				}
 				ncd.writeVersion = curData.writeVersion
 				if equals {
-					if hiveName == WorkflowPolicyHive && !opts.IsDryRun {
-						ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-						if err := org.workflowSyncWrite(opts, ha, ncd, curData.etag); err != nil {
-							return orgOps, err
-						}
-					}
 					orgOps = append(orgOps, op)
 				} else { // not equal run hive update
 					if opts.IsDryRun {
@@ -317,14 +290,10 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 						continue
 					}
 					ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-					if isCASSyncHive(hiveName) {
-						if curData.etag == "" {
-							return orgOps, fmt.Errorf("%s/%s: missing native etag; reload before applying", hiveName, hiveKey)
-						}
-						err = org.workflowSyncWrite(opts, ha, ncd, curData.etag)
-					} else {
-						err = org.updateHiveConfigData(ha, ncd)
+					if curData.etag == "" {
+						return orgOps, fmt.Errorf("%s/%s: missing native etag; reload before applying", hiveName, hiveKey)
 					}
+					err = org.writeCASHive(ha, ncd, curData.etag)
 					if err != nil {
 						if writeFailed(SyncRecordUpdate, err) {
 							continue
@@ -356,18 +325,8 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 			orgOps, err = org.removeStaleHiveRecords(orgInfo.OID, hiveName, currentConfigData, newConfigData, opts, orgOps)
 			return err
 		}
-		if deferSyncRemovals(hiveName, opts) {
-			// A workflow policy may use its source, shared connections,
-			// tables, tests and agents, so what the other hives wrote is
-			// settled before anything is removed, and removals run in the
-			// reverse of the apply order (see KnownHives and OptInSyncHives).
-			// A failed write stops the push before any of these removals.
-			deferredRemovals = append(deferredRemovals, removeStale)
-			continue
-		}
-		if err := removeStale(); err != nil {
-			return orgOps, err
-		}
+		// Delete in reverse dependency order only after every write succeeds.
+		deferredRemovals = append(deferredRemovals, removeStale)
 	}
 	for i := len(deferredRemovals) - 1; i >= 0; i-- {
 		if err := deferredRemovals[i](); err != nil {
@@ -560,7 +519,7 @@ func (org *Organization) removeStaleInOrder(oid string, stale []staleRecord, opt
 				continue
 			}
 			if code, msg, refused := recordRefusal(err); refused {
-				state.refuse(r.hive, r.key, SyncRecordRemove, code, msg, &stored)
+				state.refuse(r.hive, r.key, SyncRecordRemove, code, msg, &stored, err)
 				continue
 			}
 			return orgOps, err
@@ -579,22 +538,8 @@ func (org *Organization) fetchHiveConfigData(args HiveArgs) (SyncHiveConfigData,
 	currentHiveDataConfig := map[string]SyncHiveData{}
 	err := hiveClient.ListPages(args, ListPageOptions{Limit: syncHivePageSize}, func(page HiveConfigData) error {
 		for k, v := range page {
-			currentHiveDataConfig[k] = SyncHiveData{
-				Data: v.Data,
-				UsrMtd: UsrMtd{
-					Enabled: v.UsrMtd.Enabled,
-					Expiry:  v.UsrMtd.Expiry,
-					Tags:    withoutServerManagedTags(args.HiveName, v.UsrMtd.Tags),
-					Comment: v.UsrMtd.Comment,
-				},
-			}
-			if isCASSyncHive(args.HiveName) {
-				rec := currentHiveDataConfig[k]
-				rec.etag = v.SysMtd.Etag
-				rec.writeVersion = v.SysMtd.WriteVersion
-				rec.UsrMtd.UIActions = v.UsrMtd.UIActions
-				currentHiveDataConfig[k] = rec
-			}
+			v.UsrMtd.Tags = withoutServerManagedTags(args.HiveName, v.UsrMtd.Tags)
+			currentHiveDataConfig[k] = SyncHiveData{Data: v.Data, UsrMtd: v.UsrMtd, etag: v.SysMtd.Etag, writeVersion: v.SysMtd.WriteVersion}
 		}
 		return nil
 	})
@@ -602,66 +547,6 @@ func (org *Organization) fetchHiveConfigData(args HiveArgs) (SyncHiveConfigData,
 		return nil, err
 	}
 	return currentHiveDataConfig, nil
-}
-
-func (org *Organization) updateHiveConfigData(ha HiveArgs, hd SyncHiveData) error {
-	hiveClient := NewHiveClient(org)
-
-	err := encodeDecodeHiveData(&hd.Data)
-	if err != nil {
-		return err
-	}
-
-	enabled := hd.UsrMtd.Enabled
-	expiry := hd.UsrMtd.Expiry
-	tags := hd.UsrMtd.Tags
-	comment := hd.UsrMtd.Comment
-	args := HiveArgs{
-		Key:          ha.Key,
-		PartitionKey: ha.PartitionKey,
-		HiveName:     ha.HiveName,
-		Data:         hd.Data,
-		Enabled:      &enabled,
-		Expiry:       &expiry,
-		Tags:         tags,
-		Comment:      &comment,
-	}
-
-	_, err = hiveClient.Update(args) // run actual update call
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (org *Organization) addHiveConfigData(ha HiveArgs, hd SyncHiveData) error {
-	hiveClient := NewHiveClient(org)
-
-	err := encodeDecodeHiveData(&hd.Data)
-	if err != nil {
-		return err
-	}
-
-	enabled := hd.UsrMtd.Enabled
-	expiry := hd.UsrMtd.Expiry
-	tags := hd.UsrMtd.Tags
-	comment := hd.UsrMtd.Comment
-	args := HiveArgs{
-		Key:          ha.Key,
-		PartitionKey: ha.PartitionKey,
-		HiveName:     ha.HiveName,
-		Data:         hd.Data,
-		Enabled:      &enabled,
-		Expiry:       &expiry,
-		Tags:         tags,
-		Comment:      &comment,
-	}
-
-	_, err = hiveClient.Add(args)
-	if err != nil {
-		return err
-	}
-	return nil
 }
 
 func (org *Organization) removeHiveConfigData(args HiveArgs) error {
@@ -678,6 +563,11 @@ func (org *Organization) removeHiveConfigData(args HiveArgs) error {
 // encodeDecodeHiveData ensures that any passed hiveData is properly
 // encoded using YamlV3 to handle json type of map[interface {}]interface{}
 func encodeDecodeHiveData(hd *map[string]interface{}) error {
+	// JSON-ready values must not pass through YAML: it converts json.Number
+	// to strings and may change a number before comparison or writing.
+	if _, err := json.Marshal(hd); err == nil {
+		return nil
+	}
 	out, err := yaml.Marshal(hd)
 	if err != nil {
 		return err
@@ -748,54 +638,42 @@ func (hd HiveData) AsSyncData() SyncHiveData {
 	}
 }
 
-// deferSyncRemovals reports whether a push that stops at the first failure
-// removes a hive's stale records only after every hive is written: the
-// workflow hives, and, when the push writes workflow policies, the hives a
-// policy uses outside them (its identity and
-// connection secrets, its AI agents). Removing one of those before the
-// policy that stops using it is written would leave the stored policy
-// granting a record that is gone if that write then fails.
-func deferSyncRemovals(hive string, opts SyncOptions) bool {
-	if isWorkflowHive(hive) {
-		return true
-	}
-	if !opts.SyncHives[WorkflowPolicyHive] && !opts.SyncHives[WorkflowConnectionHive] {
-		return false
-	}
-	return hive == "secret" || hive == "ai_agent"
-}
-
-// isCASSyncHive reports whether sync writes a hive's records as a
-// compare-and-swap on the version read with the listing used for the diff,
-// so a push never overwrites a concurrent change: the workflow hives
-// (sources a policy approves byte for byte, policies, and the shared records
-// policies use).
-func isCASSyncHive(hive string) bool {
-	return isWorkflowHive(hive)
-}
-
-// writeCASHive uses the diff baseline once, without retrying a mutation.
+// writeCASHive uses the listing baseline once. A nonmatching etag makes a
+// create fail if another writer got there first. Only pass a write version
+// when the listing advertised one.
 func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
-	if ha.PartitionKey != org.GetOID() {
-		return ErrWorkflowRequest
+	if ha.PartitionKey != org.GetOID() || ha.Key == "" || etag == "0" {
+		return errors.New("invalid hive write")
 	}
-	if ha.HiveName == WorkflowHive || ha.HiveName == WorkflowPolicyHive {
-		_, err := org.workflowVersionedCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.writeVersion, hd.UsrMtd)
+	if err := encodeDecodeHiveData(&hd.Data); err != nil {
 		return err
 	}
-	err := org.workflowCAS(context.Background(), ha.HiveName, ha.Key, hd.Data, etag, hd.UsrMtd)
-	if failure, ok := err.(*WorkflowError); ok && failure.Status == http.StatusOK && failure.Code == "invalid_response" {
-		// A malformed success can identify a different record. Matching
-		// content at the intended path cannot authenticate that response.
-		return err
+	if hd.UsrMtd.Tags == nil {
+		hd.UsrMtd.Tags = []string{}
 	}
-	if IsWorkflowOutcomeUnknown(err) {
-		stored, readErr := org.workflowRead(context.Background(), ha.HiveName, ha.Key)
-		if readErr == nil && stored.SysMtd.Etag != etag && workflowEqual(stored.Data, hd.Data) && workflowMetadataEqual(stored.UsrMtd, hd.UsrMtd) {
-			return nil
+	form := Dict{"usr_mtd": hd.UsrMtd}
+	target := "data"
+	if etag == "" {
+		etag = "create-only: the record must not exist"
+		compressed, err := compressedHiveData(hd.Data)
+		if err != nil {
+			return err
 		}
+		form["gzdata"] = compressed
+	} else if len(hd.Data) == 0 {
+		target = "mtd"
+	} else {
+		form["data"] = hd.Data
 	}
-	return err
+	form["etag"] = etag
+	if hd.writeVersion != "" {
+		form["expected_version"] = hd.writeVersion
+	}
+	_, err := NewHiveClient(org).set(ha, target, form)
+	if err != nil {
+		return fmt.Errorf("%s/%s: %w", ha.HiveName, ha.Key, err)
+	}
+	return nil
 }
 
 // removeStaleHiveRecords removes the records of a hive that the new

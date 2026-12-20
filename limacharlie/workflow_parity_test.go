@@ -19,14 +19,14 @@ import (
 
 func TestWorkflowPolicyParity(t *testing.T) {
 	policy := func(extra string) []byte {
-		return []byte(fmt.Sprintf(`{"version":2,"approved_artifact_sha256":%q,"bindings_sha256":%q,%s}`, oldArtifact, newArtifact, extra))
+		return []byte(fmt.Sprintf(`{"version":3,"package_sha256":%q,"profile":"default","profile_sha256":%q,%s}`, oldArtifact, newArtifact, extra))
 	}
 	for _, fields := range []string{
 		`"identity":"hive://secret/key","max_active":1000,"owner":"ops","operations":["sensor.get@1"]`,
 		`"inspect_seconds":60,"inspect_fields":["input.items.0.state"],"capture":{"fields":["input.value"],"retention_seconds":60,"required":false}`,
 		`"http_hosts":["example.test"],"connections":{"conn":{"host":"example.test","kind":"bearer","header":"","secret":"hive://secret/key"}}`,
 		`"extensions":["Case/Set.status"],"ai_agents":["agent"],"ai_max_budget_usd":0.01,"ai_max_steps":1,"private_actions":["isolate"]`,
-		`"monitor":{"failures":false,"slow_seconds":1},"require_tests":false,"max_starts_per_hour":10000`,
+		`"monitor":{"failures":false,"slow_seconds":1},"require_review":false,"max_starts_per_hour":10000`,
 	} {
 		raw := policy(fields)
 		p, e := ParseWorkflowPolicy(raw, testOID)
@@ -118,8 +118,7 @@ func TestWorkflowMutationSuccessEcho(t *testing.T) {
 		_, e = org.WorkflowCloseReadSession(ctx, wf.CloseReadSessionRequest{SessionID: oldArtifact, ExpectedRevision: "7", IdempotencyKey: "close"})
 		require.Equal(t, tc.ok, e == nil)
 		require.Equal(t, !tc.ok, IsWorkflowOutcomeUnknown(e))
-		r := testRelease(testOID, newArtifact)
-		r.State = state("approve")
+		r := wf.ReviewTarget{Workflow: "triage", Author: "apikey:writer", Reviewer: "user:reviewer", PackageSHA256: oldArtifact, ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, Review: state("approved")}
 		r.Revision = tc.revision
 		response = r
 		_, e = org.WorkflowAddReview(ctx, wf.AddReviewRequest{ReleaseSHA256: r.ReleaseSHA256, ProofSHA256: r.ProofSHA256, ExpectedRevision: "7", IdempotencyKey: "review", Decision: "approve"})
@@ -131,7 +130,7 @@ func TestWorkflowMutationSuccessEcho(t *testing.T) {
 	}
 }
 
-func TestWorkflowHiveAckAndNoOp(t *testing.T) {
+func TestWorkflowHiveAck(t *testing.T) {
 	for _, fault := range []string{"valid", "guid", "partition", "hive", "name", "empty", "same_version", "missing_version"} {
 		ack := WorkflowWriteReceipt{RecordID: RecordID{GUID: GlobalID(workflowTestOID(1)), Hive: HiveID{Name: WorkflowHive, Partition: PartitionID(testOID)}, Name: "triage"}, ETag: "etag", WriteVersion: "commit"}
 		switch fault {
@@ -155,26 +154,13 @@ func TestWorkflowHiveAckAndNoOp(t *testing.T) {
 		if fault == "same_version" {
 			etag, version = "e1", "v1"
 		}
-		_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", WorkflowCandidate{Version: 2, CandidateArtifactSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, etag, version, UsrMtd{})
+		_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", WorkflowCandidate{Version: 3, PackageSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, etag, version, UsrMtd{})
 		if fault == "valid" {
 			require.NoError(t, err)
 		} else {
 			require.True(t, IsWorkflowOutcomeUnknown(err))
 		}
 	}
-	f, stores, a := fleetFixture(t, 2)
-	s := stores[workflowTestOID(1)]
-	meta := UsrMtd{Enabled: true}
-	err := f.orgs[s.oid].WorkflowPinPolicy(t.Context(), "triage", s.after.Policy, a[s.oid], &meta)
-	require.NoError(t, err)
-	require.NotNil(t, s.policy.UsrMtd.Tags)
-	approval := a[s.oid]
-	approval.PolicyETag = s.policy.SysMtd.Etag
-	approval.ExpectedVersion = s.policy.SysMtd.WriteVersion
-	err = f.orgs[s.oid].WorkflowPinPolicy(t.Context(), "triage", s.after.Policy, approval, &meta)
-	require.NoError(t, err)
-	require.Equal(t, 1, s.writes)
-	require.Equal(t, 2, s.prepares)
 }
 
 func TestWorkflowVersionedCreateConflict(t *testing.T) {
@@ -282,7 +268,7 @@ func TestWorkflowLocalOriginAndInventory(t *testing.T) {
 	}
 }
 
-func TestWorkflowBoundTestAndProposedPolicy(t *testing.T) {
+func TestWorkflowBoundTest(t *testing.T) {
 	cases := []struct {
 		key   string
 		tier  bool
@@ -311,7 +297,5 @@ func TestWorkflowBoundTestAndProposedPolicy(t *testing.T) {
 		_, e := org.WorkflowTestPackage(t.Context(), in)
 		require.ErrorIs(t, e, ErrWorkflowRequest)
 	}
-	_, e := org.WorkflowPrepareRelease(t.Context(), wf.PrepareReleaseRequest{Workflow: "triage", ArtifactSHA256: oldArtifact, IdempotencyKey: "prepare", Profile: "default", PolicyEtag: "0", ProposedPolicy: wf.ProposedPolicy{Operations: []string{"invalid*"}}})
-	require.ErrorIs(t, e, ErrWorkflowRequest)
 	require.Equal(t, len(cases), calls)
 }

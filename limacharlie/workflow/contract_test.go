@@ -47,16 +47,31 @@ func TestVectors(t *testing.T) {
 		}
 	}
 }
+
+const testP = "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969"
+
 func TestPolicyInputs(t *testing.T) {
-	for _, etag := range []string{"0", "existing"} {
-		b, _ := json.Marshal(Object{"workflow": "example", "profile": "default", "artifact_sha256": Hash(nil), "policy_etag": etag, "proposed_policy": Object{"allow_manual": true, "operations": []string{"sensor.get@1"}}, "idempotency_key": "prepare"})
-		r, e := Decode[PrepareReleaseRequest](b)
-		if e != nil || !r.ProposedPolicy.AllowManual {
-			t.Fatal(e)
+	ok := `{"version":3,"package_sha256":"` + testP + `","profile":"default","profile_sha256":"` + testP + `","allow_manual":true,"operations":["sensor.get@1"]}`
+	if p, e := Decode[Policy]([]byte(ok)); e != nil || !p.AllowManual || p.Profile != "default" {
+		t.Fatal(e)
+	}
+	// v2 pins, require_tests and a missing version are refused.
+	for _, b := range []string{
+		`{"version":2,"approved_artifact_sha256":"` + testP + `","bindings_sha256":"` + testP + `"}`,
+		strings.Replace(ok, `"allow_manual":true`, `"require_tests":true`, 1),
+		strings.Replace(ok, `"version":3,`, ``, 1),
+		strings.Replace(ok, `"allow_manual":true`, `"allow_manual":null`, 1),
+	} {
+		if _, e := Decode[Policy]([]byte(b)); e == nil {
+			t.Fatal(b)
 		}
 	}
-	for _, b := range []string{`{"version":2}`, `{"approved_artifact_sha256":"pin"}`, `{"allow_manual":null}`, `{"sha256":""}`} {
-		if _, e := Decode[ProposedPolicy]([]byte(b)); e == nil {
+	w := `{"version":3,"package_sha256":"` + testP + `","profiles":{"default":{"config":{"x":1},"connections":{"okta":"okta-prod"}}}}`
+	if _, e := Decode[WorkflowRecord]([]byte(w)); e != nil {
+		t.Fatal(e)
+	}
+	for _, b := range []string{`{"version":3,"package_sha256":"` + testP + `","profiles":{}}`, `{"version":2,"candidate_artifact_sha256":"` + testP + `","profiles":{"a":{}}}`} {
+		if _, e := Decode[WorkflowRecord]([]byte(b)); e == nil {
 			t.Fatal(b)
 		}
 	}
@@ -72,9 +87,9 @@ func TestStrictEncoding(t *testing.T) {
 		t.Fatal("base64")
 	}
 }
-func TestProposedPolicyRoundTrip(t *testing.T) {
-	b := []byte(`{"inspect_seconds":0,"dr_rules":[],"operations":[],"activity_classes":[],"connections":{},"targets":{},"limits":{},"monitor":{"failures":false,"slow_seconds":1},"capture":{"fields":["activity.log"],"retention_seconds":60,"required":false}}`)
-	x, e := Decode[ProposedPolicy](b)
+func TestPolicyRoundTrip(t *testing.T) {
+	b := []byte(`{"version":3,"package_sha256":"` + testP + `","profile":"p","profile_sha256":"` + testP + `","inspect_seconds":0,"dr_rules":[],"operations":[],"activity_classes":[],"connections":{},"targets":{},"limits":{},"monitor":{"failures":false,"slow_seconds":1},"capture":{"fields":["activity.log"],"retention_seconds":60,"required":false}}`)
+	x, e := Decode[Policy](b)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,8 +158,8 @@ func TestCurrentReleaseDiscoveryContract(t *testing.T) {
 
 func TestConnectionPresence(t *testing.T) {
 	for _, optional := range []string{"", `,"header":""`, `,"token_url":""`, `,"header":"","token_url":""`} {
-		raw := []byte(`{"connections":{"demo":{"host":"example.test","secret":"hive://secret/demo","kind":"bearer"` + optional + `}}}`)
-		var p ProposedPolicy
+		raw := []byte(`{"version":3,"package_sha256":"` + testP + `","profile":"p","profile_sha256":"` + testP + `","connections":{"demo":{"host":"example.test","secret":"hive://secret/demo","kind":"bearer"` + optional + `}}}`)
+		var p Policy
 		if err := json.Unmarshal(raw, &p); err != nil {
 			t.Fatal(err)
 		}

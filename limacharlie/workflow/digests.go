@@ -1,0 +1,190 @@
+package workflow
+
+import (
+	"slices"
+	"strings"
+)
+
+// Portable digests that SDKs, the CLI and the console compute offline. Each
+// is SHA-256 over RFC 8785 bytes of a domain-separated array. vectors.json
+// carries independent conformance vectors for every function here.
+
+const SourceFormat = "limacharlie.workflow-source"
+
+// LiveControls are policy fields checked live at admission. They never change
+// the frozen release, so they are outside the intent digest.
+var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "owner", "monitor"}
+
+// PackageID returns P, the portable source package ID: SHA-256 of
+// ["wf.source.v1", SourceFormat, entries] with entries sorted by role, path and
+// sha256 (bytewise). Every manifest source file is a "source" entry with its
+// project-relative path. project, lock, pylock and suite appear exactly once
+// with an empty path, and each locked wheel is one "wheel" entry with an empty
+// path. A file that plays two roles appears once per role.
+func PackageID(entries []SourceEntry) (string, error) {
+	sorted, err := SortSourceEntries(entries)
+	if err != nil {
+		return "", err
+	}
+	return Digest([]any{"wf.source.v1", SourceFormat, sorted})
+}
+
+// SortSourceEntries validates and sorts the entries without hashing them.
+func SortSourceEntries(entries []SourceEntry) ([]SourceEntry, error) {
+	if len(entries) == 0 || len(entries) > 2184 {
+		return nil, Invalid
+	}
+	counts := map[string]int{}
+	for _, e := range entries {
+		if !hexDigest(e.SHA256) {
+			return nil, Invalid
+		}
+		switch e.Role {
+		case "source":
+			if !validSourcePath(e.Path) {
+				return nil, Invalid
+			}
+		case "project", "lock", "pylock", "suite", "wheel":
+			if e.Path != "" {
+				return nil, Invalid
+			}
+		default:
+			return nil, Invalid
+		}
+		counts[e.Role]++
+	}
+	for _, role := range []string{"project", "lock", "pylock", "suite"} {
+		if counts[role] != 1 {
+			return nil, Invalid
+		}
+	}
+	if counts["source"] < 1 || counts["source"] > 2048 || counts["wheel"] > 128 {
+		return nil, Invalid
+	}
+	out := slices.Clone(entries)
+	slices.SortFunc(out, func(a, b SourceEntry) int {
+		if c := strings.Compare(a.Role, b.Role); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SHA256, b.SHA256)
+	})
+	for i := 1; i < len(out); i++ {
+		a, b := out[i-1], out[i]
+		// A source path names one file; a wheel digest names one wheel.
+		if a.Role == b.Role && (a.Role == "source" && a.Path == b.Path || a.Role == "wheel" && a.SHA256 == b.SHA256) {
+			return nil, Invalid
+		}
+	}
+	return out, nil
+}
+
+func hexDigest(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validSourcePath(p string) bool {
+	if p == "" || len(p) > 256 || strings.ContainsAny(p, "\\\x00") || !validUnicode([]byte(p)) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// ProfileDigest returns profile_sha256 for one profile object of a v3
+// workflow record: SHA-256 of ["wf.profile.v1", profile] where top-level
+// members whose value is an empty object are removed. config is hashed
+// exactly (its false, zero and empty values are significant).
+func ProfileDigest(raw []byte) (string, error) {
+	if err := Validate("Profile", raw); err != nil {
+		return "", Invalid
+	}
+	v, err := Parse(raw)
+	if err != nil {
+		return "", Invalid
+	}
+	obj, ok := v.(Object)
+	if !ok {
+		return "", Invalid
+	}
+	for k, x := range obj {
+		if m, ok := x.(Object); ok && len(m) == 0 {
+			delete(obj, k)
+		}
+	}
+	return Digest([]any{"wf.profile.v1", obj})
+}
+
+// PolicyIntent returns the intent digest of a v3 workflow_policy record:
+// SHA-256 of ["wf.policy.intent.v1", N(policy)]. N removes the LiveControls
+// members, then recursively removes object members whose value is false, 0,
+// "", [] or an object that is empty after normalization. Array elements are
+// kept in order. Equal intent selects the same frozen release.
+func PolicyIntent(raw []byte) (string, error) {
+	if err := Validate("Policy", raw); err != nil {
+		return "", Invalid
+	}
+	v, err := Parse(raw)
+	if err != nil {
+		return "", Invalid
+	}
+	obj, ok := v.(Object)
+	if !ok {
+		return "", Invalid
+	}
+	for _, k := range LiveControls {
+		delete(obj, k)
+	}
+	return Digest([]any{"wf.policy.intent.v1", normalizeIntent(obj)})
+}
+
+func normalizeIntent(v any) any {
+	switch t := v.(type) {
+	case Object:
+		out := Object{}
+		for k, x := range t {
+			x = normalizeIntent(x)
+			if !emptyIntent(x) {
+				out[k] = x
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, len(t))
+		for i, x := range t {
+			out[i] = normalizeIntent(x)
+		}
+		return out
+	}
+	return v
+}
+
+func emptyIntent(v any) bool {
+	switch t := v.(type) {
+	case bool:
+		return !t
+	case float64:
+		return t == 0
+	case string:
+		return t == ""
+	case []any:
+		return len(t) == 0
+	case Object:
+		return len(t) == 0
+	}
+	return v == nil
+}

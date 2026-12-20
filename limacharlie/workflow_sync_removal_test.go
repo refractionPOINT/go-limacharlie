@@ -10,38 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestWorkflowPolicyRecordReferences(t *testing.T) {
-	for name, data := range map[string]map[string]interface{}{
-		"json": {
-			"shared_connections": map[string]interface{}{"a": "c1", "b": "c2"},
-			"tables":             map[string]interface{}{"t1": "read"},
-			"require_tests":      true,
-			"ai_agents":          []interface{}{"ag"},
-			"identity":           "hive://secret/id",
-		},
-		"yaml": {
-			"shared_connections": map[interface{}]interface{}{"a": "c1", "b": "c2"},
-			"tables":             map[interface{}]interface{}{"t1": "read"},
-			"require_tests":      true,
-			"ai_agents":          []string{"ag"},
-			"identity":           "hive://secret/id",
-		},
-	} {
-		require.Equal(t, []string{
-			"ai_agent/ag", "secret/id",
-			WorkflowHive + "/inv", WorkflowConnectionHive + "/c1", WorkflowConnectionHive + "/c2",
-			WorkflowLibraryHive + "/inv", WorkflowTableHive + "/t1",
-		}, recordReferences(WorkflowPolicyHive, "inv", data), name)
-	}
-	// Without require_tests the tests record is not used; malformed fields
-	// name nothing.
-	require.Equal(t, []string{WorkflowHive + "/inv"}, recordReferences(WorkflowPolicyHive, "inv", map[string]interface{}{
-		"require_tests": false, "shared_connections": []interface{}{"x"}, "tables": "t", "ai_agents": map[string]interface{}{"a": "b"},
-	}))
-	// Only a policy names records by plain slug.
-	require.Empty(t, recordReferences(WorkflowHive, "inv", map[string]interface{}{"shared_connections": map[string]interface{}{"a": "c"}}))
-}
-
 // Requests that carry caller values never print them when formatted.
 func TestWorkflowRequestValuesRedacted(t *testing.T) {
 	const secretValue = "do-not-log-me"

@@ -335,7 +335,7 @@ func TestSyncPushContinueForcedRemovalAcrossHives(t *testing.T) {
 		"key": {Data: Dict{"secret": "s"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	ms.HiveStore["external_adapter/"+testOID] = map[string]HiveData{
-		"x": {Data: Dict{"src": "hive://cloud_sensor/old", "auth": "hive://secret/key"}, UsrMtd: UsrMtd{Enabled: true}},
+		"x": {SysMtd: SysMtd{Etag: "listed"}, Data: Dict{"src": "hive://cloud_sensor/old", "auth": "hive://secret/key"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	log := &hiveReplyLog{}
 	log.install(ms, []string{"secret", "cloud_sensor", "external_adapter"}, func(method, hive, key string) (int, string) {
@@ -413,7 +413,7 @@ func TestSyncPushContinueRemovalKeepsWhatAStayingRecordUses(t *testing.T) {
 		"z": {Data: Dict{"n": "z"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	ms.HiveStore["external_adapter/"+testOID] = map[string]HiveData{
-		"x": {Data: Dict{"src": "hive://cloud_sensor/a"}, UsrMtd: UsrMtd{Enabled: true}},
+		"x": {SysMtd: SysMtd{Etag: "listed"}, Data: Dict{"src": "hive://cloud_sensor/a"}, UsrMtd: UsrMtd{Enabled: true}},
 	}
 	hives := []string{"lookup", "secret", "dr-general", "cloud_sensor", "external_adapter"}
 	log := &hiveReplyLog{}
@@ -531,7 +531,7 @@ func TestSyncPushContinueForcedRemovals(t *testing.T) {
 	ms, org := setupMock(t)
 	ms.HiveStore["cloud_sensor/"+testOID] = map[string]HiveData{
 		// a-user stays (its update is refused) and its stored version uses y-used.
-		"a-user":   {Data: Dict{"src": "hive://cloud_sensor/y-used"}, UsrMtd: UsrMtd{Enabled: true}},
+		"a-user":   {SysMtd: SysMtd{Etag: "listed"}, Data: Dict{"src": "hive://cloud_sensor/y-used"}, UsrMtd: UsrMtd{Enabled: true}},
 		"y-used":   {Data: Dict{"n": "y"}, UsrMtd: UsrMtd{Enabled: true}},
 		"stuck":    {Data: Dict{"n": "stuck"}, UsrMtd: UsrMtd{Enabled: true}},
 		"gone":     {Data: Dict{"n": "gone"}, UsrMtd: UsrMtd{Enabled: true}},
@@ -635,4 +635,45 @@ func TestRecordReferences(t *testing.T) {
 		"detect": Dict{"resource": "hive://lookup/l"}, "respond": []interface{}{map[string]interface{}{"k": "[[hive://secret/s]]"}},
 		"self": "hive://dr-general/r",
 	}))
+}
+
+func TestHiveTypedRefusals(t *testing.T) {
+	const refusal = `{"error_code":"unprocessable","reason_code":"BAD_VALUE","field":"config.name","retryable":false}`
+	for _, hive := range []string{"cloud_sensor", WorkflowPolicyHive} {
+		ms, org := setupMock(t)
+		log := &hiveReplyLog{}
+		log.install(ms, []string{hive}, func(_, _, key string) (int, string) {
+			if key == "bad" {
+				return 422, refusal
+			}
+			return 0, ""
+		})
+		cfg := OrgConfig{Version: 3, Hives: orgSyncHives{hive: {"bad": {Data: Dict{"value": "x"}}, "good": {Data: Dict{"value": "y"}}}}}
+		opts := continueOpts(hive)
+		_, report, err := org.SyncPushWithReport(cfg, opts)
+		require.NoError(t, err)
+		require.Len(t, report.Refused, 1)
+		details := APIErrorDetails{ErrorCode: "unprocessable", ReasonCode: "BAD_VALUE", Field: "config.name"}
+		require.Equal(t, details, report.Refused[0].APIErrorDetails)
+		require.Equal(t, "BAD_VALUE", report.Refused[0].Code)
+		require.Contains(t, ms.HiveStore[hive+"/"+testOID], "good")
+		opts.ContinuePastRefusedRecords = false
+		_, err = org.SyncPush(cfg, opts)
+		var rest RESTError
+		require.ErrorAs(t, err, &rest)
+		require.Equal(t, details, rest.APIErrorDetails)
+		require.ErrorContains(t, err, hive+"/bad")
+		ms.CustomHandlers["/v1/hive"] = func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"responses":[` + refusal + `,{"data":{"ok":true}}]}`))
+		}
+		batch := NewHiveClient(org).NewBatchOperations()
+		for _, key := range []RecordName{"bad", "good"} {
+			batch.SetRecord(RecordID{Hive: HiveID{Name: hive, Partition: testOID}, Name: key}, ConfigRecordMutation{Data: Dict{"value": "x"}})
+		}
+		rows, err := batch.Execute()
+		require.NoError(t, err)
+		require.Len(t, rows, 2)
+		require.Equal(t, details, rows[0].APIErrorDetails)
+		require.Equal(t, true, rows[1].Data["ok"])
+	}
 }

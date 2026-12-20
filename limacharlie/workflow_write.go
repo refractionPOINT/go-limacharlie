@@ -22,12 +22,6 @@ func validWorkflowWriteVersion(v string) bool {
 	return len(v) > 0 && len(v) <= 128 && utf8.ValidString(v)
 }
 
-func workflowReceiptMatches(r *WorkflowWriteReceipt, h *HiveData, hive, oid string) bool {
-	return r != nil && h != nil && validWorkflowWriteVersion(r.WriteVersion) && r.RecordID.Hive.Name == hive &&
-		string(r.RecordID.Hive.Partition) == oid && string(r.RecordID.GUID) == h.SysMtd.GUID &&
-		r.ETag == h.SysMtd.Etag && r.WriteVersion == h.SysMtd.WriteVersion
-}
-
 func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name string, data any, etag, version string, mtd UsrMtd) (*WorkflowWriteReceipt, error) {
 	if (hive != WorkflowHive && hive != WorkflowPolicyHive) || !ValidWorkflowName(name) || etag == "0" ||
 		(etag == "" && version != "") || (etag != "" && !validWorkflowWriteVersion(version)) {

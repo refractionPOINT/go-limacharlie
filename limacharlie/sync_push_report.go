@@ -25,11 +25,8 @@ import (
 // removed (RECORD_NOT_FOUND) counts as removed.
 //
 // A record that depends on a record refused or skipped earlier in the push is
-// not written either, and is reported as skipped. The dependencies sync knows
-// are:
-//   - a workflow_policy record names records by plain slug (see
-//     workflowPolicyReferences);
-//   - any hive record names another one with a `hive://<hive>/<key>` string.
+// not written either, and is reported as skipped. Sync recognizes explicit
+// hive://<hive>/<key> references in any record.
 //
 // Hives are applied in KnownHives order, which puts the records that others
 // use first, so the record used is usually reached before the one using it;
@@ -56,6 +53,7 @@ const (
 
 // SyncRefusedRecord is a hive record the API refused to write or remove.
 type SyncRefusedRecord struct {
+	APIErrorDetails
 	Hive string `json:"hive"`
 	Key  string `json:"key"`
 	// Operation is SyncRecordAdd, SyncRecordUpdate or SyncRecordRemove.
@@ -183,13 +181,15 @@ func (s *syncPushState) hold(hive, key string, stored *SyncHiveData) {
 	}
 }
 
-func (s *syncPushState) refuse(hive, key, operation, code, msg string, stored *SyncHiveData) {
+func (s *syncPushState) refuse(hive, key, operation, code, msg string, stored *SyncHiveData, err error) {
 	id := hive + "/" + key
 	if s.held[id] {
 		return // a record is reported once
 	}
 	s.hold(hive, key, stored)
-	s.report.Refused = append(s.report.Refused, SyncRefusedRecord{Hive: hive, Key: key, Operation: operation, Code: code, Error: msg})
+	var rest RESTError
+	errors.As(err, &rest)
+	s.report.Refused = append(s.report.Refused, SyncRefusedRecord{APIErrorDetails: rest.APIErrorDetails, Hive: hive, Key: key, Operation: operation, Code: code, Error: msg})
 }
 
 func (s *syncPushState) skip(hive, key, operation string, dependsOn []string, stored *SyncHiveData) {
@@ -234,90 +234,12 @@ func (s *syncPushState) heldUsers(hive, key string) []string {
 // hive://<hive>/<key>.
 var hiveRefRe = regexp.MustCompile(`hive://([A-Za-z0-9_.-]+)/([^\s"'\x60/\[\]{}(),]+)`)
 
-// eachEntry calls fn for each key/value of a mapping, whatever form the
-// configuration decoded it to (JSON, YAML or Dict).
-func eachEntry(v interface{}, fn func(k string, v interface{})) {
-	switch m := v.(type) {
-	case map[string]interface{}:
-		for k, e := range m {
-			fn(k, e)
-		}
-	case Dict:
-		for k, e := range m {
-			fn(k, e)
-		}
-	case map[string]string:
-		for k, e := range m {
-			fn(k, e)
-		}
-	case map[interface{}]interface{}:
-		for k, e := range m {
-			if s, ok := k.(string); ok {
-				fn(s, e)
-			}
-		}
-	}
-}
-
-// workflowPolicyReferences returns the records a workflow_policy record uses
-// by plain name rather than hive://: the workflow source it approves (same
-// key), its shared connections, tables, the tests record when it requires
-// tests (same key), and its AI agents. Fields of the wrong shape are ignored:
-// the hive refuses such a policy anyway.
-func workflowPolicyReferences(key string, data map[string]interface{}) []string {
-	var out []string
-	if ValidWorkflowName(key) {
-		out = append(out, WorkflowHive+"/"+key)
-	}
-	field := func(name string) (interface{}, bool) {
-		v, ok := data[name]
-		return v, ok && v != nil
-	}
-	slugRef := func(hive string, v interface{}) {
-		if s, ok := v.(string); ok && ValidWorkflowName(s) {
-			out = append(out, hive+"/"+s)
-		}
-	}
-	if v, ok := field("shared_connections"); ok {
-		eachEntry(v, func(_ string, slug interface{}) { slugRef(WorkflowConnectionHive, slug) })
-	}
-	if v, ok := field("tables"); ok {
-		eachEntry(v, func(slug string, _ interface{}) { slugRef(WorkflowTableHive, slug) })
-	}
-	if v, ok := field("require_tests"); ok {
-		if b, isBool := v.(bool); isBool && b && ValidWorkflowName(key) {
-			out = append(out, WorkflowLibraryHive+"/"+key)
-		}
-	}
-	if v, ok := field("ai_agents"); ok {
-		switch l := v.(type) {
-		case []interface{}:
-			for _, e := range l {
-				slugRef("ai_agent", e)
-			}
-		case []string:
-			for _, e := range l {
-				slugRef("ai_agent", e)
-			}
-		}
-	}
-	return out
-}
-
-// recordReferences returns, as "<hive>/<key>" sorted and without duplicates,
-// the records that record hive/key uses: what a workflow_policy record names
-// by plain slug (workflowPolicyReferences), and every hive://<hive>/<key> its
-// data names. A record never depends on itself.
+// recordReferences returns sorted, unique hive:// references excluding self.
 func recordReferences(hive, key string, data map[string]interface{}) []string {
 	seen := map[string]bool{}
 	add := func(ref string) {
 		if ref != hive+"/"+key {
 			seen[ref] = true
-		}
-	}
-	if hive == WorkflowPolicyHive {
-		for _, ref := range workflowPolicyReferences(key, data) {
-			add(ref)
 		}
 	}
 	var walk func(v interface{})
@@ -404,17 +326,25 @@ func recordRefusal(err error) (code string, msg string, ok bool) {
 		return "", "", false
 	}
 	var body struct {
-		Error     *string `json:"error"`
-		ErrorCode string  `json:"error_code"`
-		Retry     *bool   `json:"retry"`
+		Error *string `json:"error"`
+		APIErrorDetails
+		Retry *bool `json:"retry"`
 	}
-	if json.Unmarshal([]byte(restErr.body), &body) != nil || body.Error == nil {
+	if json.Unmarshal([]byte(restErr.body), &body) != nil || body.Retryable || (body.Error == nil && (body.ErrorCode == "" || body.ReasonCode == "")) {
 		return "", "", false
 	}
 	if body.Retry != nil && *body.Retry {
 		return "", "", false
 	}
-	msg = strings.TrimSpace(*body.Error)
+	if body.Error != nil {
+		msg = strings.TrimSpace(*body.Error)
+	}
+	if body.ErrorCode != "" && body.ReasonCode != "" {
+		if msg == "" {
+			msg = body.ErrorCode
+		}
+		return body.ReasonCode, msg, true
+	}
 	if body.ErrorCode != "" {
 		// The hive's validation envelope: {"error_code", "error", "path"}.
 		return body.ErrorCode, msg, true

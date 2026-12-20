@@ -94,14 +94,14 @@ func workflowSlots(files []wf.UploadFile, upload wf.Upload) error {
 // UploadWorkflowBlobs validates the entire inventory before sending any
 // bytes. Slots are private capabilities. Use a separate, cookie-free client.
 // A create-only PUT returning 412 yields slot_exists. This does not verify
-// the stored bytes. Request a fresh upload or use WorkflowPublishPackage
+// the stored bytes. Request a fresh upload or use Publish
 // to resume publication with mandatory server verification.
 func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte) error {
 	return uploadWorkflowBlobs(ctx, files, upload, blobs, false)
 }
 
 // Only publication with a service-issued create-only slot can continue from
-// 412. The subsequent create_build must Seal every slot before enqueueing.
+// 412. The subsequent compile_project must Seal every slot before enqueueing.
 func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte, seal bool) error {
 	if ctx == nil || workflowSlots(files, upload) != nil {
 		return ErrWorkflowRequest
@@ -178,9 +178,9 @@ func workflowWheels(raw []byte) ([]wf.Blob, error) {
 
 // workflowBundle walks the compiler's exact closure. It never imports code,
 // executes a suite, resolves dependencies or opens files named by a manifest.
-func workflowBundle(m wf.Manifest, publishing bool, fetch func(wf.Blob) ([]byte, error)) ([]wf.UploadFile, map[string][]byte, wf.CreateBuildRequest, error) {
-	var build wf.CreateBuildRequest
-	bad := func(err error) ([]wf.UploadFile, map[string][]byte, wf.CreateBuildRequest, error) {
+func workflowBundle(m wf.Manifest, publishing bool, fetch func(wf.Blob) ([]byte, error)) ([]wf.UploadFile, map[string][]byte, wf.CompileProjectRequest, error) {
+	var build wf.CompileProjectRequest
+	bad := func(err error) ([]wf.UploadFile, map[string][]byte, wf.CompileProjectRequest, error) {
 		return nil, nil, build, err
 	}
 	raw, err := wf.Canonical(m)
@@ -191,7 +191,7 @@ func workflowBundle(m wf.Manifest, publishing bool, fetch func(wf.Blob) ([]byte,
 	if err != nil {
 		return bad(ErrWorkflowRequest)
 	}
-	build = wf.CreateBuildRequest{SourceTreeSHA256: wf.Hash(tree), RuntimeID: m.Runtime.ID, PlanSHA256: m.Plan.SHA256, LockSHA256: m.Lock.SHA256, SourceMapSHA256: m.SourceMap.SHA256, SuiteSHA256: m.Suite.SHA256}
+	build = wf.CompileProjectRequest{SourceTreeSHA256: wf.Hash(tree), RuntimeID: m.Runtime.ID, LockSHA256: m.Lock.SHA256, SuiteSHA256: m.Suite.SHA256}
 	blobs := map[string][]byte{build.SourceTreeSHA256: tree}
 	files := []wf.UploadFile{{Kind: "tree", SHA256: build.SourceTreeSHA256, Size: uint64(len(tree))}}
 	add := func(k string, b wf.Blob) {
@@ -308,9 +308,46 @@ func workflowBundle(m wf.Manifest, publishing bool, fetch func(wf.Blob) ([]byte,
 	return files, blobs, build, nil
 }
 
-// WorkflowPublishPackage uploads an offline build and its exact locked wheels.
-// The returned build is asynchronous. Verify its final artifact before use.
-func (org *Organization) WorkflowPublishPackage(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string) (*wf.Build, error) {
+// PackageSHA256 hashes the complete source inventory offline. Include a
+// source entry for each manifest file, plus project, lock, pylock, suite
+// and each locked wheel. Only source entries have a path.
+func PackageSHA256(files []wf.SourceEntry) (string, error) { return wf.PackageID(files) }
+
+// ProfileSHA256 returns the portable digest of a single candidate profile.
+func ProfileSHA256(profile wf.Profile) (string, error) {
+	b, err := wf.Canonical(profile)
+	if err != nil {
+		return "", err
+	}
+	return wf.ProfileDigest(b)
+}
+
+// workflowSourceInventory excludes local compiler outputs. The tree is
+// uploaded but only its individual source files participate in the digest.
+func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.UploadFile, string, error) {
+	var entries []wf.SourceEntry
+	for _, f := range source {
+		entries = append(entries, wf.SourceEntry{Role: "source", Path: f.Path, Size: f.Blob.Size, SHA256: f.Blob.SHA256})
+	}
+	var inputs []wf.UploadFile
+	for _, f := range files {
+		switch f.Kind {
+		case "plan", "source_map":
+			continue
+		case "source", "tree":
+		default:
+			entries = append(entries, wf.SourceEntry{Role: f.Kind, Size: f.Size, SHA256: f.SHA256})
+		}
+		inputs = append(inputs, f)
+	}
+	digest, err := PackageSHA256(entries)
+	return inputs, digest, err
+}
+
+// Publish uploads all source inputs and locked wheels once for the specified
+// regional targets, then waits for verification. Omit targets for this org.
+// Use a context deadline. On polling failure the last build is returned too.
+func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
 	}
@@ -339,7 +376,11 @@ func (org *Organization) WorkflowPublishPackage(ctx context.Context, b wf.Bundle
 			return nil, ErrWorkflowRequest
 		}
 	}
-	upload, err := org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, IdempotencyKey: key})
+	files, digest, err := workflowSourceInventory(b.Manifest.Source, files)
+	if err != nil {
+		return nil, err
+	}
+	upload, err := org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, Targets: targets, IdempotencyKey: key})
 	if err != nil {
 		return nil, err
 	}
@@ -347,14 +388,46 @@ func (org *Organization) WorkflowPublishPackage(ctx context.Context, b wf.Bundle
 		return nil, err
 	}
 	build.UploadID = upload.UploadID
-	build.IdempotencyKey = wf.Hash([]byte("build/" + key))
-	result, err := org.WorkflowCreateBuild(ctx, build)
+	build.IdempotencyKey = wf.Hash([]byte("compile/" + key))
+	result, err := org.WorkflowCompileProject(ctx, build)
 	if failure, ok := err.(*WorkflowError); ok && failure.Unknown {
 		failure.BuildRequest = &build
-		failure.Operation = "create_build"
+		failure.Operation = "compile_project"
 		failure.IdempotencyKey = build.IdempotencyKey
 	}
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	return org.waitForPublication(ctx, result, digest)
+}
+
+func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build, digest string) (*wf.Build, error) {
+	for delay := time.Duration(0); ; {
+		if build.PackageSHA256 != digest {
+			return build, &WorkflowError{Code: "package_mismatch"}
+		}
+		switch build.State {
+		case "verified", "completed":
+			if build.ArtifactSHA256 == "" {
+				return build, ErrWorkflowIncomplete
+			}
+			return build, nil
+		case "failed", "cancelled":
+			return build, &WorkflowError{Code: "build_" + build.State}
+		case "queued", "building", "testing":
+		default:
+			return build, &WorkflowError{Code: "invalid_response"}
+		}
+		if err := waitForRetry(ctx, delay); err != nil {
+			return build, err
+		}
+		next, err := org.WorkflowGetBuild(ctx, wf.GetBuildRequest{BuildID: build.BuildID})
+		if err != nil {
+			return build, err
+		}
+		build = next
+		delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
+	}
 }
 
 func workflowChunk(off, size uint64, data []byte, eof bool, hash string) bool {
@@ -426,27 +499,4 @@ func (org *Organization) WorkflowDownloadEvidence(ctx context.Context, export wf
 		}
 		return *c, nil
 	})
-}
-
-// WorkflowInstallPackage uses distinct source and destination principals.
-// A queued import is not an installation receipt. Read it on the destination.
-func (org *Organization) WorkflowInstallPackage(ctx context.Context, source *Organization, artifact, key string) (*wf.Transfer, error) {
-	if org == nil || org.client == nil || source == nil || source.client == nil || source == org || !workflowText(key, 128) {
-		return nil, ErrWorkflowRequest
-	}
-	offer, err := source.WorkflowExportPackage(ctx, wf.ExportPackageRequest{ArtifactSHA256: artifact, TargetOID: org.GetOID(), IdempotencyKey: key})
-	if err != nil {
-		return nil, err
-	}
-	if offer.State != "offered" || offer.ExpiresAtMS <= uint64(time.Now().UnixMilli()) {
-		return nil, ErrWorkflowIncomplete
-	}
-	result, err := org.WorkflowImportPackage(ctx, wf.ImportPackageRequest{ArtifactSHA256: artifact, SourceOID: source.GetOID(), TransferID: offer.TransferID, IdempotencyKey: wf.Hash([]byte("import/" + key))})
-	if err != nil {
-		return offer, err
-	}
-	if result.ExpiresAtMS != offer.ExpiresAtMS || result.State != "queued" && result.State != "completed" {
-		return offer, &WorkflowError{Code: "invalid_response", Unknown: true}
-	}
-	return result, nil
 }

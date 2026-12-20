@@ -646,6 +646,10 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 		r.URL.RawQuery = rawQuery
 	}
 
+	if request.noAmbiguousRetry {
+		// A 307/308 must not cause net/http to replay a mutation.
+		r.GetBody = nil
+	}
 	resp, err := c.httpClient.Do(r)
 	if err != nil {
 		return 0, err
@@ -665,6 +669,7 @@ func (c *Client) request(ctx context.Context, verb string, path string, request 
 		restErr := NewRESTError(fmt.Sprintf("%s: %s", resp.Status, errorStr))
 		restErr.status = resp.StatusCode
 		restErr.body = errorStr
+		_ = json.Unmarshal([]byte(errorStr), &restErr.APIErrorDetails)
 		return resp.StatusCode, restErr
 	}
 

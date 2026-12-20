@@ -498,6 +498,7 @@ type Class struct {
 type Error struct {
 	ErrorCode    string `json:"error_code"`
 	ReasonCode   string `json:"reason_code,omitempty"`
+	Field        string `json:"field,omitempty"`
 	Retryable    bool   `json:"retryable"`
 	RetryAfterMS uint64 `json:"retry_after_ms,omitempty"`
 }
@@ -529,15 +530,17 @@ type Slot struct {
 	URL    string `json:"url"`
 }
 type Upload struct {
-	UploadID    string `json:"upload_id"`
-	ExpiresAtMS uint64 `json:"expires_at_ms"`
-	Slots       []Slot `json:"slots"`
+	UploadID    string   `json:"upload_id"`
+	ExpiresAtMS uint64   `json:"expires_at_ms"`
+	Slots       []Slot   `json:"slots"`
+	Targets     []string `json:"targets,omitempty"`
 }
 type Build struct {
 	BuildID         string       `json:"build_id"`
 	State           string       `json:"state"`
 	Revision        string       `json:"revision"`
 	ArtifactSHA256  string       `json:"artifact_sha256,omitempty"`
+	PackageSHA256   string       `json:"package_sha256,omitempty"`
 	Diagnostics     []Diagnostic `json:"diagnostics,omitempty"`
 	InventorySHA256 string       `json:"inventory_sha256,omitempty"`
 }
@@ -597,7 +600,9 @@ type ReleaseGate struct {
 type ReleaseSummary struct {
 	Workflow       string   `json:"workflow"`
 	ReleaseSHA256  string   `json:"release_sha256"`
+	PackageSHA256  string   `json:"package_sha256"`
 	ArtifactSHA256 string   `json:"artifact_sha256"`
+	IntentSHA256   string   `json:"intent_sha256"`
 	BindingsSHA256 string   `json:"bindings_sha256"`
 	ProofSHA256    string   `json:"proof_sha256"`
 	Revision       string   `json:"revision"`
@@ -607,7 +612,7 @@ type ReleaseSummary struct {
 	Review         string   `json:"review"`
 	CanReview      bool     `json:"can_review"`
 	Blockers       []string `json:"blockers"`
-	PreparedMS     uint64   `json:"prepared_ms"`
+	FrozenMS       uint64   `json:"frozen_ms"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -615,7 +620,9 @@ type ReleasePage struct {
 }
 type ReleaseDetails struct {
 	ReleaseSHA256  string          `json:"release_sha256"`
+	PackageSHA256  string          `json:"package_sha256"`
 	ArtifactSHA256 string          `json:"artifact_sha256"`
+	IntentSHA256   string          `json:"intent_sha256"`
 	BindingsSHA256 string          `json:"bindings_sha256"`
 	ProofSHA256    string          `json:"proof_sha256"`
 	Revision       string          `json:"revision"`
@@ -623,10 +630,44 @@ type ReleaseDetails struct {
 	Author         string          `json:"author"`
 	Config         Object          `json:"config"`
 	Tested         bool            `json:"tested"`
-	TestBuildID    string          `json:"test_build_id,omitempty"`
 	Bindings       []BindingDetail `json:"bindings"`
 	Gate           ReleaseGate     `json:"gate"`
 	Cursor         string          `json:"cursor,omitempty"`
+}
+type ReviewTarget struct {
+	Workflow      string `json:"workflow"`
+	ReleaseSHA256 string `json:"release_sha256"`
+	PackageSHA256 string `json:"package_sha256"`
+	ProofSHA256   string `json:"proof_sha256"`
+	Revision      string `json:"revision"`
+	Author        string `json:"author"`
+	Reviewer      string `json:"reviewer,omitempty"`
+	Review        string `json:"review"`
+	CanReview     bool   `json:"can_review"`
+}
+type ActivationStatus struct {
+	Workflow      string `json:"workflow"`
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	ReleaseSHA256 string `json:"release_sha256,omitempty"`
+	IntentSHA256  string `json:"intent_sha256,omitempty"`
+	PackageSHA256 string `json:"package_sha256,omitempty"`
+	Author        string `json:"author,omitempty"`
+	Revision      string `json:"revision,omitempty"`
+}
+type ActivationStatusPage struct {
+	Items  []ActivationStatus `json:"items"`
+	Cursor string             `json:"cursor,omitempty"`
+}
+type PolicyCheck struct {
+	Workflow      string `json:"workflow"`
+	IntentSHA256  string `json:"intent_sha256"`
+	PackageSHA256 string `json:"package_sha256"`
+	ReleaseSHA256 string `json:"release_sha256,omitempty"`
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	Author        string `json:"author,omitempty"`
+	DryRun        bool   `json:"dry_run"`
 }
 type Artifact struct {
 	ArtifactSHA256   string   `json:"artifact_sha256"`
@@ -672,7 +713,23 @@ type CapturePolicy struct {
 	RetentionSeconds uint64   `json:"retention_seconds"`
 	Required         bool     `json:"required"`
 }
-type ProposedPolicy struct {
+type Profile struct {
+	Config      Object            `json:"config,omitempty"`
+	Connections map[string]string `json:"connections,omitempty"`
+	Tables      map[string]string `json:"tables,omitempty"`
+	Targets     map[string]string `json:"targets,omitempty"`
+	Children    map[string]string `json:"children,omitempty"`
+}
+type WorkflowRecord struct {
+	Version       int                `json:"version"`
+	PackageSHA256 string             `json:"package_sha256"`
+	Profiles      map[string]Profile `json:"profiles"`
+}
+type Policy struct {
+	Version           int                         `json:"version"`
+	PackageSHA256     string                      `json:"package_sha256"`
+	Profile           string                      `json:"profile"`
+	ProfileSHA256     string                      `json:"profile_sha256"`
 	AllowManual       bool                        `json:"allow_manual,omitempty"`
 	DrRules           []string                    `json:"dr_rules,omitempty"`
 	Identity          string                      `json:"identity,omitempty"`
@@ -686,7 +743,6 @@ type ProposedPolicy struct {
 	InspectFields     []string                    `json:"inspect_fields,omitempty"`
 	SharedConnections map[string]string           `json:"shared_connections,omitempty"`
 	RequireReview     bool                        `json:"require_review,omitempty"`
-	RequireTests      bool                        `json:"require_tests,omitempty"`
 	Owner             string                      `json:"owner,omitempty"`
 	MaxActive         uint64                      `json:"max_active,omitempty"`
 	MaxStartsPerHour  uint64                      `json:"max_starts_per_hour,omitempty"`
@@ -704,40 +760,11 @@ type ProposedPolicy struct {
 	Capture           *CapturePolicy              `json:"capture,omitempty"`
 	present           map[string]bool
 }
-type Policy struct {
-	Version                int                         `json:"version"`
-	ApprovedArtifactSHA256 string                      `json:"approved_artifact_sha256"`
-	BindingsSHA256         string                      `json:"bindings_sha256"`
-	AllowManual            bool                        `json:"allow_manual,omitempty"`
-	DrRules                []string                    `json:"dr_rules,omitempty"`
-	Identity               string                      `json:"identity,omitempty"`
-	HttpHosts              []string                    `json:"http_hosts,omitempty"`
-	Extensions             []string                    `json:"extensions,omitempty"`
-	AllowSchedule          bool                        `json:"allow_schedule,omitempty"`
-	AllowSubflow           bool                        `json:"allow_subflow,omitempty"`
-	WebhookSecret          string                      `json:"webhook_secret,omitempty"`
-	Connections            map[string]PolicyConnection `json:"connections,omitempty"`
-	InspectSeconds         uint64                      `json:"inspect_seconds,omitempty"`
-	InspectFields          []string                    `json:"inspect_fields,omitempty"`
-	SharedConnections      map[string]string           `json:"shared_connections,omitempty"`
-	RequireReview          bool                        `json:"require_review,omitempty"`
-	RequireTests           bool                        `json:"require_tests,omitempty"`
-	Owner                  string                      `json:"owner,omitempty"`
-	MaxActive              uint64                      `json:"max_active,omitempty"`
-	MaxStartsPerHour       uint64                      `json:"max_starts_per_hour,omitempty"`
-	Paused                 bool                        `json:"paused,omitempty"`
-	Monitor                *Monitor                    `json:"monitor,omitempty"`
-	Tables                 map[string]string           `json:"tables,omitempty"`
-	AIAgents               []string                    `json:"ai_agents,omitempty"`
-	AIMaxBudgetUsd         float64                     `json:"ai_max_budget_usd,omitempty"`
-	AIMaxSteps             uint64                      `json:"ai_max_steps,omitempty"`
-	PrivateActions         []string                    `json:"private_actions,omitempty"`
-	Operations             []string                    `json:"operations,omitempty"`
-	ActivityClasses        []string                    `json:"activity_classes,omitempty"`
-	Targets                map[string]Target           `json:"targets,omitempty"`
-	Limits                 *Limits                     `json:"limits,omitempty"`
-	Capture                *CapturePolicy              `json:"capture,omitempty"`
-	present                map[string]bool
+type SourceEntry struct {
+	Path   string `json:"path"`
+	Role   string `json:"role"`
+	Size   uint64 `json:"size"`
+	SHA256 string `json:"sha256"`
 }
 type Chunk struct {
 	SHA256 string `json:"sha256"`
@@ -763,14 +790,6 @@ type ExportChunk struct {
 	Size        uint64 `json:"size"`
 	Data        []byte `json:"data"`
 	Eof         bool   `json:"eof"`
-}
-type Transfer struct {
-	TransferID     string `json:"transfer_id"`
-	SourceOID      string `json:"source_oid"`
-	TargetOID      string `json:"target_oid"`
-	State          string `json:"state"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	ExpiresAtMS    uint64 `json:"expires_at_ms"`
 }
 type Inspection struct {
 	RunID          string `json:"run_id"`
@@ -821,18 +840,21 @@ type Operations struct {
 	OldestDueMS     uint64 `json:"oldest_due_ms,omitempty"`
 }
 type Release struct {
-	Policy             Policy   `json:"policy"`
-	PolicyEtag         string   `json:"policy_etag"`
-	ProofSHA256        string   `json:"proof_sha256"`
-	Workflow           string   `json:"workflow"`
-	ArtifactSHA256     string   `json:"artifact_sha256"`
-	BindingsSHA256     string   `json:"bindings_sha256"`
-	GrantCeilingSHA256 string   `json:"grant_ceiling_sha256"`
-	GatePolicySHA256   string   `json:"gate_policy_sha256"`
-	ReleaseSHA256      string   `json:"release_sha256"`
-	State              string   `json:"state"`
-	Revision           string   `json:"revision"`
-	Blockers           []string `json:"blockers"`
+	Policy         Policy   `json:"policy"`
+	PolicyEtag     string   `json:"policy_etag"`
+	ProofSHA256    string   `json:"proof_sha256"`
+	Workflow       string   `json:"workflow"`
+	PackageSHA256  string   `json:"package_sha256"`
+	ArtifactSHA256 string   `json:"artifact_sha256"`
+	IntentSHA256   string   `json:"intent_sha256"`
+	BindingsSHA256 string   `json:"bindings_sha256"`
+	ReleaseSHA256  string   `json:"release_sha256"`
+	Profile        string   `json:"profile"`
+	Author         string   `json:"author"`
+	State          string   `json:"state"`
+	Reason         string   `json:"reason,omitempty"`
+	Revision       string   `json:"revision"`
+	Blockers       []string `json:"blockers"`
 }
 type Fence struct {
 	RevocationID string `json:"revocation_id"`
@@ -1059,44 +1081,19 @@ type GetBlobRequest struct {
 	SHA256         string `json:"sha256"`
 	Offset         uint64 `json:"offset"`
 }
-type ExportPackageRequest struct {
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	TargetOID      string `json:"target_oid"`
-	IdempotencyKey string `json:"idempotency_key"`
-}
-type ImportPackageRequest struct {
-	TransferID     string `json:"transfer_id"`
-	SourceOID      string `json:"source_oid"`
-	ArtifactSHA256 string `json:"artifact_sha256"`
-	IdempotencyKey string `json:"idempotency_key"`
-}
-type GetTransferRequest struct {
-	TransferID string `json:"transfer_id"`
-}
 type CreateUploadRequest struct {
 	Files          []UploadFile `json:"files"`
+	Targets        []string     `json:"targets,omitempty"`
 	IdempotencyKey string       `json:"idempotency_key"`
 }
-type CreateBuildRequest struct {
+type CompileProjectRequest struct {
 	UploadID         string `json:"upload_id"`
 	ProjectSHA256    string `json:"project_sha256"`
 	SourceTreeSHA256 string `json:"source_tree_sha256"`
-	PlanSHA256       string `json:"plan_sha256"`
 	LockSHA256       string `json:"lock_sha256"`
-	SourceMapSHA256  string `json:"source_map_sha256"`
 	SuiteSHA256      string `json:"suite_sha256"`
 	RuntimeID        string `json:"runtime_id"`
 	IdempotencyKey   string `json:"idempotency_key"`
-}
-type CompileProjectRequest struct {
-	UploadID           string `json:"upload_id"`
-	ProjectSHA256      string `json:"project_sha256"`
-	SourceTreeSHA256   string `json:"source_tree_sha256"`
-	LockSHA256         string `json:"lock_sha256"`
-	SuiteSHA256        string `json:"suite_sha256"`
-	RuntimeID          string `json:"runtime_id"`
-	BaseArtifactSHA256 string `json:"base_artifact_sha256,omitempty"`
-	IdempotencyKey     string `json:"idempotency_key"`
 }
 type GetAuthoringCatalogRequest struct {
 }
@@ -1122,19 +1119,18 @@ type TestPackageRequest struct {
 	Children       map[string]string `json:"children,omitempty"`
 	IdempotencyKey string            `json:"idempotency_key"`
 }
-type PrepareReleaseRequest struct {
-	Workflow       string         `json:"workflow"`
-	Profile        string         `json:"profile"`
-	ArtifactSHA256 string         `json:"artifact_sha256"`
-	PolicyEtag     string         `json:"policy_etag"`
-	ProposedPolicy ProposedPolicy `json:"proposed_policy"`
-	IdempotencyKey string         `json:"idempotency_key"`
+type CheckPolicyWriteRequest struct {
+	Workflow string `json:"workflow"`
+	Policy   Object `json:"policy"`
+	DryRun   bool   `json:"dry_run,omitempty"`
 }
-type ReconcileReleaseRequest struct {
-	Workflow       string `json:"workflow"`
-	ReleaseSHA256  string `json:"release_sha256"`
-	PolicyEtag     string `json:"policy_etag"`
-	IdempotencyKey string `json:"idempotency_key"`
+type GetActivationStatusRequest struct {
+	Workflow string `json:"workflow"`
+}
+type ListActivationStatusRequest struct {
+	Workflow string `json:"workflow,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
 }
 type GetReleaseRequest struct {
 	ReleaseSHA256 string `json:"release_sha256"`
@@ -1153,6 +1149,9 @@ type ListReleasesRequest struct {
 	Workflow string `json:"workflow,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Limit    uint64 `json:"limit,omitempty"`
+}
+type GetReviewTargetRequest struct {
+	ReleaseSHA256 string `json:"release_sha256"`
 }
 type AddReviewRequest struct {
 	ReleaseSHA256    string `json:"release_sha256"`
@@ -1345,15 +1344,6 @@ type rawPolicy Policy
 
 func (v *Policy) UnmarshalJSON(b []byte) error { return decodeFields(b, (*rawPolicy)(v), &v.present) }
 func (v Policy) MarshalJSON() ([]byte, error)  { return encodeFields(rawPolicy(v), v.present) }
-
-type rawProposedPolicy ProposedPolicy
-
-func (v *ProposedPolicy) UnmarshalJSON(b []byte) error {
-	return decodeFields(b, (*rawProposedPolicy)(v), &v.present)
-}
-func (v ProposedPolicy) MarshalJSON() ([]byte, error) {
-	return encodeFields(rawProposedPolicy(v), v.present)
-}
 
 type rawMonitor Monitor
 

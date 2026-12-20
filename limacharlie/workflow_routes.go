@@ -6,9 +6,9 @@ import (
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
-// WorkflowAddReview sends POST /reviews once. Requires workflow.approve, workflow.get, workflow_policy.get.
-func (org *Organization) WorkflowAddReview(ctx context.Context, in wf.AddReviewRequest) (*wf.Release, error) {
-	return workflowCall[wf.Release](ctx, org, "add_review", in)
+// WorkflowAddReview sends POST /reviews once. Requires workflow.approve.
+func (org *Organization) WorkflowAddReview(ctx context.Context, in wf.AddReviewRequest) (*wf.ReviewTarget, error) {
+	return workflowCall[wf.ReviewTarget](ctx, org, "add_review", in)
 }
 
 // WorkflowCallback sends POST /callbacks/{callback_id} once. Requires workflow.exec.
@@ -56,11 +56,6 @@ func (org *Organization) WorkflowCompileProject(ctx context.Context, in wf.Compi
 	return workflowCall[wf.Build](ctx, org, "compile_project", in)
 }
 
-// WorkflowCreateBuild sends POST /packages/builds once. Requires workflow.set.
-func (org *Organization) WorkflowCreateBuild(ctx context.Context, in wf.CreateBuildRequest) (*wf.Build, error) {
-	return workflowCall[wf.Build](ctx, org, "create_build", in)
-}
-
 // WorkflowCreateReadSession sends POST /reads/sessions once. Requires workflow.get, workflow_policy.get, workflow.exec, workflow.evidence.get.
 func (org *Organization) WorkflowCreateReadSession(ctx context.Context, in wf.CreateReadSessionRequest) (*wf.ReadSession, error) {
 	return workflowCall[wf.ReadSession](ctx, org, "create_read_session", in)
@@ -96,9 +91,9 @@ func (org *Organization) WorkflowExportEvidence(ctx context.Context, in wf.Expor
 	return workflowCall[wf.Export](ctx, org, "export_evidence", in)
 }
 
-// WorkflowExportPackage sends POST /packages/{artifact_sha256}/export once. Requires workflow.get, workflow.package.distribute.
-func (org *Organization) WorkflowExportPackage(ctx context.Context, in wf.ExportPackageRequest) (*wf.Transfer, error) {
-	return workflowCall[wf.Transfer](ctx, org, "export_package", in)
+// WorkflowGetActivationStatus sends GET /activations/{workflow} once. Requires workflow_policy.get.
+func (org *Organization) WorkflowGetActivationStatus(ctx context.Context, in wf.GetActivationStatusRequest) (*wf.ActivationStatus, error) {
+	return workflowCall[wf.ActivationStatus](ctx, org, "get_activation_status", in)
 }
 
 // WorkflowGetApproval sends POST /runs/{run_id}/approvals/{approval_id} once. Requires workflow.run.get, workflow.approve.
@@ -208,6 +203,11 @@ func (org *Organization) WorkflowGetReplay(ctx context.Context, in wf.GetReplayR
 	return workflowCall[wf.Replay](ctx, org, "get_replay", in)
 }
 
+// WorkflowGetReviewTarget sends POST /reviews/target once. Requires workflow.approve.
+func (org *Organization) WorkflowGetReviewTarget(ctx context.Context, in wf.GetReviewTargetRequest) (*wf.ReviewTarget, error) {
+	return workflowCall[wf.ReviewTarget](ctx, org, "get_review_target", in)
+}
+
 // WorkflowGetRun sends GET /runs/{run_id} once. Requires workflow.run.get.
 func (org *Organization) WorkflowGetRun(ctx context.Context, in wf.GetRunRequest) (*wf.Run, error) {
 	return workflowCall[wf.Run](ctx, org, "get_run", in)
@@ -223,19 +223,32 @@ func (org *Organization) WorkflowGetSchedule(ctx context.Context, in wf.GetSched
 	return workflowCall[wf.ScheduleStatus](ctx, org, "get_schedule", in)
 }
 
-// WorkflowGetTransfer sends GET /packages/transfers/{transfer_id} once. Requires workflow.package.distribute.
-func (org *Organization) WorkflowGetTransfer(ctx context.Context, in wf.GetTransferRequest) (*wf.Transfer, error) {
-	return workflowCall[wf.Transfer](ctx, org, "get_transfer", in)
-}
-
-// WorkflowImportPackage sends POST /packages/import once. Requires workflow.set, workflow.package.distribute.
-func (org *Organization) WorkflowImportPackage(ctx context.Context, in wf.ImportPackageRequest) (*wf.Transfer, error) {
-	return workflowCall[wf.Transfer](ctx, org, "import_package", in)
-}
-
 // WorkflowInspectRun sends POST /runs/{run_id}/inspect once. Requires workflow.run.get, workflow_policy.get, workflow.evidence.get.
 func (org *Organization) WorkflowInspectRun(ctx context.Context, in wf.InspectRunRequest) (*wf.Inspection, error) {
 	return workflowCall[wf.Inspection](ctx, org, "inspect_run", in)
+}
+
+// WorkflowListActivationStatus sends POST /activations/search once. Requires workflow_policy.get.
+func (org *Organization) WorkflowListActivationStatus(ctx context.Context, in wf.ListActivationStatusRequest) (*wf.ActivationStatusPage, error) {
+	return workflowCall[wf.ActivationStatusPage](ctx, org, "list_activation_status", in)
+}
+
+// WorkflowListActivationStatusPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListActivationStatusPages(ctx context.Context, in wf.ListActivationStatusRequest, maxPages int, visit func(*wf.ActivationStatusPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListActivationStatus(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
 }
 
 // WorkflowListEvents sends POST /runs/{run_id}/events once. Requires workflow.run.get.
@@ -409,11 +422,6 @@ func (org *Organization) WorkflowOperations(ctx context.Context, in wf.Operation
 	return workflowCall[wf.Operations](ctx, org, "operations", in)
 }
 
-// WorkflowPrepareRelease sends POST /releases/prepare once. Requires workflow_policy.set, workflow_policy.get, workflow.get.
-func (org *Organization) WorkflowPrepareRelease(ctx context.Context, in wf.PrepareReleaseRequest) (*wf.Release, error) {
-	return workflowCall[wf.Release](ctx, org, "prepare_release", in)
-}
-
 // WorkflowPreviewRead sends POST /reads/preview once. Requires workflow.get, workflow_policy.get, workflow.exec, workflow.evidence.get.
 func (org *Organization) WorkflowPreviewRead(ctx context.Context, in wf.PreviewReadRequest) (*wf.Sample, error) {
 	return workflowCall[wf.Sample](ctx, org, "preview_read", in)
@@ -422,11 +430,6 @@ func (org *Organization) WorkflowPreviewRead(ctx context.Context, in wf.PreviewR
 // WorkflowReadExport sends POST /evidence/exports/{export_id}/read once. Requires workflow.evidence.export, workflow.evidence.get.
 func (org *Organization) WorkflowReadExport(ctx context.Context, in wf.ReadExportRequest) (*wf.ExportChunk, error) {
 	return workflowCall[wf.ExportChunk](ctx, org, "read_export", in)
-}
-
-// WorkflowReconcileRelease sends POST /releases/reconcile once. Requires workflow_policy.set, workflow_policy.get.
-func (org *Organization) WorkflowReconcileRelease(ctx context.Context, in wf.ReconcileReleaseRequest) (*wf.Release, error) {
-	return workflowCall[wf.Release](ctx, org, "reconcile_release", in)
 }
 
 // WorkflowReconcileRun sends POST /runs/{run_id}/effects/{effect_id}/reconcile once. Requires workflow.run.get, workflow.approve, workflow.exec.

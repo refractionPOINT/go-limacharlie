@@ -10,7 +10,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows review inbox
 
-- `WorkflowListReleases` and `WorkflowListReleasesPages` list the organization's releases in one review state: `awaiting_review` (default), `approved`, `denied` or `revoked`. You can narrow the list to one workflow. Items come newest prepared first and carry the revision that `WorkflowAddReview` expects, the author, the reviewer, the review-gate blockers and whether the caller may review. Requires `workflow.get` and `workflow_policy.get`. A page whose items do not match the requested state is refused as `invalid_response`.
+- `WorkflowListReleases` and `WorkflowListReleasesPages` list the organization's releases in one review state: `awaiting_review` (default), `approved`, `denied` or `revoked`. You can narrow the list to one workflow. Items come newest frozen first and carry the revision that `WorkflowAddReview` expects, the author, the reviewer, the review-gate blockers and whether the caller may review. Requires `workflow.get` and `workflow_policy.get`. A page whose items do not match the requested state is refused as `invalid_response`.
 
 ### Workflows recovery
 
@@ -39,23 +39,27 @@ This file starts at the entry below. Changes made before it are not reconstructe
   restoration-ownership receipt. Use matching engine/gateway builds, rebuild
   incompatible experimental package locks, and do not retry uncertain writes.
 
-### Experimental Workflows v2 (breaking)
+### Experimental Workflows v3 (breaking)
 
-The package and release API replaces all earlier experimental Workflows entries below, including inline sources, revisions and organization-key lists. The new `workflow` subpackage contains the generated models. The SDK supports publishing and transferring packages, explicit preparation and approval, runtime operations, evidence, monthly budgets, shared records and resumable staged delivery. Workflows mutations have a single HTTP attempt. Candidate-only sync clears policy selection. Policy updates need independent review pins and the current etag. Workflows sync refuses pruning and partial writes.
+This replaces the earlier experimental Workflows entries below. Select each
+hive explicitly in `SyncHives`. Writing an enabled policy is activation.
+Review is optional. Removed approval payloads, preparation, reconciliation
+of releases, transfers and receipt-based fleet rollout. Use `PackageSHA256`,
+`ProfileSHA256` and `Publish` to render and publish complete source packages.
 
-Fleet execution requires a stable operation ID and durable per-organization checkpoints. Rollout files with a health gate must specify `min_runs`. Activation and rollback verify the live opaque release before and after delivery. A dry run cannot grant ownership of a policy change. Interrupted package publication supports same-key retries against create-only upload slots.
+Sync uses the listed etag and any advertised write version for conditional
+updates across hives. Forced removals follow writes in reverse hive order.
+Hive writes and batches avoid ambiguous retries. Structured gateway details
+are available on `RESTError`, `BatchResponse` and `SyncRefusedRecord`.
 
-Candidate config and library content follow Hive’s credential checks, including compact names and typed metadata. Hosted tests enforce the profile size limit. Replay creation and polling reject inconsistent comparisons. Staging retains accepted imports through offer expiry. Direct `UploadWorkflowBlobs` calls report `slot_exists` for HTTP 412. Only `WorkflowPublishPackage` continues to server verification.
+### New permissions for Workflows v3
 
-### New permissions for Workflows v2
-
-- Hosted source compilation uses `workflow.get` and `workflow.set`; the complete starter catalog uses `workflow.get`. Paginated hosted test reports and frozen release details require both `workflow.get` and `workflow_policy.get`. Compilation returns a build receipt and never edits Hive.
-- Source reads and writes use `workflow.get` and `workflow.set`. Cross-organization export adds `workflow.package.distribute` at the source. Import needs `workflow.package.distribute` and `workflow.set` at the destination.
+- `Publish` uses `workflow.get` and `workflow.set`, including `workflow.set` in each explicit target. Activation status uses `workflow_policy.get`. Review target and review submission need only `workflow.approve` for a user or API key other than the release author.
 - Current release discovery uses `workflow_policy.get`. Hosted package tests require `workflow.get`, `workflow.set` and `workflow_policy.get`.
-- Release preparation requires `workflow.get`, `workflow_policy.get` and `workflow_policy.set`. Review uses `workflow.approve`, `workflow.get` and `workflow_policy.get`. Budget discovery uses `workflow_policy.get` and budget changes use `workflow_policy.set`. Fences require `workflow.revoke`.
+- Budget discovery uses `workflow_policy.get` and budget changes use `workflow_policy.set`. Fences require `workflow.revoke`.
 - Execution, approval, cancellation and operational reads use `workflow.exec`, `workflow.approve`, `workflow.cancel` and `workflow.run.get` as specified per method. Inspection adds `workflow_policy.get` and `workflow.evidence.get`. Consented reads require `workflow.get`, `workflow_policy.get`, `workflow.exec` and `workflow.evidence.get`.
 - Evidence access needs `workflow.evidence.get`. Replay also needs `workflow.evidence.replay` and `workflow.get`. Export also needs `workflow.evidence.export`. Deletion requires `workflow.evidence.del`.
-- No blanket sync permissions changed. Explicit candidate and library sync uses `workflow.get`, `workflow.get.mtd`, `workflow.set` and `workflow.set.mtd`. Policy, connection and table sync uses `workflow_policy.get`, `workflow_policy.get.mtd`, `workflow_policy.set` and `workflow_policy.set.mtd`. Granting Secret references requires `secret.get` and access to each referenced Secret. Fleet health needs `workflow.run.get`.
+- No blanket sync permissions changed. Explicit candidate and library sync uses `workflow.get`, `workflow.get.mtd`, `workflow.set` and `workflow.set.mtd`. Policy, connection and table sync uses `workflow_policy.get`, `workflow_policy.get.mtd`, `workflow_policy.set` and `workflow_policy.set.mtd`. Granting Secret references requires `secret.get` and access to each referenced Secret. Pruning uses `workflow.del` or `workflow_policy.del` respectively.
 
 ### Changed (breaking): `AISessions.StartSession` starts saved agents through the API
 
