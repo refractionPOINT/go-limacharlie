@@ -103,6 +103,72 @@ func TestWorkflowRefusalsPathsAndErrors(t *testing.T) {
 	require.Equal(t, "invalid_response", WorkflowErrorCode(e))
 }
 
+// A reply that shows values may hold a whole step input.
+func TestWorkflowValueReplyLimit(t *testing.T) {
+	const bound = 1<<20 + 4<<10
+	at := wf.Occurrence{StepID: "read", Path: []wf.PathItem{}, Attempt: 1}
+	expires := uint64(time.Now().Add(time.Hour).UnixMilli())
+	for name, x := range map[string]struct {
+		reply func(wf.Object) any
+		call  func(*Organization) (wf.Object, error)
+	}{
+		"inspection": {
+			func(fields wf.Object) any {
+				return wf.Inspection{RunID: newArtifact, Workflow: "demo", ArtifactSHA256: newArtifact, ExpiresAtMS: expires, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowInspectRun(t.Context(), wf.InspectRunRequest{RunID: newArtifact})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+		"approval": {
+			func(fields wf.Object) any {
+				return wf.ApprovalDetail{ApprovalID: oldArtifact, IntentSHA256: oldArtifact, Operation: "cases.create@1", Binding: "cases", TargetRef: oldArtifact, ArgumentsSHA256: oldArtifact, Quorum: 1, ExpiresAtMS: expires, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowGetApproval(t.Context(), wf.GetApprovalRequest{RunID: newArtifact, ApprovalID: oldArtifact})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+		"sample": {
+			func(fields wf.Object) any {
+				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "sensor.get@1", ObservedAtMS: 3, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowPreviewRead(t.Context(), wf.PreviewReadRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, At: at, Inputs: wf.Object{}, Consent: true, IdempotencyKey: "k"})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			empty, e := json.Marshal(x.reply(wf.Object{"hostname": ""}))
+			require.NoError(t, e)
+			for over := range 2 {
+				text := strings.Repeat("x", bound-len(empty)+over)
+				org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+					return workflowResponse(200, x.reply(wf.Object{"hostname": text}))
+				})
+				fields, e := x.call(org)
+				if over > 0 {
+					require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+					continue
+				}
+				require.NoError(t, e)
+				require.Equal(t, text, fields["hostname"])
+			}
+		})
+	}
+}
+
 func TestWorkflowWebhookAndGraph(t *testing.T) {
 	secret := bytes.Repeat([]byte("s"), 32)
 	body := []byte(" { \"key\":42 }\n")
