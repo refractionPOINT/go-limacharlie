@@ -8,5 +8,8 @@ Run gofmt and refresh the checksums here with
 `sha256sum contract.go contract_test.go digests.go digests_test.go entity_test.go models.go table_vectors_test.go wave2_test.go *.json testdata/vectors.json testdata/table_vectors.json > SHA256SUMS`.
 Run `go generate` and `go test ./workflow` from the SDK module.
 
+SDK-local change on top of the pinned contract: `Limits` refuses a member
+present with a zero value (limits.go). Keep it when updating the pin.
+
 Use Decode or Validate at trust boundaries. Ordinary encoding/json alone
 does not check for duplicate keys, required fields or case aliases.

@@ -706,7 +706,11 @@ func (org *Organization) removeStaleHiveRecords(oid string, hiveName string, cur
 		}
 
 		if err := org.removeHiveConfigData(HiveArgs{Key: k, PartitionKey: oid, HiveName: hiveName}); err != nil {
-			return orgOps, asRecordRefused(hiveName, k, SyncRecordRemove, err)
+			if apiErrorCode(err) != "RECORD_NOT_FOUND" {
+				return orgOps, asRecordRefused(hiveName, k, SyncRecordRemove, err)
+			}
+			// Already gone (a retried DELETE whose first attempt landed,
+			// or another writer): what the removal was for.
 		}
 		orgOps = append(orgOps, op)
 	}
