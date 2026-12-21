@@ -109,8 +109,8 @@ var (
 )
 
 // workflowVerdictWords removes what a refusal may quote or refer to: the
-// characters of a name, and the form of a reference.
-var workflowVerdictWords = strings.NewReplacer(`"_" or "-"`, "", "hive://secret/<name>", "")
+// characters of a name, the word "input", and the form of a reference.
+var workflowVerdictWords = strings.NewReplacer(`"_" or "-"`, "", `"input"`, "", "hive://secret/<name>", "")
 
 // maxWorkflowMessage bounds WorkflowError.Message, in bytes.
 const maxWorkflowMessage = 1024
@@ -493,7 +493,9 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
 				}
 				if message, refused := workflowHiveVerdict(m.Error); refused && resp.StatusCode == http.StatusBadRequest {
-					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message, Retryable: m.Retry == true}
+					// An expiry in the past stays in the past.
+					again := m.Retry == true && !strings.HasPrefix(m.Error, "lc_error_code:INVALID_EXPIRY_TIME")
+					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message, Retryable: again}
 				}
 			}
 		}

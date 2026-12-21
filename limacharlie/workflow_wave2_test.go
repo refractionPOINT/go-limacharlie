@@ -965,9 +965,11 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 	}
 	// The record store has rules of its own and answers with its error code.
 	for body, want := range map[string]WorkflowError{
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: http_hosts[0] must not be an IP address","retry":false}`: {Code: "invalid", Status: 400, Message: "workflow_policy/triage: http_hosts[0] must not be an IP address"},
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: a table could not be read now","retry":true}`:            {Code: "invalid", Status: 400, Message: "workflow_policy/triage: a table could not be read now", Retryable: true},
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: identity must be hive://secret/<name>","retry":false}`:   {Code: "invalid", Status: 400, Message: "workflow_policy/triage: identity must be hive://secret/<name>"},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: http_hosts[0] must not be an IP address","retry":false}`:                  {Code: "invalid", Status: 400, Message: "workflow_policy/triage: http_hosts[0] must not be an IP address"},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: a table could not be read now","retry":true}`:                             {Code: "invalid", Status: 400, Message: "workflow_policy/triage: a table could not be read now", Retryable: true},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: identity must be hive://secret/<name>","retry":false}`:                    {Code: "invalid", Status: 400, Message: "workflow_policy/triage: identity must be hive://secret/<name>"},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: inspect_fields[0] must start with a step id or \"input\"","retry":false}`: {Code: "invalid", Status: 400, Message: `workflow_policy/triage: inspect_fields[0] must start with a step id or "input"`},
+		`{"error":"lc_error_code:INVALID_EXPIRY_TIME","retry":true}`:                                                                         {Code: "invalid", Status: 400},
 		// An earlier record store showed values of the record.
 		`{"error":"lc_error_code:INVALID - workflow_connection/slack: secret hive://secret/canary: this write binds the connection's secrets, so the workflow would use that secret","retry":false}`: {Code: "invalid", Status: 400},
 		`{"error":"lc_error_code:INVALID - workflow_policy/triage: workflow_policy: http_hosts[0]: host \"canary\" must be lowercase","retry":false}`:                                                {Code: "invalid", Status: 400},

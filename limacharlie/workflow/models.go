@@ -956,6 +956,7 @@ type Job struct {
 	State           string     `json:"state"`
 	Revision        string     `json:"revision"`
 	Reason          string     `json:"reason,omitempty"`
+	Detail          string     `json:"detail,omitempty"`
 	DueMS           uint64     `json:"due_ms,omitempty"`
 	ApprovalID      string     `json:"approval_id,omitempty"`
 	EffectID        string     `json:"effect_id,omitempty"`
