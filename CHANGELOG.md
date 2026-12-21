@@ -8,6 +8,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Hive writes keep `ui_actions`
+
+- A sync push whose configuration does not mention a record's `ui_actions` now leaves the stored ones alone. Since sync started comparing `ui_actions`, such a push removed them, for example from `ai_agent`, `ai_skill` and `playbook` records in a configuration exported by an older version. `ui_actions: []` removes them.
+- `HiveClient.Update` and `UpdateTx` keep the stored `ui_actions` instead of removing them. `HiveArgs.UIActions` sets them on `Add` and `Update`; an empty list removes them.
+
 ### Hive writes send back only the etag
 
 - `HiveClient.Update` with `Data` now sends the etag it read as the write's condition, as an update of the metadata alone already did. Before, it sent the whole `sys_mtd`, which the service ignores, so a change made by someone else between the read and the write was overwritten; it is now refused with `ETAG_MISMATCH`. Use `UpdateTx` to retry on the new version.
