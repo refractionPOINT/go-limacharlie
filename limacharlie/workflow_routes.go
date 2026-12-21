@@ -559,6 +559,24 @@ func (org *Organization) WorkflowRunUsage(ctx context.Context, in wf.RunUsageReq
 	return workflowCall[wf.Usage](ctx, org, "run_usage", in)
 }
 
+// WorkflowRunUsagePages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowRunUsagePages(ctx context.Context, in wf.RunUsageRequest, maxPages int, visit func(*wf.Usage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowRunUsage(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowSearchEvidence sends POST /evidence/search once. Requires workflow.evidence.get.
 func (org *Organization) WorkflowSearchEvidence(ctx context.Context, in wf.SearchEvidenceRequest) (*wf.CapturePage, error) {
 	return workflowCall[wf.CapturePage](ctx, org, "search_evidence", in)

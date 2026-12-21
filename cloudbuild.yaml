@@ -4,7 +4,7 @@ steps:
   # An explicit -timeout, inside the build timeout set below. The Search
   # end-to-end tests end their contexts before this deadline so their
   # server-side cancels still run (see limacharlie/search_e2e_test.go).
-  args: ['go', 'test', '.', '-v', '-timeout', '30m']
+  args: ['go', 'test', '.', './workflow', '-v', '-timeout', '30m']
   env:
     - '_OID=${_OID}'
     - 'LC_CURRENT_ENV=test_env'
@@ -19,7 +19,8 @@ steps:
   secretEnv: ['_KEY']
 # The step above tests only the root SDK package (`go test .`). This step runs
 # the offline unit tests of the subpackages (the portable Workflows contract
-# vectors in limacharlie/workflow) and checks that the firehose module, which
+# vectors in limacharlie/workflow), runs the offline Workflows and Hive batch
+# tests with the race detector, and checks that the firehose module, which
 # builds against ../limacharlie through a replace directive, still compiles.
 # No credentials. waitFor '-' runs it alongside the integration tests, so the
 # step above starts exactly as before.
@@ -32,6 +33,7 @@ steps:
     - |
       set -euo pipefail
       cd limacharlie && go test ./workflow/... -v
+      go test -race . -run 'Workflow|TestHiveBatch'
       cd ../firehose && go build ./...
 availableSecrets:
   secretManager:

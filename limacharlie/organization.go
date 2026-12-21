@@ -13,13 +13,11 @@ import (
 
 // Organization holds a connection to the LC cloud organization
 type Organization struct {
-	workflowAuth       sync.Mutex
-	workflowJWT        string
-	workflowJWTExpiry  time.Time
-	workflowRefreshing chan struct{}
-	client             *Client
-	logger             LCLogger
-	invID              string
+	workflowAuth      workflowTokenCache
+	workflowFleetAuth workflowTokenCache
+	client            *Client
+	logger            LCLogger
+	invID             string
 
 	mCachedUrls sync.Mutex
 	cachedURLs  *SiteConnectivityInfo

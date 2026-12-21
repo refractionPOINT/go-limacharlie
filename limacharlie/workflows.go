@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -115,16 +116,36 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 				e.Reason = m["reason_code"].(string)
 			}
 		}
-	} else if x, err := wf.Decode[wf.Error](body); err == nil {
+	} else if x, refused, err := workflowErrorBody(op, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
 		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") {
 			e.Code, e.Reason, e.Field = x.ErrorCode, x.ReasonCode, x.Field
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
-			e.Unknown = e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete")
+			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		}
 	}
 	return e
+}
+
+// workflowErrorBody decodes the service's error. A refusal of a Hive write
+// also repeats the status and a message: it is decided before anything is
+// written, so refused is true.
+func workflowErrorBody(op string, body []byte) (x wf.Error, refused bool, err error) {
+	if op == "hive" {
+		if v, e := wf.Parse(body); e == nil {
+			if m, ok := v.(wf.Object); ok && m["http_status"] != nil {
+				delete(m, "http_status")
+				delete(m, "error")
+				if body, err = wf.Canonical(m); err != nil {
+					return x, false, err
+				}
+				refused = true
+			}
+		}
+	}
+	x, err = wf.Decode[wf.Error](body)
+	return x, refused, err
 }
 
 func workflowPages(budget int, cursor string, next func(string) (string, error)) error {
@@ -160,9 +181,45 @@ func workflowEndpoint(u *url.URL) bool {
 	return u.Hostname() != "" && u.User == nil && u.RawQuery == "" && !u.ForceQuery && u.Fragment == "" && (u.Scheme == "https" || u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))
 }
 
+// workflowTokenCache holds the token of one scope.
+type workflowTokenCache struct {
+	sync.Mutex
+	jwt        string
+	expiry     time.Time
+	refreshing chan struct{}
+}
+
+// drop forgets jwt, unless a newer token replaced it.
+func (a *workflowTokenCache) drop(jwt string) {
+	a.Lock()
+	defer a.Unlock()
+	if a.jwt == jwt {
+		a.jwt = ""
+	}
+}
+
+// workflowScope returns the token cache and the org scope of an operation. A
+// fleet call spans the user's orgs, so with a user API key its token names no
+// org and the service looks up the user's orgs. That token cannot carry the
+// permissions the client is limited to, so the limit is checked here.
+//
+// Only single options are read: the generic client may replace its JWT at any
+// time, so copying them all would race with it.
+func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, error) {
+	c := org.client
+	if op != "workflows_fleet" || c.options.UID == "" {
+		return &org.workflowAuth, c.options.OID, nil
+	}
+	// An empty list is no limit, as in the token exchange of every other call.
+	if p := c.options.Permissions; len(p) > 0 && !slices.Contains(p, "workflow_policy.get") {
+		return nil, "", &WorkflowError{Code: "denied", Status: http.StatusForbidden}
+	}
+	return &org.workflowFleetAuth, "-", nil
+}
+
 // API key clients never read the generic client's mutable JWT. A cancelled
 // waiter can leave without disrupting an exchange for another caller.
-func (org *Organization) workflowToken(ctx context.Context) (string, error) {
+func (org *Organization) workflowToken(ctx context.Context, auth *workflowTokenCache, scope string) (string, error) {
 	c := org.client
 	if c.options.APIKey == "" {
 		if c.options.JWT == "" {
@@ -178,14 +235,14 @@ func (org *Organization) workflowToken(ctx context.Context) (string, error) {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		org.workflowAuth.Lock()
-		if org.workflowJWT != "" && time.Now().Before(org.workflowJWTExpiry) {
-			token := org.workflowJWT
-			org.workflowAuth.Unlock()
+		auth.Lock()
+		if auth.jwt != "" && time.Now().Before(auth.expiry) {
+			token := auth.jwt
+			auth.Unlock()
 			return token, nil
 		}
-		if done := org.workflowRefreshing; done != nil {
-			org.workflowAuth.Unlock()
+		if done := auth.refreshing; done != nil {
+			auth.Unlock()
 			select {
 			case <-done:
 				continue
@@ -193,14 +250,14 @@ func (org *Organization) workflowToken(ctx context.Context) (string, error) {
 				return "", ctx.Err()
 			}
 		}
-		org.workflowRefreshing = make(chan struct{})
-		org.workflowAuth.Unlock()
+		auth.refreshing = make(chan struct{})
+		auth.Unlock()
 		start := time.Now()
-		token, err := c.exchangeJWT(ctx, c.options.JWTExpiryTime, workflowTransport(c.httpClient))
-		org.workflowAuth.Lock()
-		close(org.workflowRefreshing)
-		org.workflowRefreshing = nil
-		defer org.workflowAuth.Unlock()
+		token, err := c.exchangeJWTFor(ctx, scope, c.options.JWTExpiryTime, workflowTransport(c.httpClient))
+		auth.Lock()
+		close(auth.refreshing)
+		auth.refreshing = nil
+		defer auth.Unlock()
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -221,8 +278,8 @@ func (org *Organization) workflowToken(ctx context.Context) (string, error) {
 				lifetime = min(lifetime, time.Unix(claims.Exp, 0).Sub(start))
 			}
 		}
-		org.workflowJWT = token
-		org.workflowJWTExpiry = start.Add(lifetime - min(30*time.Second, lifetime/10))
+		auth.jwt = token
+		auth.expiry = start.Add(lifetime - min(30*time.Second, lifetime/10))
 		return token, nil
 	}
 }
@@ -235,12 +292,15 @@ func workflowLimit(response string) int64 {
 		return 8 << 20
 	case "PackageChunk", "ExportChunk":
 		return 384 << 10
-	case "Inspection", "ApprovalDetail", "Sample":
+	case "Inspection", "ApprovalDetail":
+		// Up to 64 fields of 2 KiB of text, which JSON escaping can double.
+		return 512 << 10
+	case "Sample":
 		return 128 << 10
 	case "PlanView":
 		// A plan view is one JSON of at most 4 MiB.
 		return 4 << 20
-	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
+	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
 		return 16 << 10
 	case "Hive":
 		return 5 << 20
@@ -280,9 +340,13 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	for k, v := range headers {
 		req.Header[k] = v
 	}
+	auth, scope, err := org.workflowScope(op)
+	if err != nil {
+		return nil, err
+	}
+	token := ""
 	if op != "start_webhook_run" {
-		token, err := org.workflowToken(ctx)
-		if err != nil {
+		if token, err = org.workflowToken(ctx, auth, scope); err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -295,11 +359,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	// Refresh only on the next caller-initiated request. A failed mutation
 	// must never be submitted a second time by the transport.
 	if resp.StatusCode == http.StatusUnauthorized {
-		org.workflowAuth.Lock()
-		if req.Header.Get("Authorization") == "Bearer "+org.workflowJWT {
-			org.workflowJWT = ""
-		}
-		org.workflowAuth.Unlock()
+		auth.drop(token)
 	}
 	if c.options.MaxResponseBytes > 0 {
 		limit = min(limit, c.options.MaxResponseBytes)
@@ -315,14 +375,16 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 		if op == "hive" {
 			var m struct {
 				Error string `json:"error"`
+				Code  string `json:"error_code"`
+				Retry any    `json:"retry"`
 			}
 			if json.Unmarshal(raw, &m) == nil {
 				switch {
-				case m.Error == "WRITE_OUTCOME_UNKNOWN":
+				case m.Code == "WRITE_OUTCOME_UNKNOWN":
 					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
-				case m.Error == "WRITE_VERSION_MISMATCH":
+				case m.Code == "WRITE_VERSION_MISMATCH":
 					return nil, ErrWorkflowRecordChanged
-				case m.Error == "WRITE_VERSION_UNSUPPORTED":
+				case m.Code == "WRITE_VERSION_UNSUPPORTED":
 					return nil, &WorkflowError{Code: "write_version_unsupported", Status: resp.StatusCode}
 				case strings.Contains(m.Error, "ETAG_MISMATCH"):
 					return nil, ErrWorkflowRecordChanged
@@ -330,6 +392,10 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 					return nil, &WorkflowError{Code: "unsupported", Status: resp.StatusCode}
 				case strings.Contains(m.Error, "RECORD_NOT_FOUND"):
 					return nil, &WorkflowError{Code: "not_found", Status: resp.StatusCode}
+				case write && resp.StatusCode == http.StatusBadRequest && m.Retry != nil && !strings.HasPrefix(m.Error, "lc_error_code:"):
+					// A write without a version relays any failure as a 400,
+					// also one that came after the record was stored.
+					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
 				}
 			}
 		}
@@ -345,7 +411,7 @@ func workflowText(s string, limit int) bool {
 func workflowID(s string) bool { return s != "." && s != ".." && workflowIDRe.MatchString(s) }
 
 func workflowRequestOK(oid string, m wf.Object, in any) bool {
-	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state", "key"} {
+	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state"} {
 		if s, ok := m[k].(string); ok && !workflowText(s, 512) {
 			return false
 		}
@@ -363,6 +429,10 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		return false
 	}
 	if !workflowFits(m["inputs"], workflowLimits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
+		return false
+	}
+	// Run keys and record keys follow one rule.
+	if key, ok := m["key"].(string); ok && !wf.ValidRecordKey(key) {
 		return false
 	}
 	switch v := in.(type) {
@@ -398,6 +468,8 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 				return false
 			}
 		}
+	case wf.RunUsageRequest:
+		return v.By == "source" || v.Cursor == "" && v.Limit == 0
 	case wf.StartWebhookRunRequest:
 		if v.Key == "" {
 			return true
@@ -405,7 +477,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		inputs, err := wf.Parse([]byte(v.Body))
 		return err == nil && workflowWebhookKey(v.Key) && workflowFits(inputs, WorkflowMaxKeyedInputBytes)
 	case wf.StartRunRequest:
-		return v.Key == "" || workflowText(v.Key, 256) && workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
+		return v.Key == "" || workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
 	}
 	return true
 }
@@ -420,6 +492,10 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 	r := workflowRoutes[op]
 	if r.Path == "" || org == nil || org.client == nil || !ValidWorkflowOID(org.GetOID()) {
 		return nil, ErrWorkflowRequest
+	}
+	if usage, ok := in.(wf.RunUsageRequest); ok && usage.By == "source" && usage.Limit == 0 {
+		usage.Limit = workflowUsageSources
+		in = usage
 	}
 	raw, err := wf.Canonical(in)
 	if err != nil || len(raw) > WorkflowMaxRequestBytes || wf.Validate(r.Request, raw) != nil {
@@ -494,12 +570,37 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 			defer done()
 		}
 	}
+	raw, err = workflowLiveRows(op, raw)
+	if err != nil {
+		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
+	}
 	out, err := wf.Decode[T](raw)
 	var fields wf.Object
 	if err != nil || json.Unmarshal(raw, &fields) != nil || !workflowProjection(org.GetOID(), op, m, fields, in, &out) {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
 	return &out, nil
+}
+
+// workflowLiveRows drops the records of a page that expired on their way here:
+// they are absent, and must not cost the caller the rest of the page.
+func workflowLiveRows(op string, raw []byte) ([]byte, error) {
+	if op != "search_records" {
+		return raw, nil
+	}
+	v, err := wf.Parse(raw)
+	page, _ := v.(wf.Object)
+	rows, ok := page["items"].([]any)
+	if err != nil || !ok {
+		return nil, ErrWorkflowIncomplete
+	}
+	now := time.Now().UnixMilli()
+	page["items"] = slices.DeleteFunc(rows, func(row any) bool {
+		item, _ := row.(wf.Object)
+		expires, ok := item["expires_at_ms"].(float64)
+		return ok && expires > 0 && int64(expires) <= now
+	})
+	return wf.Canonical(page)
 }
 
 func workflowScalars(x any, table bool) bool {
@@ -596,7 +697,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			if op == "search_records" && !workflowScalars(item["value"], true) {
 				return false
 			}
-			if expires, ok := item["expires_at_ms"].(float64); ok && int64(expires) <= time.Now().UnixMilli() {
+			// workflowLiveRows already left out the expired records of a page.
+			if expires, ok := item["expires_at_ms"].(float64); ok && op != "search_records" && int64(expires) <= time.Now().UnixMilli() {
 				return false
 			}
 		}
@@ -604,6 +706,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	switch v := result.(type) {
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
+	case *wf.Usage:
+		return workflowUsagePage(v, m)
 	case *wf.AuthoringCatalog:
 		return workflowAuthoringCatalog(v)
 	case *wf.BuildReport:

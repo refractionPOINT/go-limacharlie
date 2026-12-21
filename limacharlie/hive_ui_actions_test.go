@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var storedUIActions = []UIAction{{Label: "Investigate", Location: "sensor"}, {Label: "Explain", Location: "detection"}}
+var storedUIActions = []UIAction{{Label: "Investigate", Location: "within_a_sensor"}, {Label: "Explain", Location: "within_a_detection"}}
 
 func seedUIActionRecord(ms *MockServer, hive string) {
 	ms.HiveStore[hive+"/"+testOID] = map[string]HiveData{"rec": {
@@ -33,7 +33,7 @@ func TestSyncPushKeepsUnmentionedUIActions(t *testing.T) {
 			"other_data":      {"{value: new}", "{enabled: true, comment: c, tags: [t]}", 1, storedUIActions},
 			"other_metadata":  {"{value: stored}", "{enabled: false, comment: c, tags: [t]}", 1, storedUIActions},
 			"empty_clears":    {"{value: stored}", "{enabled: true, comment: c, tags: [t], ui_actions: []}", 1, nil},
-			"replaced_by_one": {"{value: stored}", "{enabled: true, comment: c, tags: [t], ui_actions: [{label: New, location: case}]}", 1, []UIAction{{Label: "New", Location: "case"}}},
+			"replaced_by_one": {"{value: stored}", "{enabled: true, comment: c, tags: [t], ui_actions: [{label: New, location: within_a_case}]}", 1, []UIAction{{Label: "New", Location: "within_a_case"}}},
 		} {
 			t.Run(hive+"/"+name, func(t *testing.T) {
 				ms, org := setupMock(t)
@@ -64,7 +64,7 @@ func TestSyncPushKeepsUnmentionedUIActions(t *testing.T) {
 
 func TestHiveUpdateKeepsUIActions(t *testing.T) {
 	enabled := true
-	other := []UIAction{{Label: "New", Location: "case"}}
+	other := []UIAction{{Label: "New", Location: "within_a_case"}}
 	for name, tc := range map[string]struct {
 		write func(*HiveClient, HiveArgs) error
 		want  []UIAction

@@ -15,10 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -321,6 +323,8 @@ type rollbackServer struct {
 	written  url.Values
 	writes   int
 	pageSize int
+	// refusal answers the write instead of a receipt.
+	refusal *http.Response
 }
 
 func (s *rollbackServer) org() *Organization {
@@ -350,6 +354,9 @@ func (s *rollbackServer) org() *Organization {
 			require.NoError(s.t, err)
 			requireOnlyPreconditions(s.t, string(raw))
 			s.written = form
+			if s.refusal != nil {
+				return s.refusal, nil
+			}
 			return workflowResponse(200, WorkflowWriteReceipt{RecordID: RecordID{GUID: GlobalID(workflowTestOID(1)), Hive: HiveID{Name: WorkflowPolicyHive, Partition: PartitionID(testOID)}, Name: "triage"}, ETag: "etag-2", WriteVersion: "wv-2"})
 		}
 		s.t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -374,9 +381,10 @@ func TestWorkflowRollback(t *testing.T) {
 			if name == "back_1" {
 				want = history[1]
 			}
-			receipt, policy, e := s.org().WorkflowRollback(t.Context(), "triage", to)
+			result, e := s.org().WorkflowRollback(t.Context(), "triage", to)
 			require.NoError(t, e)
-			require.Equal(t, "etag-2", receipt.ETag)
+			require.Equal(t, "etag-2", result.Write.ETag)
+			require.Equal(t, want.ReleaseSHA256, result.Release.ReleaseSHA256)
 			require.Equal(t, 1, s.writes)
 			require.Equal(t, "etag-1", s.written.Get("etag"))
 			require.Equal(t, "wv-1", s.written.Get("expected_version"))
@@ -390,7 +398,7 @@ func TestWorkflowRollback(t *testing.T) {
 			require.Equal(t, float64(7), data["max_active"])
 			require.Equal(t, float64(5), data["keep_releases"])
 			require.NotContains(t, data, "paused")
-			require.Equal(t, want.PackageSHA256, policy["package_sha256"])
+			require.Equal(t, want.PackageSHA256, result.Policy["package_sha256"])
 			_, e = ParseWorkflowPolicy([]byte(s.written.Get("data")), testOID)
 			require.NoError(t, e)
 		})
@@ -408,16 +416,52 @@ func TestWorkflowRollback(t *testing.T) {
 			history := slices.Clone(history)
 			history[0].Live = name != "no_live_back"
 			s := &rollbackServer{t: t, current: current, history: history, pageSize: 2}
-			_, _, e := s.org().WorkflowRollback(t.Context(), "triage", tc.to)
+			result, e := s.org().WorkflowRollback(t.Context(), "triage", tc.to)
+			require.Nil(t, result)
 			var we *WorkflowError
 			require.ErrorAs(t, e, &we)
 			require.Equal(t, tc.reason, we.Reason)
 			require.Zero(t, s.writes)
 		})
 	}
+	// The service's own bodies for a write that did not happen or may have.
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   WorkflowError
+	}{
+		"refused": {422, `{"error_code":"unprocessable","reason_code":"PACKAGE_MISMATCH","field":"package_sha256","retryable":false,"http_status":422,"error":"PACKAGE_MISMATCH"}`,
+			WorkflowError{Code: "unprocessable", Reason: "PACKAGE_MISMATCH", Field: "package_sha256"}},
+		"pending": {409, `{"error_code":"conflict","reason_code":"PACKAGE_PENDING","field":"package_sha256","retryable":true,"http_status":409,"error":"PACKAGE_PENDING"}`,
+			WorkflowError{Code: "conflict", Reason: "PACKAGE_PENDING", Field: "package_sha256", Retryable: true}},
+		"not_checked": {503, `{"error_code":"unavailable","retryable":true,"http_status":503,"error":"unavailable"}`,
+			WorkflowError{Code: "unavailable", Retryable: true}},
+		"unknown":      {502, `{"error":"write outcome unknown","error_code":"WRITE_OUTCOME_UNKNOWN","retryable":false}`, WorkflowError{Code: "outcome_unknown", Unknown: true}},
+		"no_answer":    {503, `{"error":"unavailable"}`, WorkflowError{Code: "invalid_response", Unknown: true}},
+		"record_moved": {409, `{"error":"WRITE_VERSION_MISMATCH","error_code":"WRITE_VERSION_MISMATCH","retryable":false}`, WorkflowError{Code: "conflict"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			refusal, _ := workflowResponse(tc.status, tc.body)
+			s := &rollbackServer{t: t, current: current, history: history, pageSize: 2, refusal: refusal}
+			result, e := s.org().WorkflowRollback(t.Context(), "triage", WorkflowRollbackTarget{Back: 1})
+			if name == "record_moved" {
+				require.ErrorIs(t, e, ErrWorkflowRecordChanged)
+			} else {
+				var we *WorkflowError
+				require.ErrorAs(t, e, &we)
+				tc.want.Status = tc.status
+				require.Equal(t, tc.want, *we)
+			}
+			// The caller can retry with the exact release.
+			require.Equal(t, history[1].ReleaseSHA256, result.Release.ReleaseSHA256)
+			require.Equal(t, pkgs[1], result.Policy["package_sha256"])
+			require.Nil(t, result.Write)
+			require.Equal(t, 1, s.writes)
+		})
+	}
 	s := &rollbackServer{t: t, current: current, history: history, pageSize: 2}
 	for _, to := range []WorkflowRollbackTarget{{}, {Back: -1}, {Back: 1, ReleaseSHA256: oldArtifact}, {ReleaseSHA256: "nothex"}} {
-		_, _, e := s.org().WorkflowRollback(t.Context(), "triage", to)
+		_, e := s.org().WorkflowRollback(t.Context(), "triage", to)
 		require.ErrorIs(t, e, ErrWorkflowRequest, to)
 	}
 	require.Zero(t, s.writes)
@@ -473,9 +517,7 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		"valid":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown"), testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: "c2"}, true},
 		"empty_with_next":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c2"}, true},
 		"last_page":        {WorkflowFleetPage{Items: []WorkflowFleetActivation{}}, true},
-		"retry":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown")}, Cursor: "c1"}, true},
-		"repeats_empty":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c1"}, false},
-		"repeats_known":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "ready")}, Cursor: "c1"}, false},
+		"same_cursor":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown")}, Cursor: "c1"}, false},
 		"cursor_charset":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c.2"}, false},
 		"cursor_too_long":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: strings.Repeat("c", 4097)}, false},
 		"not_requested":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(4), "a", "ready")}}, false},
@@ -514,23 +556,132 @@ func TestWorkflowFleetActivations(t *testing.T) {
 	}
 }
 
-// A page that repeats its cursor is asked for again. When the region answers
-// the walk goes on; when it never does, the caller gets the unknown org and a
-// retryable error.
+// When the region of an org a page ended inside does not answer, the service
+// returns only that org, as unknown, with a new cursor each time. The walk
+// waits, and a try that worked leaves no trace of the unknown.
 func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 	defer func(w []time.Duration) { workflowFleetRetryWaits = w }(workflowFleetRetryWaits)
-	workflowFleetRetryWaits = []time.Duration{0, 0}
-	first := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready")}, Cursor: "p1"}
-	repeat := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "", "unknown")}, Cursor: "p1"}
-	last := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "b", "ready")}}
+	workflowFleetRetryWaits = []time.Duration{0, 0, 0, 0}
+	page := func(cursor string, items ...WorkflowFleetActivation) WorkflowFleetPage {
+		return WorkflowFleetPage{Items: append([]WorkflowFleetActivation{}, items...), Cursor: cursor}
+	}
+	ready := func(n int, name string) WorkflowFleetActivation {
+		return testFleetItem(workflowTestOID(n), name, "ready")
+	}
+	unknown := func(n int) WorkflowFleetActivation { return testFleetItem(workflowTestOID(n), "", "unknown") }
+	first := page("c0", ready(1, "a"))
 	for name, tc := range map[string]struct {
-		replies []WorkflowFleetPage
-		visited []WorkflowFleetPage
-		fails   bool
+		replies, visited []WorkflowFleetPage
+		again            int // the request that asks again from "c0", if any
+		maxPages         int
+		fails            string
 	}{
-		"recovers":     {[]WorkflowFleetPage{first, repeat, repeat, last}, []WorkflowFleetPage{first, last}, false},
-		"stays_down":   {[]WorkflowFleetPage{first, repeat, repeat, repeat}, []WorkflowFleetPage{first, repeat}, true},
-		"never_needed": {[]WorkflowFleetPage{first, last}, []WorkflowFleetPage{first, last}, false},
+		"recovers": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("", ready(1, "b"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(1, "b"))},
+			maxPages: 2,
+		},
+		"stays_down": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3", unknown(1)),
+				page("c4", unknown(1)), page("c5", unknown(1))},
+			visited:  []WorkflowFleetPage{first, page("c0", unknown(1))},
+			maxPages: 9, fails: "unavailable",
+		},
+		"resumed_page_moves_on_with_the_org": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c2", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			maxPages: 3,
+		},
+		// The service gives up on the org in a page that lists only it.
+		"service_moves_on_after_its_last_retry": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3", unknown(1)),
+				page("c4", unknown(1)), page("", ready(2, "a")), page("d1", unknown(1))},
+			visited:  []WorkflowFleetPage{first, page("c4", unknown(1)), page("", ready(2, "a"))},
+			again:    6,
+			maxPages: 3,
+		},
+		// An empty page is an answer: the service then retries three times again.
+		"stops_answering_twice": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3"), page("c4", unknown(1)),
+				page("c5", unknown(1)), page("c6", unknown(1)), page("c7", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c7", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			maxPages: 9,
+		},
+		"another_org_follows": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 3,
+		},
+		"the_org_had_nothing_more": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 2,
+		},
+		"the_org_had_more": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("c1", ready(2, "b")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c1", ready(2, "b")), page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 3,
+		},
+		"nothing_follows": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page(""), page("d1", unknown(2))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("")},
+			again:    3,
+			maxPages: 3,
+		},
+		"empty_page_between": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2"), page("", ready(1, "b"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(1, "b"))},
+			maxPages: 3,
+		},
+		"several_unreachable_orgs": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("d1", unknown(2)),
+				page("c3", unknown(3)), page("c4", unknown(3)), page("c5", unknown(3)), page("c6", unknown(3))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("c1", unknown(3))},
+			again:    3,
+			maxPages: 9, fails: "unavailable",
+		},
+		"another_org_stops_answering": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("d1", unknown(3)),
+				page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 2,
+		},
+		// The first page ended inside org 1, which had nothing more. Asked
+		// again from there, org 1 is the one that does not answer, so nothing
+		// says that org 2 did.
+		"an_earlier_org_stops_answering": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(1))},
+			visited: []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
+			again:   3, maxPages: 3,
+		},
+		// The answer leads through the cursors that the walk already used.
+		"recovers_through_the_same_cursors": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2"), page("", ready(3, "a")),
+				page("c1", ready(2, "a")), page("c2"), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c1", ready(2, "a")), page("c2"), page("", ready(3, "a"))},
+			again:    4,
+			maxPages: 9,
+		},
+		"budget_ends_on_the_org_that_did_not_answer": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2))},
+			again:    3,
+			maxPages: 2, fails: "incomplete",
+		},
+		"budget_ends_on_a_held_org": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2")},
+			visited:  []WorkflowFleetPage{first, page("c2", unknown(1))},
+			maxPages: 2, fails: "incomplete",
+		},
+		"same_cursor": {
+			replies:  []WorkflowFleetPage{first, page("c0", unknown(1))},
+			visited:  []WorkflowFleetPage{first},
+			maxPages: 9, fails: "invalid_response",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var cursors []string
@@ -541,35 +692,238 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 				return workflowResponse(200, tc.replies[len(cursors)-1])
 			})
 			var visited []WorkflowFleetPage
-			// Tries of one page do not use up the page budget.
-			e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{}, 2, func(p *WorkflowFleetPage) error {
+			e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{}, tc.maxPages, func(p *WorkflowFleetPage) error {
 				visited = append(visited, *p)
 				return nil
 			})
 			require.Equal(t, tc.visited, visited)
 			require.Len(t, cursors, len(tc.replies))
-			for _, c := range cursors[1:] {
-				require.Equal(t, "p1", c)
+			for i, c := range cursors[1:] {
+				want := tc.replies[i].Cursor
+				if i+1 == tc.again {
+					want = "c0"
+				} else if tc.again > 0 && i == tc.again && tc.replies[i].Items[0].State == "unknown" {
+					want = tc.replies[i-1].Cursor // the page before the repeat goes on
+				}
+				require.Equal(t, want, c, "request %d", i+1)
 			}
-			if !tc.fails {
+			require.LessOrEqual(t, len(visited), tc.maxPages)
+			switch tc.fails {
+			case "":
 				require.NoError(t, e)
-				return
+			case "incomplete":
+				require.ErrorIs(t, e, ErrWorkflowIncomplete)
+			default:
+				var we *WorkflowError
+				require.ErrorAs(t, e, &we)
+				require.Equal(t, tc.fails, we.Code)
+				if tc.fails == "unavailable" {
+					require.Equal(t, "SITE_UNAVAILABLE", we.Reason)
+					require.True(t, we.Retryable)
+				}
 			}
-			var we *WorkflowError
-			require.ErrorAs(t, e, &we)
-			require.Equal(t, "SITE_UNAVAILABLE", we.Reason)
-			require.True(t, we.Retryable)
 		})
 	}
+	// Resuming a walk that stopped always makes progress, also when an org
+	// never answers and as many empty pages follow it as the budget allows.
+	// Positions are p<n>: org 1 is unreachable, org 6 is the only one with a policy.
+	resumed := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		var in WorkflowFleetRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		n, _ := strconv.Atoi(strings.TrimPrefix(in.Cursor, "p"))
+		next := fmt.Sprint("p", n+1)
+		switch n {
+		case 1:
+			return workflowResponse(200, page(next, unknown(1)))
+		case 6:
+			return workflowResponse(200, page("", ready(6, "a")))
+		}
+		return workflowResponse(200, page(next))
+	})
+	for budget := 1; budget <= 8; budget++ {
+		in, items := WorkflowFleetRequest{Cursor: "p1"}, []WorkflowFleetActivation{}
+		for calls := 0; ; calls++ {
+			require.Less(t, calls, 10, "budget %d", budget)
+			err := resumed.WorkflowFleetActivationsPages(t.Context(), in, budget, func(p *WorkflowFleetPage) error {
+				items = append(items, p.Items...)
+				in.Cursor = p.Cursor
+				return nil
+			})
+			if err == nil {
+				break
+			}
+			require.ErrorIs(t, err, ErrWorkflowIncomplete)
+		}
+		require.Equal(t, []WorkflowFleetActivation{unknown(1), ready(6, "a")}, items, "budget %d", budget)
+	}
+	// A service that never moves on does not hold the caller for ever.
+	requests, visits := 0, 0
+	endless := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		requests++
+		return workflowResponse(200, page(fmt.Sprint("e", requests), unknown(requests)))
+	})
+	e := endless.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Cursor: "c0"}, 2, func(p *WorkflowFleetPage) error {
+		visits++
+		require.NotEmpty(t, p.Cursor, "the last page resumes the walk")
+		return nil
+	})
+	require.Equal(t, 1, visits)
+	require.ErrorIs(t, e, ErrWorkflowIncomplete)
+	require.LessOrEqual(t, requests, 60)
 	// A cancelled context ends the wait.
 	workflowFleetRetryWaits = []time.Duration{time.Hour}
 	ctx, cancel := context.WithCancel(t.Context())
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		defer cancel()
-		return workflowResponse(200, repeat)
+		return workflowResponse(200, page("c1", unknown(1)))
 	})
-	e := org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "p1"}, 2, func(*WorkflowFleetPage) error { return nil })
-	require.Error(t, e)
+	e = org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error { return nil })
+	require.ErrorIs(t, e, context.Canceled)
+}
+
+// The fleet spans the user's orgs, so a user API key's token must not name
+// the client's org. The other calls keep the token of the client's org.
+func TestWorkflowFleetToken(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uid   string
+		perms []string
+		scope url.Values
+	}{
+		"user_key": {uid: "user", scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
+		// An empty list is no limit, for the fleet as for every other call.
+		"user_key_empty_perms": {uid: "user", perms: []string{}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {""}}},
+		"user_key_limited":     {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {"workflow_policy.get"}}},
+		"org_key":              {scope: url.Values{"oid": {testOID}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var exchanged []url.Values
+			used := map[string]string{}
+			refuse := true
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "jwt.invalid" {
+					raw, _ := io.ReadAll(r.Body)
+					form, err := url.ParseQuery(string(raw))
+					require.NoError(t, err)
+					form.Del("secret")
+					exchanged = append(exchanged, form)
+					return workflowResponse(200, Dict{"jwt": fmt.Sprint("token-", len(exchanged))})
+				}
+				fleet := strings.HasSuffix(r.URL.Path, "/workflows-fleet/activations")
+				used[r.URL.Path] = r.Header.Get("Authorization")
+				if fleet && refuse {
+					refuse = false
+					return workflowResponse(401, "{}")
+				}
+				return workflowResponse(200, Dict{"items": []any{}})
+			})
+			org.client.options.APIKey, org.client.options.UID, org.client.options.Permissions = "key", tc.uid, tc.perms
+			org.client.jwtURL = "https://jwt.invalid"
+			_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+			require.Equal(t, "denied", WorkflowErrorCode(e))
+			for range 2 {
+				_, e = org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+				require.NoError(t, e)
+				_, e = org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{})
+				require.NoError(t, e)
+			}
+			// The refused token is dropped, and the next one is reused.
+			require.Equal(t, tc.scope, exchanged[0])
+			require.Equal(t, tc.scope, exchanged[1])
+			if tc.uid == "" {
+				require.Len(t, exchanged, 2)
+				return
+			}
+			require.Len(t, exchanged, 3)
+			require.Equal(t, testOID, exchanged[2].Get("oid"))
+			require.Equal(t, "Bearer token-2", used["/v1/workflows-fleet/activations"])
+			require.Equal(t, "Bearer token-3", used["/v1/workflows/"+testOID+"/runs/search"])
+		})
+	}
+}
+
+// The permission limit cannot travel in a fleet token, so a client without the
+// permission is refused before it gets one.
+func TestWorkflowFleetTokenKeepsPermissionLimit(t *testing.T) {
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request to %s", r.URL)
+		return workflowResponse(500, "{}")
+	})
+	org.client.options.APIKey, org.client.options.UID, org.client.options.Permissions = "key", "user", []string{"workflow.get"}
+	_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+	require.Equal(t, "denied", WorkflowErrorCode(e))
+}
+
+// The generic client replaces its JWT while Workflows calls run. The race
+// detector fails this test if a Workflows call reads that JWT.
+func TestWorkflowCallsDoNotReadTheGenericJWT(t *testing.T) {
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "jwt.invalid" {
+			return workflowResponse(200, Dict{"jwt": "token"})
+		}
+		return workflowResponse(200, Dict{"items": []any{}})
+	})
+	org.client.options.APIKey, org.client.options.UID = "key", "user"
+	org.client.jwtURL = "https://jwt.invalid"
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_, e := org.client.RefreshJWT(time.Hour)
+			assert.NoError(t, e)
+		}
+	}()
+	for range 50 {
+		_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+		require.NoError(t, e)
+		_, e = org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{})
+		require.NoError(t, e)
+	}
+}
+
+// A write without a version relays a backend failure as a 400, also when the
+// record may have been stored.
+func TestWorkflowUnversionedWriteOutcome(t *testing.T) {
+	for body, unknown := range map[string]bool{
+		`{"error":"deadline exceeded","retry":true}`:                 true,
+		`{"error":"deadline exceeded","retry":false}`:                true,
+		`{"error":"lc_error_code:INVALID_RECORD - x","retry":false}`: false,
+		`{"error":"invalid workflow record"}`:                        false,
+	} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
+		e := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
+		require.Error(t, e)
+		require.Equal(t, unknown, IsWorkflowOutcomeUnknown(e), body)
+	}
+}
+
+// A refusal decided before the write is never an unknown outcome, whatever
+// its code.
+func TestWorkflowRefusedWriteIsNotUnknown(t *testing.T) {
+	for _, code := range []string{"incomplete", "outcome_unknown"} {
+		body := fmt.Sprintf(`{"error_code":%q,"retryable":false`, code)
+		require.True(t, IsWorkflowOutcomeUnknown(workflowFailure("hive", 409, []byte(body+"}"), true)))
+		e := workflowFailure("hive", 409, []byte(body+`,"http_status":409,"error":"x"}`), true)
+		require.Equal(t, code, WorkflowErrorCode(e))
+		require.False(t, IsWorkflowOutcomeUnknown(e))
+	}
+}
+
+// Without a deadline of its own, the wait for a build still ends.
+func TestWorkflowPublicationTimeout(t *testing.T) {
+	defer func(d time.Duration) { workflowPublicationTimeout = d }(workflowPublicationTimeout)
+	workflowPublicationTimeout = time.Millisecond
+	building := &wf.Build{BuildID: "job", Revision: "1", State: "building", PackageSHA256: oldArtifact}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.Context().Err() != nil {
+			return nil, r.Context().Err()
+		}
+		return workflowResponse(200, building)
+	})
+	last, err := org.waitForPublication(context.Background(), building, oldArtifact)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, "building", last.State)
 }
 
 func TestWorkflowReviewQueue(t *testing.T) {
@@ -593,8 +947,12 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		Value map[string]any `json:"value"`
 	}
 	var vectors struct {
-		Tables map[string]WorkflowTable `json:"tables"`
-		Cases  []struct {
+		Tables  map[string]WorkflowTable `json:"tables"`
+		Columns struct {
+			Accept []string `json:"accept"`
+			Refuse []string `json:"refuse"`
+		} `json:"columns"`
+		Cases []struct {
 			ID      string                       `json:"id"`
 			Initial map[string]map[string]record `json:"initial"`
 			Steps   []struct {
@@ -611,6 +969,14 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		} `json:"cases"`
 	}
 	require.NoError(t, json.Unmarshal(wf.TableVectorsJSON(), &vectors))
+	require.NotEmpty(t, vectors.Columns.Accept)
+	require.NotEmpty(t, vectors.Columns.Refuse)
+	for _, name := range vectors.Columns.Accept {
+		require.NoError(t, ValidateWorkflowTable(WorkflowTable{Columns: map[string]string{name: "string"}}), name)
+	}
+	for _, name := range vectors.Columns.Refuse {
+		require.Error(t, ValidateWorkflowTable(WorkflowTable{Columns: map[string]string{name: "string"}}), name)
+	}
 	accepted, refused := 0, 0
 	for _, tc := range vectors.Cases {
 		for _, tables := range []map[string]map[string]record{tc.Initial, tc.Final.Records} {
@@ -632,7 +998,8 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 				}
 			}
 			// The other refused steps have valid rows and break another rule.
-			if tc.ID == "schema_errors" && rows > 0 {
+			badRow := slices.Contains([]string{"schema_errors", "real_text_values", "typed_columns"}, tc.ID)
+			if badRow && step.Error != "" && rows > 0 {
 				require.Equal(t, 1, bad, "%s/%d", tc.ID, i)
 				refused++
 			} else {
@@ -642,7 +1009,7 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		}
 	}
 	require.Positive(t, accepted)
-	require.GreaterOrEqual(t, refused, 3)
+	require.GreaterOrEqual(t, refused, 14)
 }
 
 // readSysMtd is the system metadata of a record as the service returns it,
@@ -675,6 +1042,10 @@ func TestHiveReadModifyWriteSendsOnlyTheEtag(t *testing.T) {
 		raw, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		requireOnlyPreconditions(t, string(raw))
+		// The service refuses a batch entry that carries a write version.
+		if r.URL.Path == "/v1/hive" && strings.Contains(string(raw), "write_version") {
+			return workflowResponse(400, Dict{"error": "invalid workflow record"})
+		}
 		written = append(written, string(raw))
 		return workflowResponse(200, Dict{"guid": workflowTestOID(1), "name": "r", "hive": Dict{"name": WorkflowPolicyHive, "partition": testOID}})
 	})
@@ -716,4 +1087,163 @@ func TestHiveReadModifyWriteSendsOnlyTheEtag(t *testing.T) {
 	sent, err := url.QueryUnescape(written[3])
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(sent, `"etag":"etag-1"`))
+}
+
+func usagePage(cursor string, first, n int) wf.Usage {
+	u := wf.Usage{RunCount: "7", ProviderCalls: "0", CPUMS: "0", MemoryMibMS: "0", StorageBytes: "0", EgressBytes: "0", AITokens: "0", CostMicros: "0", Cursor: cursor}
+	for i := range n {
+		u.Sources = append(u.Sources, wf.SourceUsage{SourceOID: workflowTestOID(first + i), RunCount: "1", EventCount: "2"})
+	}
+	return u
+}
+
+func TestWorkflowUsageBySource(t *testing.T) {
+	pages := map[string]wf.Usage{"": usagePage("c1", 1, 100), "c1": usagePage("c2", 101, 100), "c2": usagePage("", 201, 1)}
+	var sent []wf.RunUsageRequest
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		var in wf.RunUsageRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		sent = append(sent, in)
+		return workflowResponse(200, pages[in.Cursor])
+	})
+	usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "score")
+	require.NoError(t, err)
+	require.Len(t, usage.Sources, 201)
+	require.Equal(t, workflowTestOID(201), usage.Sources[200].SourceOID)
+	require.Equal(t, "7", usage.RunCount, "the totals are the month's, not summed over pages")
+	require.Empty(t, usage.Cursor)
+	want := wf.RunUsageRequest{Period: "2026-12", Workflow: "score", By: "source", Limit: 100}
+	require.Len(t, sent, 3)
+	for i, cursor := range []string{"", "c1", "c2"} {
+		want.Cursor = cursor
+		require.Equal(t, want, sent[i])
+	}
+}
+
+// Pages that do not add up to one month give an error, never a partial list.
+func TestWorkflowUsageBySourceRefusesPagesThatDisagree(t *testing.T) {
+	otherTotal := usagePage("", 3, 1)
+	otherTotal.RunCount = "8"
+	otherCPU := usagePage("", 3, 1)
+	otherCPU.CPUMS = "1"
+	for name, last := range map[string]wf.Usage{
+		"other totals":    otherTotal,
+		"other CPU time":  otherCPU,
+		"repeated source": usagePage("", 2, 1),
+		"same cursor":     usagePage("c1", 3, 1),
+		"cursor, no rows": usagePage("c2", 3, 0),
+	} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			if bytes.Contains(raw, []byte(`"cursor":"c1"`)) {
+				return workflowResponse(200, last)
+			}
+			if bytes.Contains(raw, []byte("cursor")) {
+				return workflowResponse(200, usagePage("", 3, 1))
+			}
+			return workflowResponse(200, usagePage("c1", 1, 2))
+		})
+		usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "")
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+		require.Nil(t, usage, name)
+	}
+}
+
+func TestWorkflowUsageRequestAndPage(t *testing.T) {
+	sent := 0
+	var answer wf.Usage
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		sent++
+		return workflowResponse(200, answer)
+	})
+	for _, in := range []wf.RunUsageRequest{{Period: "2026-12", Cursor: "c1"}, {Period: "2026-12", Limit: 5}, {Period: "2026-12", By: "source", Limit: 101}} {
+		_, err := org.WorkflowRunUsage(t.Context(), in)
+		require.ErrorIs(t, err, ErrWorkflowRequest)
+	}
+	require.Zero(t, sent)
+
+	unordered := usagePage("", 1, 2)
+	slices.Reverse(unordered.Sources)
+	bySource := wf.RunUsageRequest{Period: "2026-12", By: "source", Limit: 2}
+	for _, c := range []struct {
+		in   wf.RunUsageRequest
+		page wf.Usage
+		ok   bool
+	}{
+		{wf.RunUsageRequest{Period: "2026-12"}, usagePage("", 1, 0), true},
+		{wf.RunUsageRequest{Period: "2026-12"}, usagePage("", 1, 1), false},
+		{bySource, usagePage("c1", 1, 2), true},
+		{bySource, usagePage("", 1, 0), true},
+		{bySource, usagePage("", 1, 3), false},
+		{bySource, unordered, false},
+		{bySource, usagePage("c1", 1, 0), false},
+		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("c1", 1, 100), true},
+		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("", 1, 101), false},
+	} {
+		answer = c.page
+		_, err := org.WorkflowRunUsage(t.Context(), c.in)
+		require.Equal(t, c.ok, err == nil, "%+v %+v: %v", c.in, c.page, err)
+	}
+}
+
+// Run keys and record keys follow the contract's one rule: any text without
+// control characters, up to 256 bytes.
+func TestWorkflowKeys(t *testing.T) {
+	var sent []string
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if key := r.Header.Get("X-Workflow-Key"); key != "" {
+			sent = append(sent, key)
+			return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: key})
+		}
+		var in struct{ Key string }
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		sent = append(sent, in.Key)
+		if strings.HasSuffix(r.URL.Path, "/search") {
+			return workflowResponse(200, Dict{"table": "scores", "items": []any{}})
+		}
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: in.Key})
+	})
+	uses := map[string]func(key string) error{
+		"search": func(key string) error {
+			_, err := org.WorkflowSearchRecords(t.Context(), wf.SearchRecordsRequest{Table: "scores", Key: key})
+			return err
+		},
+		"start": func(key string) error {
+			_, err := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: key, IdempotencyKey: "k1"})
+			return err
+		},
+		"webhook": func(key string) error {
+			_, err := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Secret: bytes.Repeat([]byte("s"), 32), Body: []byte("{}"),
+				Keyed: WorkflowWebhookKeyed{Key: key}, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+			return err
+		},
+	}
+	for name, use := range uses {
+		for _, key := range []string{"a\u0085\u202eb", "invoice\u202egnp.exe", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", strings.Repeat("k", 256)} {
+			sent = nil
+			require.NoError(t, use(key), "%s %q", name, key)
+			require.Equal(t, []string{key}, sent, name)
+		}
+		sent = nil
+		for _, key := range []string{strings.Repeat("k", 257), "a\nb", "a\x7fb"} {
+			require.ErrorIs(t, use(key), ErrWorkflowRequest, "%s %q", name, key)
+		}
+		require.Empty(t, sent, name)
+	}
+}
+
+// A record that expired between the service's answer and its reading is
+// absent; the rest of the page is still good.
+func TestWorkflowSearchRecordsDropsExpiredRows(t *testing.T) {
+	row := func(key string, expires time.Time) Dict {
+		return Dict{"key": key, "etag": oldArtifact, "value": Dict{"n": 1}, "expires_at_ms": expires.UnixMilli()}
+	}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		return workflowResponse(200, Dict{"table": "scores", "cursor": "next", "items": []Dict{row("gone", time.Now().Add(-time.Minute)), row("live", time.Now().Add(time.Hour))}})
+	})
+	page, err := org.WorkflowSearchRecords(t.Context(), wf.SearchRecordsRequest{Table: "scores"})
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "live", page.Items[0].Key)
+	require.Equal(t, "next", page.Cursor)
 }

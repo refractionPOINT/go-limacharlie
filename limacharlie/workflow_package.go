@@ -347,7 +347,8 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // Publish uploads all source inputs and locked wheels once for the specified
 // regional targets, then waits for verification and grant delivery. Omit targets
 // for this org. An explicit list grants access only to those organizations.
-// Use a context deadline. On polling failure the last build is returned too.
+// Use a context deadline: without one the wait ends after 45 minutes with
+// context.DeadlineExceeded. On polling failure the last build is returned too.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
@@ -402,7 +403,16 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 	return org.waitForPublication(ctx, result, digest)
 }
 
+// workflowPublicationTimeout bounds the wait for a build when the caller's
+// context has no deadline. The service gives up on a build before this.
+var workflowPublicationTimeout = 45 * time.Minute
+
 func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build, digest string) (*wf.Build, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, workflowPublicationTimeout)
+		defer cancel()
+	}
 	for delay := time.Duration(0); ; {
 		if build.PackageSHA256 != digest {
 			return build, &WorkflowError{Code: "package_mismatch"}

@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -238,6 +237,9 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 		if !workflowNameRe.MatchString(name) {
 			return fmt.Errorf("a column name must match %s", workflowNameRe.String())
 		}
+		if wf.SecretName(name) {
+			return fmt.Errorf("columns.%s names a secret: a table must not hold one", name)
+		}
 		switch typ {
 		case WorkflowColumnString, WorkflowColumnNumber, WorkflowColumnBoolean, WorkflowColumnTimestamp,
 			WorkflowColumnDetection, WorkflowColumnCase, WorkflowColumnRun:
@@ -290,9 +292,9 @@ func workflowRowNumber(v any) bool {
 
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
 // any column may be absent (even all of them), and every present column has
-// its type. Timestamps use RFC 3339, run IDs are SHA-256 digests, and
-// detection and case references use the engine ID alphabet. Errors name the
-// column, never the value.
+// its type. A string is any UTF-8 text. Timestamps use RFC 3339, run IDs are
+// SHA-256 digests, and detection and case references use the engine ID
+// alphabet. Errors name the column, never the value.
 func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 	if b, e := wf.Canonical(value); e != nil || value == nil || len(b) > 8192 || len(value) > len(t.Columns) || ValidateWorkflowTable(t) != nil {
 		return ErrWorkflowRequest
@@ -302,7 +304,7 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 		if !ok {
 			return fmt.Errorf("value.%s is not a column of the table", col)
 		}
-		if v == nil || workflowProtected.MatchString(col) {
+		if v == nil {
 			return ErrWorkflowRequest
 		}
 		bad := false
@@ -314,7 +316,7 @@ func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 			bad = !isBool
 		default:
 			s, ok := v.(string)
-			bad = !ok || !utf8.ValidString(s) || len(s) > 2048 || strings.Contains(s, "://") || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) || workflowProtected.MatchString(s)
+			bad = !ok || !utf8.ValidString(s)
 			switch typ {
 			case WorkflowColumnTimestamp:
 				_, err := time.Parse(time.RFC3339Nano, s)

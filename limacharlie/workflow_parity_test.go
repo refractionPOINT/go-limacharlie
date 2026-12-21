@@ -98,9 +98,15 @@ func TestWorkflowSharedParity(t *testing.T) {
 		require.Error(t, ValidateWorkflowTableRow(table, row))
 	}
 	row["n"] = 1
-	for _, v := range []string{"foo\n", "a://x", "password", strings.Repeat("x", 2049)} {
+	// A string holds any text, up to the size limit of the whole row.
+	for v, ok := range map[string]bool{
+		"line one\nhttps://x.example/?token=1 password: hunter2": true,
+		strings.Repeat("x", 4000):                                true,
+		strings.Repeat("x", 8192):                                false,
+		"bad \xff text":                                          false,
+	} {
 		row["summary"] = v
-		require.Error(t, ValidateWorkflowTableRow(table, row))
+		require.Equal(t, ok, ValidateWorkflowTableRow(table, row) == nil, "%.40q", v)
 	}
 }
 
@@ -174,7 +180,7 @@ func TestWorkflowHiveAck(t *testing.T) {
 func TestWorkflowVersionedCreateConflict(t *testing.T) {
 	for _, code := range []string{"ETAG_MISMATCH", "WRITE_VERSION_MISMATCH"} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-			return workflowResponse(409, Dict{"error": code})
+			return workflowResponse(409, Dict{"error": code, "error_code": code})
 		})
 		for _, creating := range []bool{true, false} {
 			etag, version, want := "e1", "v1", ErrWorkflowRecordChanged

@@ -29,7 +29,9 @@ type HiveArgs struct {
 	ETag         *string
 	Comment      *string
 	// UIActions are the record's console buttons. Update keeps the stored
-	// ones when it is nil and removes them when it is an empty list.
+	// ones when it is nil and removes them when it is an empty list; it still
+	// resets the other user metadata fields left nil. Add writes exactly what
+	// it is given, so nil also removes the stored ones.
 	UIActions []UIAction
 	ARL       string
 }
@@ -87,17 +89,20 @@ type HiveKey = string
 type HiveBatch struct {
 	h        *HiveClient
 	requests []Dict
+	err      error // the first entry that cannot be sent
 }
 
 type GetRecordRequest struct {
 	Record RecordID `json:"record_id" yaml:"record_id"`
 }
 
+// Deprecated: the SDK no longer uses it. HiveBatch builds its own requests.
 type MutationRequest struct {
 	Record RecordID             `json:"record_id" yaml:"record_id"`
 	Config ConfigRecordMutation `json:"record" yaml:"record"`
 }
 
+// Deprecated: the SDK no longer uses it. HiveBatch builds its own requests.
 type MtdMutationRequest struct {
 	Record RecordID `json:"record_id" yaml:"record_id"`
 	UsrMtd UsrMtd   `json:"usr_mtd" yaml:"usr_mtd"`
@@ -834,29 +839,59 @@ func (b *HiveBatch) GetRecordMtd(record RecordID) {
 	})
 }
 
-// precondition keeps the parts of a record's system metadata that a write may
-// carry. The rest is set by the service and never sent back.
-func (m SysMtd) precondition() SysMtd {
-	return SysMtd{Etag: m.Etag, WriteVersion: m.WriteVersion}
+// batchSysMtd is the only system metadata a batched write carries: the etag it
+// is conditional on. The service sets the rest, and a batch cannot honor a
+// write version: the Workflows hives refuse an entry that has one.
+type batchSysMtd struct {
+	Etag string `json:"etag"`
 }
 
-// SetRecord adds a write of a whole record. Of config.SysMtd, only the etag
-// and write version are sent.
-func (b *HiveBatch) SetRecord(record RecordID, config ConfigRecordMutation) {
-	if config.SysMtd != nil {
-		mtd := config.SysMtd.precondition()
-		config.SysMtd = &mtd
+// batchPrecondition returns the part of mtd a batched write carries. A write
+// version without an etag is an error: dropping it would turn a conditional
+// write into an unconditional one.
+func (b *HiveBatch) batchPrecondition(record RecordID, mtd SysMtd) batchSysMtd {
+	if mtd.Etag == "" && mtd.WriteVersion != "" && b.err == nil {
+		b.err = fmt.Errorf("hive batch: %s/%s: a batched write is conditional on its etag, not on a write version", record.Hive.Name, record.Name)
 	}
-	b.requests = append(b.requests, Dict{
-		"set_record": MutationRequest{Record: record, Config: config},
-	})
+	return batchSysMtd{Etag: mtd.Etag}
+}
+
+type batchSetRecord struct {
+	Record RecordID `json:"record_id"`
+	Config struct {
+		SysMtd *batchSysMtd `json:"sys_mtd"`
+		UsrMtd *UsrMtd      `json:"usr_mtd"`
+		Data   Dict         `json:"data"`
+		ARL    string       `json:"arl,omitempty"`
+	} `json:"record"`
+}
+
+type batchSetRecordMtd struct {
+	Record RecordID    `json:"record_id"`
+	UsrMtd UsrMtd      `json:"usr_mtd"`
+	SysMtd batchSysMtd `json:"sys_mtd"`
+}
+
+// SetRecord adds a write of a whole record. Of config.SysMtd, only the etag is
+// sent: a write made with the etag that was read fails with ETAG_MISMATCH if
+// the record changed since. Without an etag, a write version makes Execute
+// fail. A UsrMtd replaces all the stored user metadata, UIActions included.
+func (b *HiveBatch) SetRecord(record RecordID, config ConfigRecordMutation) {
+	set := batchSetRecord{Record: record}
+	set.Config.UsrMtd, set.Config.Data, set.Config.ARL = config.UsrMtd, config.Data, config.ARL
+	if config.SysMtd != nil {
+		mtd := b.batchPrecondition(record, *config.SysMtd)
+		set.Config.SysMtd = &mtd
+	}
+	b.requests = append(b.requests, Dict{"set_record": set})
 }
 
 // SetRecordMtd adds a write of a record's user metadata. Of sysMtd, only the
-// etag and write version are sent.
+// etag is sent, as in SetRecord. usrMtd replaces all the stored user metadata,
+// UIActions included.
 func (b *HiveBatch) SetRecordMtd(record RecordID, usrMtd UsrMtd, sysMtd SysMtd) {
 	b.requests = append(b.requests, Dict{
-		"set_record_mtd": MtdMutationRequest{Record: record, UsrMtd: usrMtd, SysMtd: sysMtd.precondition()},
+		"set_record_mtd": batchSetRecordMtd{Record: record, UsrMtd: usrMtd, SysMtd: b.batchPrecondition(record, sysMtd)},
 	})
 }
 
@@ -867,14 +902,13 @@ func (b *HiveBatch) DelRecord(record RecordID) {
 }
 
 // conditional reports whether a mutation of the batch is conditional: it
-// carries an etag or a write version in its sys_mtd.
+// carries an etag.
 func (b *HiveBatch) conditional() bool {
 	for _, req := range b.requests {
-		if m, ok := req["set_record"].(MutationRequest); ok && m.Config.SysMtd != nil &&
-			(m.Config.SysMtd.Etag != "" || m.Config.SysMtd.WriteVersion != "") {
+		if m, ok := req["set_record"].(batchSetRecord); ok && m.Config.SysMtd != nil && m.Config.SysMtd.Etag != "" {
 			return true
 		}
-		if m, ok := req["set_record_mtd"].(MtdMutationRequest); ok && (m.SysMtd.Etag != "" || m.SysMtd.WriteVersion != "") {
+		if m, ok := req["set_record_mtd"].(batchSetRecordMtd); ok && m.SysMtd.Etag != "" {
 			return true
 		}
 	}
@@ -886,6 +920,9 @@ func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 	// without any "request" form values, which the Hive endpoint rejects.
 	if len(b.requests) == 0 {
 		return []BatchResponse{}, nil
+	}
+	if b.err != nil {
+		return nil, b.err
 	}
 
 	reqs := url.Values{}

@@ -463,6 +463,31 @@ func validateModel(name string, v any) error {
 	return nil
 }
 
+// secretName matches a name that contains, as whole words, a secret.
+var secretName = regexp.MustCompile(`(?:^|_)(?:passwords?|passwd|secrets?|tokens?|cookies?|credentials?|api_?keys?|private_?keys?|session_?ids?)(?:_|$)`)
+var nameHump = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+var nameBreak = regexp.MustCompile(`[^a-z0-9]+`)
+
+// SecretName reports whether a table column or log field name is, as whole
+// words, a secret: password, passwd, secret, token, cookie, credential,
+// api_key, private_key or session_id (and plurals). Words end at any
+// character that is not a letter or digit and at a camelCase hump. Names such
+// as author, auth_type, body, headers and signature are ordinary.
+func SecretName(name string) bool {
+	name = strings.ToLower(nameHump.ReplaceAllString(name, "${1}_${2}"))
+	return secretName.MatchString(nameBreak.ReplaceAllString(name, "_"))
+}
+
+// MaxRecordKeyBytes bounds a table record key.
+const MaxRecordKeyBytes = 256
+
+// ValidRecordKey is the record_key rule: 1-256 bytes of valid UTF-8 without
+// control characters (U+0000-U+001F and U+007F), the same as a run key, so a
+// run can always use its own key in a table. Any other text is a valid key.
+func ValidRecordKey(key string) bool {
+	return key != "" && len(key) <= MaxRecordKeyBytes && utf8.ValidString(key) && !strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
 // MaxRecordTables bounds the distinct tables of one atomic record batch.
 const MaxRecordTables = 4
 
@@ -524,6 +549,12 @@ func validTable(t Object) error {
 	_, bounded := t["max_records"]
 	if set && ttl > 0 && ttl < TableMinTTLSeconds || (set && ttl == 0) != bounded {
 		return fmt.Errorf("%w at /ttl_seconds", Invalid)
+	}
+	columns, _ := t["columns"].(Object)
+	for name := range columns {
+		if SecretName(name) {
+			return fmt.Errorf("%w at /columns", Invalid)
+		}
 	}
 	return nil
 }
