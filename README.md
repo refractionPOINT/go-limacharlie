@@ -103,11 +103,14 @@ An inconsistent create response leaves the outcome unknown.
 
 #### Publish and activate
 
-1. Decode a portable bundle with `wf.Decode[wf.Bundle]`. Set
-   `WORKFLOWS_UPLOAD_ORIGIN=https://host` and `WORKFLOWS_UPLOAD_BUCKET=bucket`.
-   For a trusted emulator only, `WORKFLOWS_LOCAL_UPLOAD_ORIGIN` specifies an
-   exact origin including port, allows HTTP and overrides the bucket check.
-   Keep signed URLs private.
+1. Decode a portable bundle with `wf.Decode[wf.Bundle]`. Uploads need no
+   settings: the API answers with signed URLs, and only
+   `https://storage.googleapis.com` is accepted. To allow only one bucket, set
+   `WORKFLOWS_UPLOAD_BUCKET`. It and `WORKFLOWS_UPLOAD_ORIGIN` can only narrow
+   what is accepted. For a trusted emulator only,
+   `WORKFLOWS_LOCAL_UPLOAD_ORIGIN` specifies an exact origin including port,
+   allows HTTP and replaces the host and bucket checks. Keep signed URLs
+   private.
 2. Call `org.Publish(ctx, bundle, wheelsByDigest, key, targets...)` with a
    deadline. Omit targets for this org or specify up to 2048 distinct orgs
    in one region. An explicit list includes the caller only if listed.

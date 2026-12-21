@@ -2,12 +2,14 @@ package limacharlie
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -60,6 +62,17 @@ func workflowInventory(files []wf.UploadFile) ([]wf.UploadFile, error) {
 	return slots, nil
 }
 
+// workflowStorage is the one host that uploads go to. The service signs every
+// upload for one new object there. The URL comes from the authenticated API,
+// so its bucket needs no configuration.
+const workflowStorage = "https://storage.googleapis.com"
+
+var workflowBucketPathRe = regexp.MustCompile(`^/([a-z0-9][a-z0-9._-]{1,220}[a-z0-9])/.`)
+
+// workflowObjectURL returns the path of a trusted upload URL. The variables
+// WORKFLOWS_UPLOAD_ORIGIN and WORKFLOWS_UPLOAD_BUCKET can only narrow what is
+// accepted. A local stack names its own origin in
+// WORKFLOWS_LOCAL_UPLOAD_ORIGIN.
 func workflowObjectURL(raw string) (string, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawPath != "" || strings.ContainsAny(raw, "#\\") || strings.ContainsAny(u.Path, "\\%") || !fs.ValidPath(strings.TrimPrefix(u.Path, "/")) || u.Path == "/." || !workflowText(u.Path, 4096) {
@@ -69,8 +82,10 @@ func workflowObjectURL(raw string) (string, bool) {
 	if local := os.Getenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN"); local != "" {
 		return u.Path, (u.Scheme == "http" || u.Scheme == "https") && u.Port() != "" && origin == local
 	}
-	bucket := os.Getenv("WORKFLOWS_UPLOAD_BUCKET")
-	return u.Path, u.Scheme == "https" && origin == os.Getenv("WORKFLOWS_UPLOAD_ORIGIN") && bucket != "" && !strings.Contains(bucket, "/") && strings.HasPrefix(u.EscapedPath(), "/"+bucket+"/")
+	bucket := workflowBucketPathRe.FindStringSubmatch(u.Path)
+	return u.Path, bucket != nil && origin == workflowStorage &&
+		origin == cmp.Or(os.Getenv("WORKFLOWS_UPLOAD_ORIGIN"), origin) &&
+		bucket[1] == cmp.Or(os.Getenv("WORKFLOWS_UPLOAD_BUCKET"), bucket[1])
 }
 
 func workflowSlots(files []wf.UploadFile, upload wf.Upload) error {
