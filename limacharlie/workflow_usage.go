@@ -44,7 +44,8 @@ func workflowUsagePage(p *wf.Usage, request wf.Object) bool {
 // workflow_policy.get.
 func (org *Organization) WorkflowUsageBySource(ctx context.Context, period, workflow string) (*wf.Usage, error) {
 	var out *wf.Usage
-	in := wf.RunUsageRequest{Period: period, Workflow: workflow, By: "source"}
+	// Small pages: the service bounds the size of one response.
+	in := wf.RunUsageRequest{Period: period, Workflow: workflow, By: "source", Limit: 100}
 	err := org.WorkflowRunUsagePages(ctx, in, workflowUsagePages, func(page *wf.Usage) error {
 		if out == nil {
 			out = page

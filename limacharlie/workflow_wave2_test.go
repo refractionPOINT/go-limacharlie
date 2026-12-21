@@ -1036,8 +1036,7 @@ func usagePage(cursor string, first, n int) wf.Usage {
 }
 
 func TestWorkflowUsageBySource(t *testing.T) {
-	// The first page is a full one, far past 16 KiB.
-	pages := map[string]wf.Usage{"": usagePage("c1", 1, 5000), "c1": usagePage("c2", 5001, 5000), "c2": usagePage("", 10001, 1)}
+	pages := map[string]wf.Usage{"": usagePage("c1", 1, 100), "c1": usagePage("c2", 101, 100), "c2": usagePage("", 201, 1)}
 	var sent []wf.RunUsageRequest
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		var in wf.RunUsageRequest
@@ -1047,11 +1046,11 @@ func TestWorkflowUsageBySource(t *testing.T) {
 	})
 	usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "score")
 	require.NoError(t, err)
-	require.Len(t, usage.Sources, 10001)
-	require.Equal(t, workflowTestOID(10001), usage.Sources[10000].SourceOID)
+	require.Len(t, usage.Sources, 201)
+	require.Equal(t, workflowTestOID(201), usage.Sources[200].SourceOID)
 	require.Equal(t, "7", usage.RunCount, "the totals are the month's, not summed over pages")
 	require.Empty(t, usage.Cursor)
-	want := wf.RunUsageRequest{Period: "2026-12", Workflow: "score", By: "source"}
+	want := wf.RunUsageRequest{Period: "2026-12", Workflow: "score", By: "source", Limit: 100}
 	require.Len(t, sent, 3)
 	for i, cursor := range []string{"", "c1", "c2"} {
 		want.Cursor = cursor

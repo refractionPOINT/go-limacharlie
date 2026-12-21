@@ -34,7 +34,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - An approval or a run inspection may be up to 512 KiB (was 128 KiB). Their text may contain `[redacted]`, escapes, and a marker where a long value was cut.
 - Request values are bounded as the service bounds them: signal and callback values 64 KiB (`WorkflowMaxValueBytes`), keyed start inputs 16 KiB (`WorkflowMaxKeyedInputBytes`). A webhook key that starts or ends with a space or tab is refused.
 - `WorkflowListReviewQueuePages`: releases awaiting review.
-- Usage per source organization is paged: `RunUsageRequest` takes `Cursor` and `Limit` (both need `By: "source"`) and `Usage` returns `Cursor`. `WorkflowUsageBySource` follows every page and returns one `Usage` with all the sources; `WorkflowRunUsagePages` gives the pages one at a time. A usage response may now be larger than 16 KiB; before, a month with roughly 130 source organizations or more was refused as an invalid response.
+- Usage per source organization is paged: `RunUsageRequest` takes `Cursor` and `Limit` (both need `By: "source"`) and `Usage` returns `Cursor`. `WorkflowUsageBySource` follows every page and returns one `Usage` with all the sources; `WorkflowRunUsagePages` gives the pages one at a time. The SDK now accepts a usage response larger than 16 KiB.
 - `WorkflowSearchRecords` leaves out a record that expired before the page was read, instead of refusing the whole page.
 - `Publish` with a context that has no deadline stops waiting for the build after 45 minutes.
 - No new permission names: every call uses permissions that already exist.
