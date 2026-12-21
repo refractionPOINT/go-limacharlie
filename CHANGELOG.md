@@ -8,6 +8,13 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: a refusal says why and which field is wrong
+
+- `WorkflowError` has a `Message`, and its text ends with it: `workflow: invalid (HTTP 400): queue.ttl_seconds must be a whole number from 300 to 604800`. Before, only the code was shown. It never holds a value that was sent: the text of an older service that may hold one is dropped.
+- A refused start, signal, decision, review, revocation, run control or read says why too: `workflow: budget_exceeded LIMIT_REACHED (HTTP 429): max_starts_per_hour is reached: the policy allows 100 runs an hour`. The service may send reasons that the contract of this version does not list, so do not treat `Reason` as a closed list. A missing permission is named in `Message`.
+- A record refused by the record store's own rules now has the code `invalid`. Before, it was `invalid_response`.
+- A sync push already reports the same text and field: see `SyncRefusedRecord`. It relays the service's text as it is, and an older service may repeat a value of the record there.
+
 ### Sync push and Hive updates keep `ui_actions`
 
 - A sync push whose configuration does not mention a record's `ui_actions` now leaves the stored ones alone. Since sync started comparing `ui_actions`, such a push removed them, for example from `ai_agent`, `ai_skill` and `playbook` records in a configuration exported by an older version. `ui_actions: []` removes them. An exported configuration leaves `ui_actions` out when a record has none, so pushing it back does not remove buttons added since; write `ui_actions: []` for that.
@@ -35,7 +42,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - Request values are bounded as the service bounds them: signal and callback values 64 KiB (`WorkflowMaxValueBytes`), keyed start inputs 16 KiB (`WorkflowMaxKeyedInputBytes`). A webhook key that starts or ends with a space or tab is refused.
 - `WorkflowListReviewQueuePages`: releases awaiting review.
 - Contract update: a suite case's `CaseTrigger` takes `Rule` for a start of kind `dr`, an `Observation` of kind `subflow` gives a child call a fake result, and `ToolRequest` and `ToolResponse` carry the `preview` command's `Overlay` and `PlanPreview`. The pinned compiler moves, so a project needs a new `workflow.lock`. A `GraphNode` tells how many of its steps wait for a sandbox (`Queued`).
-- Contract update: `Event.Detail` (from `WorkflowListEvents`) and `Report.Detail` say which value was missing or did not fit its schema when that ended a run or a case. They name places of the plan and of schemas, not values. The pinned compiler moves again: an optional field that a value passed whole to an activity lacks now stays absent instead of failing the run, so lock and build a project again to get that.
+- Contract update: `Event.Detail` (from `WorkflowListEvents`), `Job.Detail` (from `WorkflowListJobs`) and `Report.Detail` say which value was missing or did not fit its schema when that ended a run or a case. They name places of the plan and of schemas, not values. The pinned compiler moves again: an optional field that a value passed whole to an activity lacks now stays absent instead of failing the run, so lock and build a project again to get that.
 - Usage per source organization is paged: `RunUsageRequest` takes `Cursor` and `Limit` (both need `By: "source"`) and `Usage` returns `Cursor`. `WorkflowUsageBySource` follows every page and returns one `Usage` with all the sources; `WorkflowRunUsagePages` gives the pages one at a time. A request by source without a `Limit` asks for 100 sources per page, because the service bounds the size of one response. The SDK now accepts a usage response larger than 16 KiB.
 - `WorkflowSearchRecords` leaves out a record that expired before the page was read, instead of refusing the whole page.
 - `Publish` with a context that has no deadline stops waiting for the build after 45 minutes.

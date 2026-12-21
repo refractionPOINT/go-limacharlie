@@ -60,8 +60,9 @@ func workflowRequestError(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrWorkflowRequest, fmt.Sprintf(format, args...))
 }
 
-// WorkflowError contains only closed codes. Never propagate a response body,
-// credential, signed URL or untrusted transport error.
+// WorkflowError contains only codes and the service's sentence about a refusal.
+// Never propagate any other part of a response body, a credential, a signed
+// URL or an untrusted transport error.
 type WorkflowError struct {
 	// BuildRequest contains no signed URLs. On a lost publish reply,
 	// persist it to retry the exact keyed command even after slot expiry.
@@ -70,14 +71,77 @@ type WorkflowError struct {
 	IdempotencyKey      string
 	Status              int
 	Code, Reason, Field string
-	Retryable           bool
-	RetryAfterMS        uint64
-	Unknown             bool
-	cause               error
+	// Message says why a request or a record was refused, which field or limit
+	// it is about and what is allowed. It never holds a value that was sent,
+	// and is empty when the service gave none. Show it to people; use Code,
+	// Reason and Field in code, and expect reasons that this version does not
+	// list.
+	Message      string
+	Retryable    bool
+	RetryAfterMS uint64
+	Unknown      bool
+	cause        error
 }
 
 func (e *WorkflowError) Error() string {
-	return fmt.Sprintf("workflow: %s (HTTP %d)", e.Code, e.Status)
+	text := "workflow: " + e.Code
+	if e.Reason != "" && !strings.Contains(e.Message, e.Reason) {
+		text += " " + e.Reason
+	}
+	text += fmt.Sprintf(" (HTTP %d)", e.Status)
+	switch {
+	case e.Message != "":
+		text += ": " + e.Message
+	case e.Field != "":
+		text += ": field " + e.Field
+	}
+	return text
+}
+
+// workflowDetail asks for every reason and a sentence with a refusal. Without
+// it the service sends only what earlier versions of this package can decode.
+const workflowDetail = "application/json; errors=detailed"
+
+var (
+	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
+	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
+	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
+)
+
+// workflowVerdictWords removes what a refusal may quote or refer to: the
+// characters of a name, the word "input", and the form of a reference.
+var workflowVerdictWords = strings.NewReplacer(`"_" or "-"`, "", `"input"`, "", "hive://secret/<name>", "")
+
+// maxWorkflowMessage bounds WorkflowError.Message, in bytes.
+const maxWorkflowMessage = 1024
+
+// workflowMessage bounds the sentence of a refusal and keeps it on one line.
+func workflowMessage(text string) string {
+	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+	}), " ")
+	if len(text) > maxWorkflowMessage {
+		text = strings.ToValidUTF8(text[:maxWorkflowMessage], "") + "..."
+	}
+	return text
+}
+
+// workflowHiveVerdict returns the text of the Hive's own refusal of a record,
+// such as "lc_error_code:INVALID - workflow_policy/triage: owner must be ...",
+// without the code. ok is false for any other answer. An earlier record store
+// named the kind of record twice and showed values of the record, which can be
+// a credential in the wrong field: the text of such a refusal is dropped.
+func workflowHiveVerdict(text string) (string, bool) {
+	m := lcErrorCodeRe.FindStringSubmatch(text)
+	if m == nil || !verdictCodes[m[1]] {
+		return "", false
+	}
+	text = strings.TrimLeft(text[len(m[0]):], " -:")
+	rest := workflowVerdictWords.Replace(text)
+	if workflowOldVerdictRe.MatchString(text) || strings.Contains(rest, `"`) || strings.Contains(rest, "hive://") {
+		return "", true
+	}
+	return workflowMessage(text), true
 }
 
 func (e *WorkflowError) Unwrap() error { return e.cause }
@@ -107,6 +171,16 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 	case 429:
 		e.Code = "rate_limited"
 	}
+	if status == http.StatusUnauthorized {
+		var m struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &m) == nil {
+			if missing := workflowPermissionRe.FindStringSubmatch(m.Error); missing != nil {
+				e.Message = "the caller needs the permission " + missing[1]
+			}
+		}
+	}
 	if op == "inspect_run" && status == 403 {
 		v, _ := wf.Parse(body)
 		m, _ := v.(wf.Object)
@@ -114,12 +188,15 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			switch m["reason_code"] {
 			case "inspection_expired", "inspection_disabled", "authorization_revoked":
 				e.Reason = m["reason_code"].(string)
+				return e
 			}
 		}
-	} else if x, refused, err := workflowErrorBody(op, body); err == nil {
+	}
+	if x, message, refused, err := workflowErrorBody(op, status, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
-		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") {
-			e.Code, e.Reason, e.Field = x.ErrorCode, x.ReasonCode, x.Field
+		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") ||
+			(status == http.StatusRequestEntityTooLarge || status == http.StatusUnsupportedMediaType) && x.ErrorCode == "invalid" {
+			e.Code, e.Reason, e.Field, e.Message = x.ErrorCode, x.ReasonCode, x.Field, message
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
@@ -128,24 +205,41 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 	return e
 }
 
-// workflowErrorBody decodes the service's error. A refusal of a Hive write
-// also repeats the status and a message: it is decided before anything is
-// written, so refused is true.
-func workflowErrorBody(op string, body []byte) (x wf.Error, refused bool, err error) {
-	if op == "hive" {
-		if v, e := wf.Parse(body); e == nil {
-			if m, ok := v.(wf.Object); ok && m["http_status"] != nil {
-				delete(m, "http_status")
-				delete(m, "error")
-				if body, err = wf.Canonical(m); err != nil {
-					return x, false, err
-				}
-				refused = true
-			}
-		}
+// workflowErrorBody decodes the service's error. The reason may be one that the
+// contract of this version does not list. A refusal of a Hive write also
+// repeats the status and has its sentence in error: it is decided before
+// anything is written, so refused is true.
+func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message string, refused bool, err error) {
+	v, err := wf.Parse(body)
+	if err != nil {
+		return x, "", false, err
+	}
+	m, ok := v.(wf.Object)
+	if !ok {
+		return x, "", false, errors.New("not an error of the service")
+	}
+	message, _ = m["message"].(string)
+	if op == "hive" && m["http_status"] == float64(status) {
+		message, _ = m["error"].(string)
+		delete(m, "http_status")
+		delete(m, "error")
+		refused = true
+	}
+	reason, given := m["reason_code"].(string)
+	if _, present := m["reason_code"]; present != given || given && !workflowReasonRe.MatchString(reason) {
+		return x, "", false, errors.New("not a reason")
+	}
+	delete(m, "message")
+	delete(m, "reason_code")
+	if body, err = wf.Canonical(m); err != nil {
+		return x, "", false, err
 	}
 	x, err = wf.Decode[wf.Error](body)
-	return x, refused, err
+	x.ReasonCode = reason
+	if message == x.ErrorCode || message == reason {
+		message = "" // a service that sends no sentence repeats the code
+	}
+	return x, workflowMessage(message), refused, err
 }
 
 func workflowPages(budget int, cursor string, next func(string) (string, error)) error {
@@ -332,6 +426,9 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	}
 	req.GetBody = nil
 	req.Header.Set("User-Agent", c.userAgent())
+	if op != "hive" {
+		req.Header.Set("Accept", workflowDetail)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -394,6 +491,11 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 					// A write without a version relays any failure as a 400,
 					// also one that came after the record was stored.
 					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
+				}
+				if message, refused := workflowHiveVerdict(m.Error); refused && resp.StatusCode == http.StatusBadRequest {
+					// An expiry in the past stays in the past.
+					again := m.Retry == true && !strings.HasPrefix(m.Error, "lc_error_code:INVALID_EXPIRY_TIME")
+					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message, Retryable: again}
 				}
 			}
 		}
