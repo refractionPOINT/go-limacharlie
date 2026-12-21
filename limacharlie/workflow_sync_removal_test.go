@@ -14,8 +14,10 @@ import (
 func TestWorkflowRequestValuesRedacted(t *testing.T) {
 	const secretValue = "do-not-log-me"
 	preview := wf.PreviewReadRequest{Workflow: "inv", Inputs: map[string]any{"sid": secretValue}}
-	change := wf.ChangeRecordRequest{Table: "t", Key: "k", Value: map[string]any{"h": secretValue}}
-	for _, v := range []interface{}{preview, &preview, change, &change} {
+	change := wf.ChangeRecordsRequest{Ops: []wf.RecordOp{{Table: "t", Key: "k", Op: "put", Value: map[string]any{"h": secretValue}}}}
+	changed := wf.RecordChanges{OK: true, Results: []wf.RecordResult{{Table: "t", Key: "k", Action: "put", Value: map[string]any{"h": secretValue}}}}
+	io := wf.StepIO{Available: true, Input: []byte(`"` + secretValue + `"`)}
+	for _, v := range []interface{}{preview, &preview, change, &change, changed, &changed, io, &io} {
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
 			require.NotContains(t, fmt.Sprintf(verb, v), secretValue, verb)
 		}
@@ -25,7 +27,8 @@ func TestWorkflowRequestValuesRedacted(t *testing.T) {
 type rowCount int16
 
 func TestValidateWorkflowTableRowNumbers(t *testing.T) {
-	table := WorkflowTable{Columns: map[string]string{"n": "number"}, TTLSeconds: 60}
+	ttl := uint64(60)
+	table := WorkflowTable{Columns: map[string]string{"n": "number"}, TTLSeconds: &ttl}
 	for _, v := range []any{int8(-1), int16(2), int32(3), int64(4), int(5), uint(6), uint8(7), uint16(8), uint32(9), uint64(10),
 		float32(1.5), 2.5, rowCount(3), json.Number("12"), json.Number("-1.5e3"), json.Number("0")} {
 		require.NoError(t, ValidateWorkflowTableRow(table, map[string]any{"n": v}), "%T %v", v, v)

@@ -1,0 +1,428 @@
+package limacharlie
+
+import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/require"
+)
+
+func testHMAC(secret []byte, msg string) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(msg))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// The v2 signature covers key, delay and flush in fixed positions, so moving a
+// value between fields, or dropping one, changes the signature.
+func TestWorkflowWebhookV2Signature(t *testing.T) {
+	secret := bytes.Repeat([]byte("s"), 32)
+	body := []byte(`{"host":"a"}`)
+	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1...."+string(body)),
+		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{}, body))
+	keyed := WorkflowWebhookKeyed{Key: "host-1", DelaySeconds: 900, Flush: true}
+	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1.host-1.900.1."+string(body)),
+		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", keyed, body))
+	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1.host-1..."+string(body)),
+		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{Key: "host-1"}, body))
+	require.NotEqual(t, WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{Key: "900"}, body),
+		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{DelaySeconds: 900}, body))
+}
+
+func TestWorkflowWebhookKeyedDelivery(t *testing.T) {
+	secret := bytes.Repeat([]byte("s"), 32)
+	body := []byte(`{"host":"a"}`)
+	for _, keyed := range []WorkflowWebhookKeyed{{}, {Key: "host-1"}, {Key: "host-1", DelaySeconds: 900}, {Key: "host-1", Flush: true}} {
+		calls := 0
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			calls++
+			raw, _ := io.ReadAll(r.Body)
+			require.Equal(t, body, raw)
+			require.Equal(t, keyed.Key, r.Header.Get("X-Workflow-Key"))
+			_, hasKey := r.Header["X-Workflow-Key"]
+			require.Equal(t, keyed.Key != "", hasKey)
+			delay := ""
+			if keyed.DelaySeconds != 0 {
+				delay = fmt.Sprint(keyed.DelaySeconds)
+			}
+			require.Equal(t, delay, r.Header.Get("X-Workflow-Delay"))
+			_, hasDelay := r.Header["X-Workflow-Delay"]
+			require.Equal(t, delay != "", hasDelay)
+			flush := ""
+			if keyed.Flush {
+				flush = "1"
+			}
+			require.Equal(t, flush, r.Header.Get("X-Workflow-Flush"))
+			require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1."+keyed.Key+"."+delay+"."+flush+"."+string(body)), r.Header.Get("X-Workflow-Signature"))
+			outcome := "started"
+			if keyed.DelaySeconds != 0 {
+				outcome = "pending"
+			}
+			return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Outcome: outcome, Key: keyed.Key})
+		})
+		receipt, e := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Timestamp: time.Unix(42, 0), Secret: secret, Body: body, Keyed: keyed, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+		require.NoError(t, e, keyed)
+		require.Equal(t, keyed.Key, receipt.Key)
+		require.Equal(t, 1, calls)
+	}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("refused delivery was sent: %v", r.Header)
+		return nil, nil
+	})
+	for _, keyed := range []WorkflowWebhookKeyed{{Key: "a\nb"}, {Key: strings.Repeat("k", 257)}, {Key: "k", DelaySeconds: 604801}, {Key: string([]byte{0xff})}} {
+		_, e := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Timestamp: time.Now(), Secret: secret, Body: body, Keyed: keyed, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+		require.ErrorIs(t, e, ErrWorkflowRequest, keyed)
+	}
+}
+
+func TestWorkflowStartRunKeyed(t *testing.T) {
+	var got map[string]any
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/v1/workflows/"+testOID+"/runs", r.URL.Path)
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Outcome: "queued", Key: "host-1"})
+	})
+	receipt, e := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: "host-1", DelaySeconds: 60, Flush: true, IdempotencyKey: "k1"})
+	require.NoError(t, e)
+	require.Equal(t, "queued", receipt.Outcome)
+	require.Equal(t, map[string]any{"workflow": "triage", "inputs": map[string]any{}, "key": "host-1", "delay_seconds": float64(60), "flush": true, "idempotency_key": "k1"}, got)
+	got = nil
+	_, e = org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: "host-1", StartAtMS: 1_900_000_000_000, IdempotencyKey: "k2"})
+	require.NoError(t, e)
+	require.Equal(t, float64(1_900_000_000_000), got["start_at_ms"])
+	got = nil
+	for _, in := range []wf.StartRunRequest{
+		{Workflow: "triage", Inputs: wf.Object{}, Key: "host-1", DelaySeconds: 60, StartAtMS: 1_900_000_000_000, IdempotencyKey: "k3"},
+		{Workflow: "triage", Inputs: wf.Object{}, Key: "a\x00b", IdempotencyKey: "k4"},
+		{Workflow: "triage", Inputs: wf.Object{}, Key: strings.Repeat("k", 257), IdempotencyKey: "k5"},
+	} {
+		_, e = org.WorkflowStartRun(t.Context(), in)
+		require.ErrorIs(t, e, ErrWorkflowRequest, in)
+		require.Nil(t, got)
+	}
+}
+
+func TestWorkflowChangeRecordsBatch(t *testing.T) {
+	calls := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "/v1/workflows/"+testOID+"/records/change", r.URL.Path)
+		var in wf.ChangeRecordsRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		require.Len(t, in.Ops, 2)
+		return workflowResponse(200, wf.RecordChanges{OK: true, Results: []wf.RecordResult{
+			{Table: "flags", Key: "host-1", Etag: oldArtifact, Action: "put"}, {Table: "flags", Key: "host-2", Action: "delete"},
+		}, Conflicts: []wf.RecordConflict{}})
+	})
+	out, e := org.WorkflowChangeRecords(t.Context(), wf.ChangeRecordsRequest{IdempotencyKey: "k1", Ops: []wf.RecordOp{
+		{Table: "flags", Key: "host-1", Op: "put", Value: wf.Object{"seen": "yes", "count": float64(2)}},
+		{Table: "flags", Key: "host-2", Op: "delete"},
+	}})
+	require.NoError(t, e)
+	require.True(t, out.OK)
+	require.Equal(t, 1, calls)
+	// Table values are scalars only; a nested value never reaches the service.
+	_, e = org.WorkflowChangeRecords(t.Context(), wf.ChangeRecordsRequest{IdempotencyKey: "k2", Ops: []wf.RecordOp{
+		{Table: "flags", Key: "host-1", Op: "put", Value: wf.Object{"nested": wf.Object{"a": "b"}}},
+	}})
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	require.Equal(t, 1, calls)
+}
+
+func TestWorkflowStepIOProjection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		reply wf.StepIO
+		valid bool
+	}{
+		"available":            {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Input: json.RawMessage(`{"a":1}`), Output: json.RawMessage(`"x"`), OutputTruncated: true}, true},
+		"expired":              {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Reason: "inspection_expired"}, true},
+		"unavailable_input":    {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Reason: "inspection_expired", Input: json.RawMessage(`{"a":1}`)}, false},
+		"unavailable_output":   {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Output: json.RawMessage(`1`)}, false},
+		"unavailable_truncate": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, InputTruncated: true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "/v1/workflows/"+testOID+"/runs/"+oldArtifact+"/jobs/"+newArtifact+"/io", r.URL.Path)
+				return workflowResponse(200, tc.reply)
+			})
+			got, e := org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact})
+			if tc.valid {
+				require.NoError(t, e)
+				require.Equal(t, tc.reply.Available, got.Available)
+				return
+			}
+			require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+		})
+	}
+}
+
+func TestWorkflowRunGraphPageSize(t *testing.T) {
+	for _, n := range []int{512, 513} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			items := make([]wf.GraphNode, n)
+			for i := range items {
+				items[i] = wf.GraphNode{StepID: fmt.Sprintf("s%d", i), Scope: []string{}, Use: "lc/http", States: map[string]uint64{"succeeded": 1}, Attempts: 1, JobIds: []string{}}
+			}
+			return workflowResponse(200, wf.RunGraph{RunID: oldArtifact, Items: items})
+		})
+		page, e := org.WorkflowGetRunGraph(t.Context(), wf.GetRunGraphRequest{RunID: oldArtifact})
+		if n == 512 {
+			require.NoError(t, e)
+			require.Len(t, page.Items, n)
+		} else {
+			require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+		}
+	}
+}
+
+func testRollbackPolicy(pkg, profileSHA string, extra string) wf.Object {
+	raw := fmt.Sprintf(`{"version":3,"package_sha256":%q,"profile":"default","profile_sha256":%q,"allow_manual":true%s}`, pkg, profileSHA, extra)
+	v, err := wf.Parse([]byte(raw))
+	if err != nil {
+		panic(err)
+	}
+	return v.(wf.Object)
+}
+
+func TestWorkflowReleaseHistoryProjection(t *testing.T) {
+	entry := wf.ReleaseHistoryEntry{ReleaseSHA256: oldArtifact, PackageSHA256: oldArtifact, Profile: "default", SelectedMS: 1, Author: "user:a", Policy: testRollbackPolicy(oldArtifact, newArtifact, "")}
+	for name, mutate := range map[string]func(*wf.ReleaseHistoryEntry){
+		"valid":            func(*wf.ReleaseHistoryEntry) {},
+		"package_mismatch": func(e *wf.ReleaseHistoryEntry) { e.PackageSHA256 = newArtifact },
+		"profile_mismatch": func(e *wf.ReleaseHistoryEntry) { e.Profile = "other" },
+		"foreign_target": func(e *wf.ReleaseHistoryEntry) {
+			e.Policy = testRollbackPolicy(oldArtifact, newArtifact, fmt.Sprintf(`,"targets":{"there":%q}`, workflowTestOID(9)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			item := entry
+			mutate(&item)
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, "/v1/workflows/"+testOID+"/releases/history", r.URL.Path)
+				return workflowResponse(200, wf.ReleaseHistoryPage{Workflow: "triage", Items: []wf.ReleaseHistoryEntry{item}})
+			})
+			page, e := org.WorkflowListReleaseHistory(t.Context(), wf.ListReleaseHistoryRequest{Workflow: "triage"})
+			if name == "valid" {
+				require.NoError(t, e)
+				require.Len(t, page.Items, 1)
+				return
+			}
+			require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+		})
+	}
+}
+
+// rollbackServer serves the policy record, a newest-first history and the
+// Hive write, recording what was written.
+type rollbackServer struct {
+	t        *testing.T
+	current  wf.Object
+	history  []wf.ReleaseHistoryEntry
+	written  url.Values
+	writes   int
+	pageSize int
+}
+
+func (s *rollbackServer) org() *Organization {
+	return workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		hivePath := "/v1/hive/" + WorkflowPolicyHive + "/" + testOID + "/triage/data"
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + hivePath:
+			return workflowResponse(200, Dict{"data": s.current, "sys_mtd": Dict{"etag": "etag-1", "write_version": "wv-1"}, "usr_mtd": Dict{"enabled": true, "tags": []string{"prod"}, "comment": "c"}})
+		case "POST /v1/workflows/" + testOID + "/releases/history":
+			var in wf.ListReleaseHistoryRequest
+			require.NoError(s.t, json.NewDecoder(r.Body).Decode(&in))
+			require.Equal(s.t, "triage", in.Workflow)
+			start := 0
+			if in.Cursor != "" {
+				fmt.Sscan(in.Cursor, &start)
+			}
+			end := min(start+s.pageSize, len(s.history))
+			page := wf.ReleaseHistoryPage{Workflow: "triage", Items: s.history[start:end]}
+			if end < len(s.history) {
+				page.Cursor = fmt.Sprint(end)
+			}
+			return workflowResponse(200, page)
+		case "POST " + hivePath:
+			s.writes++
+			raw, _ := io.ReadAll(r.Body)
+			form, err := url.ParseQuery(string(raw))
+			require.NoError(s.t, err)
+			s.written = form
+			return workflowResponse(200, WorkflowWriteReceipt{RecordID: RecordID{GUID: GlobalID(workflowTestOID(1)), Hive: HiveID{Name: WorkflowPolicyHive, Partition: PartitionID(testOID)}, Name: "triage"}, ETag: "etag-2", WriteVersion: "wv-2"})
+		}
+		s.t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		return nil, nil
+	})
+}
+
+func TestWorkflowRollback(t *testing.T) {
+	pkgs := []string{wf.Hash([]byte("p3")), wf.Hash([]byte("p2")), wf.Hash([]byte("p1"))}
+	history := make([]wf.ReleaseHistoryEntry, len(pkgs))
+	for i, pkg := range pkgs {
+		// Each retained policy carries the live controls it had then; a
+		// rollback must not bring them back.
+		history[i] = wf.ReleaseHistoryEntry{ReleaseSHA256: wf.Hash([]byte("r" + pkg)), PackageSHA256: pkg, Profile: "default", SelectedMS: uint64(30 - i), Author: "user:a",
+			Policy: testRollbackPolicy(pkg, newArtifact, `,"max_active":2,"paused":true`), Live: i == 0}
+	}
+	current := testRollbackPolicy(pkgs[0], newArtifact, `,"max_active":7,"keep_releases":5`)
+	for name, to := range map[string]WorkflowRollbackTarget{"back_1": {Back: 1}, "back_2": {Back: 2}, "by_sha": {ReleaseSHA256: history[2].ReleaseSHA256}} {
+		t.Run(name, func(t *testing.T) {
+			s := &rollbackServer{t: t, current: current, history: history, pageSize: 1}
+			want := history[2]
+			if name == "back_1" {
+				want = history[1]
+			}
+			receipt, policy, e := s.org().WorkflowRollback(t.Context(), "triage", to)
+			require.NoError(t, e)
+			require.Equal(t, "etag-2", receipt.ETag)
+			require.Equal(t, 1, s.writes)
+			require.Equal(t, "etag-1", s.written.Get("etag"))
+			require.Equal(t, "wv-1", s.written.Get("expected_version"))
+			var mtd map[string]any
+			require.NoError(t, json.Unmarshal([]byte(s.written.Get("usr_mtd")), &mtd))
+			require.Equal(t, true, mtd["enabled"])
+			require.Equal(t, []any{"prod"}, mtd["tags"])
+			var data map[string]any
+			require.NoError(t, json.Unmarshal([]byte(s.written.Get("data")), &data))
+			require.Equal(t, want.PackageSHA256, data["package_sha256"])
+			require.Equal(t, float64(7), data["max_active"])
+			require.Equal(t, float64(5), data["keep_releases"])
+			require.NotContains(t, data, "paused")
+			require.Equal(t, want.PackageSHA256, policy["package_sha256"])
+			_, e = ParseWorkflowPolicy([]byte(s.written.Get("data")), testOID)
+			require.NoError(t, e)
+		})
+	}
+	for name, tc := range map[string]struct {
+		to     WorkflowRollbackTarget
+		reason string
+	}{
+		"not_retained": {WorkflowRollbackTarget{Back: 3}, "RELEASE_NOT_RETAINED"},
+		"unknown_sha":  {WorkflowRollbackTarget{ReleaseSHA256: oldArtifact}, "RELEASE_NOT_RETAINED"},
+		"is_live":      {WorkflowRollbackTarget{ReleaseSHA256: history[0].ReleaseSHA256}, "RELEASE_IS_LIVE"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &rollbackServer{t: t, current: current, history: history, pageSize: 2}
+			_, _, e := s.org().WorkflowRollback(t.Context(), "triage", tc.to)
+			var we *WorkflowError
+			require.ErrorAs(t, e, &we)
+			require.Equal(t, tc.reason, we.Reason)
+			require.Zero(t, s.writes)
+		})
+	}
+	s := &rollbackServer{t: t, current: current, history: history, pageSize: 2}
+	for _, to := range []WorkflowRollbackTarget{{}, {Back: -1}, {Back: 1, ReleaseSHA256: oldArtifact}, {ReleaseSHA256: "nothex"}} {
+		_, _, e := s.org().WorkflowRollback(t.Context(), "triage", to)
+		require.ErrorIs(t, e, ErrWorkflowRequest, to)
+	}
+	require.Zero(t, s.writes)
+}
+
+func TestWorkflowRollbackPolicyMismatch(t *testing.T) {
+	entry := wf.ReleaseHistoryEntry{ReleaseSHA256: oldArtifact, PackageSHA256: newArtifact, Profile: "default", Policy: testRollbackPolicy(oldArtifact, newArtifact, "")}
+	_, e := WorkflowRollbackPolicy(entry, wf.Object{}, testOID)
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+}
+
+func testFleetItem(oid, workflow, state string) WorkflowFleetActivation {
+	item := WorkflowFleetActivation{OID: oid, Workflow: workflow, State: state}
+	if state == "unknown" {
+		item.Reason = "SITE_UNAVAILABLE"
+	} else {
+		item.PackageSHA256, item.ReleaseSHA256 = oldArtifact, newArtifact
+	}
+	return item
+}
+
+func TestWorkflowFleetActivations(t *testing.T) {
+	pages := []WorkflowFleetPage{
+		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready"), testFleetItem(workflowTestOID(1), "b", "paused"), testFleetItem(workflowTestOID(2), "", "unknown")}, Cursor: workflowTestOID(2)},
+		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "blocked")}},
+	}
+	var requests []WorkflowFleetRequest
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/v1/workflows-fleet/activations", r.URL.Path)
+		var in WorkflowFleetRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		requests = append(requests, in)
+		return workflowResponse(200, pages[len(requests)-1])
+	})
+	var items []WorkflowFleetActivation
+	e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Limit: 2}, 3, func(p *WorkflowFleetPage) error {
+		items = append(items, p.Items...)
+		return nil
+	})
+	require.NoError(t, e)
+	require.Len(t, items, 4)
+	require.Equal(t, []WorkflowFleetRequest{{Limit: 2}, {Limit: 2, Cursor: workflowTestOID(2)}}, requests)
+
+	in := WorkflowFleetRequest{Workflow: "a", Cursor: workflowTestOID(1), OIDs: []string{workflowTestOID(2), workflowTestOID(3)}}
+	for name, tc := range map[string]struct {
+		page  WorkflowFleetPage
+		valid bool
+	}{
+		"valid":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown"), testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: workflowTestOID(3)}, true},
+		"before_cursor":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready")}}, false},
+		"after_next":       {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: workflowTestOID(2)}, false},
+		"cursor_backwards": {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: workflowTestOID(1)}, false},
+		"not_requested":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(4), "a", "ready")}}, false},
+		"other_workflow":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "b", "ready")}}, false},
+		"unsorted":         {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "ready"), testFleetItem(workflowTestOID(2), "a", "ready")}}, false},
+		"duplicate":        {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "ready"), testFleetItem(workflowTestOID(2), "a", "ready")}}, false},
+		"unknown_state":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "running")}}, false},
+		"unknown_with_pkg": {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "unknown", PackageSHA256: oldArtifact}}}, false},
+		"omitted_workflow": {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "", "unknown")}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) { return workflowResponse(200, tc.page) })
+			page, e := org.WorkflowFleetActivations(t.Context(), in)
+			if tc.valid {
+				require.NoError(t, e)
+				require.Equal(t, tc.page, *page)
+				return
+			}
+			require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+		})
+	}
+	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		t.Fatal("refused request was sent")
+		return nil, nil
+	})
+	tooMany := make([]string, WorkflowFleetMaxOIDs+1)
+	for i := range tooMany {
+		tooMany[i] = workflowTestOID(i)
+	}
+	for _, bad := range []WorkflowFleetRequest{
+		{Limit: WorkflowFleetMaxLimit + 1}, {Limit: -1}, {Cursor: "nope"}, {Workflow: "Bad Name"}, {PackageSHA256: "x"},
+		{GroupID: "group"}, {OIDs: []string{workflowTestOID(1), workflowTestOID(1)}}, {OIDs: tooMany},
+	} {
+		_, e := org.WorkflowFleetActivations(t.Context(), bad)
+		require.ErrorIs(t, e, ErrWorkflowRequest)
+	}
+}
+
+func TestWorkflowReviewQueue(t *testing.T) {
+	calls := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "/v1/workflows/"+testOID+"/releases/search", r.URL.Path)
+		var in wf.ListReleasesRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		require.Equal(t, wf.ListReleasesRequest{State: "awaiting_review", Workflow: "triage"}, in)
+		return workflowResponse(200, wf.ReleasePage{Items: []wf.ReleaseSummary{}})
+	})
+	require.NoError(t, org.WorkflowListReviewQueuePages(t.Context(), "triage", 1, func(*wf.ReleasePage) error { return nil }))
+	require.Equal(t, 1, calls)
+}

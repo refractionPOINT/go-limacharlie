@@ -13,7 +13,9 @@ const SourceFormat = "limacharlie.workflow-source"
 
 // LiveControls are policy fields checked live at admission. They never change
 // the frozen release, so they are outside the intent digest.
-var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "owner", "monitor"}
+// Hive's sameWorkflowIntent uses the same list.
+var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "max_events_per_hour",
+	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "owner", "monitor"}
 
 // PackageID returns P, the portable source package ID: SHA-256 of
 // ["wf.source.v1", SourceFormat, entries] with entries sorted by role, path and

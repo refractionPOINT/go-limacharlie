@@ -227,6 +227,9 @@ func workflowLimit(response string) int64 {
 		return 384 << 10
 	case "Inspection", "ApprovalDetail", "Sample":
 		return 128 << 10
+	case "PlanView":
+		// A plan view is one JSON of at most 4 MiB.
+		return 4 << 20
 	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
 		return 16 << 10
 	case "Hive":
@@ -352,7 +355,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	for _, k := range []string{"inputs", "value"} {
 		if v, ok := m[k]; ok {
 			b, _ := wf.Canonical(v)
-			if len(b) > 65536 {
+			if uint64(len(b)) > wf.DefaultCatalog().Limits["input_bytes"] {
 				return false
 			}
 		}
@@ -380,15 +383,20 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		}
 		_, err := workflowInventory(v.Files)
 		return err == nil
-	case wf.ChangeRecordRequest:
-		if v.Etag != "" && !workflowSHA256Re.MatchString(v.Etag) {
-			return false
+	case wf.ChangeRecordsRequest:
+		// The contract checks the batch's cross-field rules. A value holds
+		// named, non-null scalar columns, as a stored record does.
+		ops, _ := m["ops"].([]any)
+		for _, x := range ops {
+			op, _ := x.(wf.Object)
+			if value, ok := op["value"]; ok && !workflowScalars(value, true) {
+				return false
+			}
 		}
-		if v.Action == "delete" {
-			return v.Etag != "" && m["value"] == nil
-		}
-		return workflowScalars(m["value"], true)
-
+	case wf.StartWebhookRunRequest:
+		return v.Key == "" || workflowText(v.Key, 256)
+	case wf.StartRunRequest:
+		return v.Key == "" || workflowText(v.Key, 256)
 	}
 	return true
 }
@@ -434,6 +442,15 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		headers.Set("X-Workflow-Timestamp", h.Timestamp)
 		headers.Set("X-Workflow-Id", h.ID)
 		headers.Set("X-Workflow-Signature", h.Signature)
+		if h.Key != "" {
+			headers.Set("X-Workflow-Key", h.Key)
+		}
+		if h.DelaySeconds != 0 {
+			headers.Set("X-Workflow-Delay", strconv.FormatUint(h.DelaySeconds, 10))
+		}
+		if h.Flush {
+			headers.Set("X-Workflow-Flush", "1")
+		}
 	case r.Method == http.MethodGet:
 		raw = nil
 		if len(body) > 0 {
@@ -542,7 +559,12 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	}
 	if rows, ok := out["items"].([]any); ok {
 		limit, _ := m["limit"].(float64)
-		if len(rows) > 100 || limit > 0 && len(rows) > int(limit) {
+		// A run graph page holds up to one plan's nodes (512); other pages 100.
+		maxRows := 100
+		if _, graph := result.(*wf.RunGraph); graph {
+			maxRows = 512
+		}
+		if len(rows) > maxRows || limit > 0 && len(rows) > int(limit) {
 			return false
 		}
 		for _, row := range rows {
@@ -627,6 +649,17 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return op == "get_read_session" || op == "close_read_session" && v.State == "closed" && workflowSuccessor(m["expected_revision"], v.Revision) || op == "create_read_session" && v.State == "open"
 	case *wf.Sample:
 		return wf.ValidSample(*v)
+	case *wf.StepIO:
+		// Values travel only when the engine says they are available.
+		return v.Available || len(v.Input) == 0 && len(v.Output) == 0 && !v.InputTruncated && !v.OutputTruncated
+	case *wf.ReleaseHistoryPage:
+		for i, item := range v.Items {
+			raw, _ := out["items"].([]any)[i].(wf.Object)
+			policy, _ := raw["policy"].(wf.Object)
+			if item.Policy["package_sha256"] != item.PackageSHA256 || item.Policy["profile"] != item.Profile || !workflowPolicyRefs(policy, oid) {
+				return false
+			}
+		}
 	case *wf.Inspection, *wf.ApprovalDetail:
 		return workflowScalars(out["fields"], false)
 	}

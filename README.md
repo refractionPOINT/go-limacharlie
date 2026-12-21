@@ -134,6 +134,28 @@ An inconsistent create response leaves the outcome unknown.
    `WorkflowAddReview` with the release, proof, revision, decision and a
    unique idempotency key. The review target reports `CanReview`.
 
+#### Keyed starts, history and fleet status
+
+- `WorkflowStartRun` takes `Key`, `DelaySeconds` or `StartAtMS`, and
+  `Flush`. Starts with the same key join one batch; the receipt's `Outcome`
+  says whether a run `started`, was `queued` or is `pending`. Webhook
+  deliveries set the same fields in `WorkflowWebhookRequest.Keyed`, which are
+  signed with the delivery (signature v2, see `WorkflowWebhookSignature`).
+- `WorkflowChangeRecords` writes several table records in one call.
+- `WorkflowListReleaseHistoryPages` lists a policy's retained releases,
+  newest first. `WorkflowRollback` returns to one of them (by release or
+  `Back: N`) with one policy write: the retained release's policy plus the
+  current live controls. A release outside the history must be published
+  again.
+- `WorkflowFleetActivationsPages` lists policy status across your
+  organizations. An org whose region did not answer is listed with state
+  `unknown` and reason `SITE_UNAVAILABLE`.
+- `WorkflowListReviewQueuePages` lists releases awaiting review.
+- `WorkflowGetRunGraph`, `WorkflowGetStepIo`, `WorkflowGetPlanView`,
+  `WorkflowGetHealth`, `WorkflowListHealthPages` and `WorkflowListQueuePages`
+  read a run's graph, a step's input and output, the plan, policy health and
+  the keyed-start queue.
+
 #### Infrastructure as code
 
 Select each hive explicitly with `SyncOptions.SyncHives`. All five hives

@@ -8,6 +8,19 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows keyed starts, tables, rollback and fleet (experimental, breaking)
+
+- `WorkflowStartRun` accepts `key`, `delay_seconds`, `start_at_ms` and `flush`. `delay_seconds` and `start_at_ms` cannot be combined. Receipts carry `outcome` (`started`, `queued` or `pending`) and the key.
+- Webhook signature v2. `WorkflowWebhookSignature` now takes a `WorkflowWebhookKeyed` and signs `v2.<timestamp>.<oid>.<workflow>.<id>.<key>.<delay>.<flush>.<body>`; v1 signatures are no longer accepted. `WorkflowSendWebhook` sends `X-Workflow-Key`, `X-Workflow-Delay` and `X-Workflow-Flush` from `WorkflowWebhookRequest.Keyed`.
+- `WorkflowChangeRecords` replaces `WorkflowChangeRecord`: one call applies a batch of record operations (`workflow_policy.get` and `workflow_policy.set`).
+- `WorkflowTable` gains `ttl_from` and `max_records`; `ttl_seconds` is optional (absent means the 7-day default; 0 means records never expire and then needs `max_records`). Table rows may leave columns out.
+- New reads: `WorkflowGetHealth`, `WorkflowListHealth`, `WorkflowListQueue`, `WorkflowGetPlanView`, `WorkflowGetRunGraph` (up to 512 nodes per page) and `WorkflowGetStepIo`, which needs `workflow.run.get` and `workflow.evidence.get`.
+- `WorkflowListReleaseHistory` and `WorkflowRollback`: return a policy to a retained release with one policy write (the retained policy fields plus the current live controls), with no re-upload. Requires `workflow_policy.get` and `workflow_policy.set`.
+- `WorkflowFleetActivations` and `WorkflowFleetActivationsPages`: policy activation status across every org you can read with `workflow_policy.get`, optionally narrowed to a workflow, package, org group or org list.
+- `WorkflowListReviewQueuePages`: releases awaiting review.
+- No new permission names: every call uses permissions that already exist.
+- The bundled portable contract is refreshed. Rebuild experimental package locks against the matching catalog; test suites are version 3.
+
 ### Workflows review inbox
 
 - `WorkflowListReleases` and `WorkflowListReleasesPages` list the organization's releases in one review state: `awaiting_review` (default), `approved`, `denied` or `revoked`. You can narrow the list to one workflow. Items come newest frozen first and carry the revision that `WorkflowAddReview` expects, the author, the reviewer, the review-gate blockers and whether the caller may review. Requires `workflow.get` and `workflow_policy.get`. A page whose items do not match the requested state is refused as `invalid_response`.

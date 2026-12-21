@@ -32,7 +32,7 @@ func TestWorkflowHealthRequiresCompleteSnapshot(t *testing.T) {
 					}
 					return workflowResponse(200, page)
 				}
-				run := wf.Run{RunID: oldArtifact, Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, Revision: "1", State: "completed", CreatedMS: page.UntilMS - 1}
+				run := wf.Run{RunID: oldArtifact, Workflow: in.Workflow, ReleaseSHA256: in.ReleaseSHA256, ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, Revision: "1", State: "completed", Trigger: "manual", CreatedMS: page.UntilMS - 1}
 				page = testHealthPage(in, []wf.Run{run}, "", serverSnapshot)
 				switch fault {
 				case "missing_watermark":
