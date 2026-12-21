@@ -936,6 +936,34 @@ type Fence struct {
 	Generation   string `json:"generation"`
 	Denied       bool   `json:"denied"`
 }
+type RevocationMatch struct {
+	Workflow      string `json:"workflow"`
+	ReleaseSHA256 string `json:"release_sha256"`
+	ViaChild      string `json:"via_child,omitempty"`
+	ActiveRuns    uint64 `json:"active_runs"`
+}
+type RevocationPreview struct {
+	Selector          string            `json:"selector"`
+	Value             string            `json:"value"`
+	Generation        string            `json:"generation,omitempty"`
+	Denied            bool              `json:"denied"`
+	RevocationID      string            `json:"revocation_id,omitempty"`
+	AffectedWorkflows uint64            `json:"affected_workflows"`
+	AffectedReleases  uint64            `json:"affected_releases"`
+	ActiveRuns        uint64            `json:"active_runs"`
+	Items             []RevocationMatch `json:"items"`
+	Cursor            string            `json:"cursor,omitempty"`
+	Incomplete        bool              `json:"incomplete,omitempty"`
+}
+type Revocation struct {
+	RevocationID string `json:"revocation_id"`
+	Selector     string `json:"selector"`
+	Value        string `json:"value"`
+	Generation   string `json:"generation"`
+	Actor        string `json:"actor"`
+	Reason       string `json:"reason"`
+	ChangedMS    uint64 `json:"changed_ms"`
+}
 type Receipt struct {
 	RunID          string `json:"run_id,omitempty"`
 	State          string `json:"state"`
@@ -1021,6 +1049,19 @@ type Replay struct {
 	State      string      `json:"state"`
 	Revision   string      `json:"revision"`
 	Comparison *Comparison `json:"comparison,omitempty"`
+}
+type ReplaySummary struct {
+	ReplayID        string `json:"replay_id"`
+	RunID           string `json:"run_id"`
+	Workflow        string `json:"workflow"`
+	CandidateSHA256 string `json:"candidate_sha256,omitempty"`
+	State           string `json:"state"`
+	CreatedMS       uint64 `json:"created_ms"`
+	ExpiresAtMS     uint64 `json:"expires_at_ms"`
+}
+type ReplayPage struct {
+	Items  []ReplaySummary `json:"items"`
+	Cursor string          `json:"cursor,omitempty"`
 }
 type Capture struct {
 	EvidenceID     string `json:"evidence_id"`
@@ -1109,6 +1150,7 @@ type Health struct {
 	QueuedEvents     string            `json:"queued_events"`
 	OldestPendingMS  uint64            `json:"oldest_pending_ms,omitempty"`
 	LagMS            uint64            `json:"lag_ms"`
+	CountedSinceMS   uint64            `json:"counted_since_ms,omitempty"`
 	StartsLastHour   string            `json:"starts_last_hour"`
 	EventsLastHour   string            `json:"events_last_hour"`
 	FailuresLastHour string            `json:"failures_last_hour"`
@@ -1305,6 +1347,10 @@ type CapturePage struct {
 	Items  []Capture `json:"items"`
 	Cursor string    `json:"cursor,omitempty"`
 }
+type RevocationPage struct {
+	Items  []Revocation `json:"items"`
+	Cursor string       `json:"cursor,omitempty"`
+}
 type SearchRecordsRequest struct {
 	Table  string `json:"table"`
 	Key    string `json:"key,omitempty"`
@@ -1456,6 +1502,18 @@ type ClearRevocationRequest struct {
 	ExpectedGeneration string `json:"expected_generation"`
 	IdempotencyKey     string `json:"idempotency_key"`
 }
+type PreviewRevocationRequest struct {
+	Selector string `json:"selector"`
+	Value    string `json:"value"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
+}
+type ListRevocationsRequest struct {
+	Selector string `json:"selector,omitempty"`
+	Value    string `json:"value,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
+}
 type StartWebhookRunRequest struct {
 	Workflow     string `json:"workflow"`
 	Timestamp    string `json:"timestamp"`
@@ -1605,6 +1663,12 @@ type CreateReplayRequest struct {
 }
 type GetReplayRequest struct {
 	ReplayID string `json:"replay_id"`
+}
+type ListReplaysRequest struct {
+	RunID    string `json:"run_id,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
 }
 type SearchEvidenceRequest struct {
 	RunID  string `json:"run_id"`

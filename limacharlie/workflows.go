@@ -528,11 +528,17 @@ func workflowText(s string, limit int) bool {
 
 func workflowID(s string) bool { return s != "." && s != ".." && workflowIDRe.MatchString(s) }
 
+// workflowRevocationReasonBytes is the service's bound on the reason of revoke and clear_revocation.
+const workflowRevocationReasonBytes = 256
+
 func workflowRequestOK(oid string, m wf.Object, in any) bool {
-	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state"} {
+	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "operation", "state"} {
 		if s, ok := m[k].(string); ok && !workflowText(s, 512) {
 			return false
 		}
+	}
+	if s, ok := m["reason"].(string); ok && !workflowText(s, workflowRevocationReasonBytes) {
+		return false
 	}
 	if s, ok := m["workflow"].(string); ok && !ValidWorkflowName(s) {
 		return false
@@ -700,10 +706,13 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 	return &out, nil
 }
 
-// workflowLiveRows drops the records of a page that expired on their way here:
+// workflowExpiringRows says whether the rows of op's pages end one by one.
+func workflowExpiringRows(op string) bool { return op == "search_records" || op == "list_replays" }
+
+// workflowLiveRows drops the rows of such a page that expired on their way here:
 // they are absent, and must not cost the caller the rest of the page.
 func workflowLiveRows(op string, raw []byte) ([]byte, error) {
-	if op != "search_records" {
+	if !workflowExpiringRows(op) {
 		return raw, nil
 	}
 	v, err := wf.Parse(raw)
@@ -803,7 +812,25 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		}
 		for _, row := range rows {
 			item, ok := row.(wf.Object)
-			if !ok || !workflowEcho(m, item) {
+			if !ok {
+				return false
+			}
+			if op == "list_revocations" {
+				// The reason is what a person wrote with the revocation, not a code. The service
+				// checks only its length, so refusing its characters here would hide every other
+				// revocation on the page. Escape it before printing it to a terminal.
+				if reason, _ := item["reason"].(string); reason == "" || len(reason) > workflowRevocationReasonBytes {
+					return false
+				}
+				item = maps.Clone(item)
+				delete(item, "reason")
+				for _, k := range []string{"selector", "value"} {
+					if want, ok := m[k]; ok && item[k] != want {
+						return false
+					}
+				}
+			}
+			if !workflowEcho(m, item) {
 				return false
 			}
 			if (op == "list_runs" || op == "list_jobs") && m["state"] != nil && m["state"] != item["state"] {
@@ -815,13 +842,21 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			if op == "search_records" && !workflowScalars(item["value"], true) {
 				return false
 			}
-			// workflowLiveRows already left out the expired records of a page.
-			if expires, ok := item["expires_at_ms"].(float64); ok && op != "search_records" && int64(expires) <= time.Now().UnixMilli() {
+			// workflowLiveRows already left out the expired rows of these pages.
+			if expires, ok := item["expires_at_ms"].(float64); ok && !workflowExpiringRows(op) && int64(expires) <= time.Now().UnixMilli() {
 				return false
 			}
 		}
 	}
 	switch v := result.(type) {
+	case *wf.RevocationPreview:
+		for _, item := range v.Items {
+			if item.ViaChild != "" && !ValidWorkflowName(item.ViaChild) {
+				return false
+			}
+		}
+		// Only a revocation has a generation, and a connection cannot have one.
+		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == (v.Selector == "connection")
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
 	case *wf.Usage:
