@@ -201,6 +201,59 @@ func workflowStrictDecode(raw []byte, out any) error {
 	return nil
 }
 
+// workflowReplyDecode decodes one JSON object that the service answered. It
+// leaves out the fields that out does not have, so an answer with a field of a
+// later version still reads. The rest is checked as workflowStrictDecode does.
+func workflowReplyDecode(raw []byte, out any) error {
+	parsed, err := wf.Parse(raw)
+	if err != nil {
+		return errors.New("must be a JSON object")
+	}
+	known, err := wf.Canonical(workflowKnownFields(parsed, reflect.TypeOf(out)))
+	if err != nil {
+		return errors.New("must be a JSON object")
+	}
+	return workflowStrictDecode(known, out)
+}
+
+// workflowKnownFields returns v without the object fields that typ lacks. A
+// name that differs in case only is another field.
+func workflowKnownFields(v any, typ reflect.Type) any {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	switch x := v.(type) {
+	case wf.Object:
+		out := make(wf.Object, len(x))
+		switch typ.Kind() {
+		case reflect.Map:
+			for k, item := range x {
+				out[k] = workflowKnownFields(item, typ.Elem())
+			}
+		case reflect.Struct:
+			for _, f := range reflect.VisibleFields(typ) {
+				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if item, ok := x[name]; ok && name != "" && name != "-" {
+					out[name] = workflowKnownFields(item, f.Type)
+				}
+			}
+		default:
+			return v
+		}
+		return out
+	case []any:
+		if typ.Kind() != reflect.Slice {
+			return v
+		}
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = workflowKnownFields(item, typ.Elem())
+		}
+		return out
+	}
+	return v
+}
+
 func workflowDataJSON(d Dict) ([]byte, error) {
 	raw, err := json.Marshal(d)
 	if err != nil {

@@ -190,7 +190,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 	if op == "inspect_run" && status == 403 {
 		v, _ := wf.Parse(body)
 		m, _ := v.(wf.Object)
-		if m["error"] == "forbidden" && len(m) == 2 {
+		if m["error"] == "forbidden" {
 			switch m["reason_code"] {
 			case "inspection_expired", "inspection_disabled", "authorization_revoked":
 				e.Reason = m["reason_code"].(string)
@@ -230,6 +230,8 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message 
 		delete(m, "http_status")
 		delete(m, "error")
 		refused = true
+	} else if op == "hive" && m["http_status"] != nil {
+		return x, "", false, errors.New("the error of another answer")
 	}
 	reason, given := m["reason_code"].(string)
 	if _, present := m["reason_code"]; present != given || given && !workflowReasonRe.MatchString(reason) {
@@ -240,7 +242,7 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message 
 	if body, err = wf.Canonical(m); err != nil {
 		return x, "", false, err
 	}
-	x, err = wf.Decode[wf.Error](body)
+	x, _, err = wf.DecodeReply[wf.Error](body)
 	x.ReasonCode = reason
 	if message == x.ErrorCode || message == reason {
 		message = "" // a service that sends no sentence repeats the code
@@ -695,6 +697,12 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		}
 	}
 	raw, err = workflowLiveRows(op, raw)
+	if err != nil {
+		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
+	}
+	// The service may send fields that this version does not know. They are
+	// left out, and the checks below see the answer without them.
+	raw, _, err = wf.Project(r.Response, raw)
 	if err != nil {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}

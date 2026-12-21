@@ -48,7 +48,7 @@ func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name st
 		return nil, err
 	}
 	var ack WorkflowWriteReceipt
-	if workflowStrictDecode(raw, &ack) != nil || ack.RecordID.Hive.Name != hive || string(ack.RecordID.Hive.Partition) != org.GetOID() ||
+	if workflowReplyDecode(raw, &ack) != nil || ack.RecordID.Hive.Name != hive || string(ack.RecordID.Hive.Partition) != org.GetOID() ||
 		string(ack.RecordID.Name) != name || !ValidWorkflowOID(string(ack.RecordID.GUID)) || ack.ETag == "" || ack.ETag == "0" ||
 		!validWorkflowWriteVersion(ack.WriteVersion) || ack.WriteVersion == version {
 		return nil, &WorkflowError{Code: "invalid_response", Status: http.StatusOK, Unknown: true}

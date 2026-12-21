@@ -997,7 +997,7 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 		"too long":        {"hive", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"` + long + `"}`, "workflow: invalid (HTTP 400): " + long[:1024] + "...", 400, "", long[:1024] + "..."},
 		"another status":  {"hive", `{"error_code":"unavailable","retryable":true,"http_status":400,"error":"proxy text"}`, "workflow: invalid_response (HTTP 502)", 502, "", ""},
 		"not a refusal":   {"hive", `{"error":"proxy text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
-		"another request": {"start_run", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
+		"another request": {"start_run", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"text"}`, "workflow: invalid (HTTP 400)", 400, "", ""},
 	} {
 		var we *WorkflowError
 		require.ErrorAs(t, workflowFailure(tc.op, tc.status, []byte(tc.body), true), &we, name)
@@ -1050,10 +1050,11 @@ func TestWorkflowRefusalReason(t *testing.T) {
 			WorkflowError{Status: 413, Code: "invalid", Reason: "REQUEST_INVALID", Message: "the request body must be at most 1 MiB"}, "workflow: invalid REQUEST_INVALID (HTTP 413): the request body must be at most 1 MiB"},
 		"a missing permission": {401, `{"error":"unauthorized: missing permission workflow.exec"}`,
 			WorkflowError{Status: 401, Code: "denied", Message: "the caller needs the permission workflow.exec"}, "workflow: denied (HTTP 401): the caller needs the permission workflow.exec"},
+		"a later member": {403, `{"error_code":"denied","debug":"private","message":"a sentence","retryable":false}`,
+			WorkflowError{Status: 403, Code: "denied", Message: "a sentence"}, "workflow: denied (HTTP 403): a sentence"},
 		// Not an error of the contract: the code of the status, none of the text.
 		"another 401":    {401, `{"error":"unauthorized: org proxy text"}`, WorkflowError{Status: 401, Code: "denied"}, "workflow: denied (HTTP 401)"},
 		"no reason":      {403, `{"error_code":"denied","reason_code":"proxy text!","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},
-		"unknown member": {403, `{"error_code":"denied","debug":"proxy text","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},
 		"another status": {409, `{"error_code":"denied","message":"proxy text","retryable":false}`, WorkflowError{Status: 409, Code: "conflict"}, "workflow: conflict (HTTP 409)"},
 	} {
 		var accept []string

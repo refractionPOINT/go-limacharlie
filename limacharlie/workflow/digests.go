@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -152,6 +153,102 @@ func PolicyIntent(raw []byte) (string, error) {
 		delete(obj, k)
 	}
 	return Digest([]any{"wf.policy.intent.v1", normalizeIntent(obj)})
+}
+
+// comparisonOwn are the policy fields that a fleet view compares on their own.
+var comparisonOwn = []string{"package_sha256", "profile", "profile_sha256"}
+
+// limitDefaults is what an omitted field of limits stands for: the platform's
+// own cap. A policy can only lower it, so a higher value is the default too.
+// run_seconds is the exception: its default is a day and 30 days are allowed.
+var limitDefaults = map[string]uint64{"max_logical_operations": 4096, "max_parallel_jobs": 16, "max_activity_attempts": 4,
+	"cpu_ms": 3600000, "memory_mib_ms": 4096 * 3600000, "provider_calls": 4096, "storage_bytes": 1 << 30,
+	"egress_bytes": 1 << 30, "ai_tokens": 1000000}
+
+// DefaultRunSeconds is the longest that a run takes without limits.run_seconds.
+const DefaultRunSeconds = 86400
+
+// PolicyComparison returns policy_sha256 of a fleet activation: SHA-256 of
+// ["wf.policy.compare.v1", C(policy)]. C removes the LiveControls members and
+// package_sha256, profile and profile_sha256, then the limits that equal the
+// platform's default, then what PolicyIntent removes, and sorts every list
+// without its duplicates, since no list of a policy has an order. So two
+// policies that grant and limit the same have the same digest in any org.
+//
+// It is for comparison only. It selects nothing, and a difference never means
+// that a policy has to be written.
+func PolicyComparison(raw []byte) (string, error) {
+	obj, err := ComparablePolicy(raw)
+	if err != nil {
+		return "", err
+	}
+	return Digest([]any{"wf.policy.compare.v1", obj})
+}
+
+// ComparablePolicy returns C(policy) of PolicyComparison.
+func ComparablePolicy(raw []byte) (Object, error) {
+	if err := Validate("Policy", raw); err != nil {
+		return nil, Invalid
+	}
+	v, err := Parse(raw)
+	if err != nil {
+		return nil, Invalid
+	}
+	obj, ok := v.(Object)
+	if !ok {
+		return nil, Invalid
+	}
+	for _, k := range slices.Concat(LiveControls, comparisonOwn) {
+		delete(obj, k)
+	}
+	if limits, ok := obj["limits"].(Object); ok {
+		for k, v := range limits {
+			n, ok := limitValue(v)
+			if ok && (k == "run_seconds" && n == DefaultRunSeconds || limitDefaults[k] != 0 && n >= limitDefaults[k]) {
+				delete(limits, k)
+			}
+		}
+	}
+	return sortLists(normalizeIntent(obj)).(Object), nil
+}
+
+// limitValue reads a limit: a number, or a decimal string for the large ones.
+func limitValue(v any) (uint64, bool) {
+	switch v := v.(type) {
+	case float64:
+		return uint64(v), v >= 0
+	case string:
+		n, err := strconv.ParseUint(v, 10, 64)
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// sortLists sorts the lists of strings in v and drops their duplicates.
+func sortLists(v any) any {
+	switch t := v.(type) {
+	case Object:
+		for k, x := range t {
+			t[k] = sortLists(x)
+		}
+	case []any:
+		names := make([]string, len(t))
+		for i, x := range t {
+			s, ok := x.(string)
+			if !ok {
+				return v
+			}
+			names[i] = s
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		out := make([]any, len(names))
+		for i, s := range names {
+			out[i] = s
+		}
+		return out
+	}
+	return v
 }
 
 func normalizeIntent(v any) any {

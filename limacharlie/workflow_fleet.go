@@ -52,6 +52,18 @@ type WorkflowFleetActivation struct {
 	Author        string `json:"author,omitempty"`
 	Revision      string `json:"revision,omitempty"`
 	SelectedMS    uint64 `json:"selected_ms,omitempty"`
+	// Profile and ProfileSHA256 are those of the live policy.
+	Profile       string `json:"profile,omitempty"`
+	ProfileSHA256 string `json:"profile_sha256,omitempty"`
+	// PolicySHA256 is a digest of the live policy for comparing orgs: equal
+	// digests mean the same grants and limits, whatever each org sets for
+	// itself (owner, monitor, pause, hourly limits, queue, source orgs, kept
+	// releases). A difference never means that a write is needed. It is not
+	// the intent digest of a release, and nothing accepts it as an input.
+	PolicySHA256 string `json:"policy_sha256,omitempty"`
+	// BlockingChild is the pinned child workflow that keeps this one from
+	// running, when that is known.
+	BlockingChild string `json:"blocking_child,omitempty"`
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
@@ -129,7 +141,7 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 		return nil, err
 	}
 	var page WorkflowFleetPage
-	if workflowStrictDecode(raw, &page) != nil || page.Items == nil || !page.valid(in) {
+	if workflowReplyDecode(raw, &page) != nil || page.Items == nil || !page.valid(in) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
 	return &page, nil
@@ -157,14 +169,17 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			}
 		}
 		if item.State == "unknown" {
-			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" {
+			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
+				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" {
 				return false
 			}
 			continue
 		}
 		if item.Workflow == "" || in.Workflow != "" && item.Workflow != in.Workflow || in.PackageSHA256 != "" && item.PackageSHA256 != in.PackageSHA256 ||
 			item.PackageSHA256 != "" && !workflowSHA256Re.MatchString(item.PackageSHA256) || item.ReleaseSHA256 != "" && !workflowSHA256Re.MatchString(item.ReleaseSHA256) ||
-			item.Reason != "" && !workflowCodeRe.MatchString(item.Reason) {
+			item.Reason != "" && !workflowCodeRe.MatchString(item.Reason) || item.Profile != "" && !ValidWorkflowName(item.Profile) ||
+			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
+			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) {
 			return false
 		}
 	}

@@ -8,6 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: later services keep working, and lists say why
+
+- An answer with a field that this version does not know is read without that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys), and a release whose policy or bindings have an unknown field is still refused, because a person approves them. Requests and stored records stay strict.
+- `WorkflowFleetActivation` has `Profile`, `ProfileSHA256`, `PolicySHA256` and `BlockingChild`. `PolicySHA256` is equal for two orgs whose policies grant the same. It is for comparison only: a difference never means that a write is needed.
+- `ApprovalDetail` has `FailedInputs`: the steps that ended without a value, and whether the action uses them. `InputsChecked` says that the service looked.
+- `Job` has `Failure` (one sentence, the file and line, the number of items) and `BlockingChild`.
+- `Run` has `StartedMS`, `EndedMS`, `FailedStep`, `Attempts` and, in `WorkflowListRuns` for a caller with `workflow.approve`, `PendingApprovals`.
+- `ReleaseSummary` has `GrantChanges`: how many grants a release adds and removes against the release used last.
+- `Health` has `AlertDetails` and, for a caller with `workflow_policy.get`, `MonitorConfigured`. An authoring `Starter` has `Purpose` and `Prerequisites`.
+- All of these are optional. An absent one is not known or not visible to the caller; it never means zero or no.
+
 ### Workflows: see what a revocation stops, and list revocations and replays
 
 - `WorkflowPreviewRevocation` shows which releases and unfinished runs a revocation would stop, also through a pinned child workflow, and the `Generation` to send with it. It changes nothing. With the selector `connection` it shows what uses a `workflow_connection` record, and `Generation` is empty: no revocation names a connection. It needs `workflow.revoke`, as `WorkflowRevoke` does.
