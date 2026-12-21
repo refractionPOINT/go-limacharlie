@@ -72,8 +72,9 @@ func project(name string, b []byte) (any, []string, error) {
 	return v, slices.Sorted(maps.Keys(dropped)), nil
 }
 
-// unprojected are the definitions whose unknown fields refuse the reply.
-var unprojected = map[string]bool{"Policy": true, "Capabilities": true}
+// unprojected are the definitions whose unknown fields refuse the reply: what
+// a reviewer grants with a release, and a manifest, whose digest covers it.
+var unprojected = map[string]bool{"Policy": true, "Capabilities": true, "BindingDetail": true, "Manifest": true}
 
 // droppedName is a field name that is safe to log. No model has another kind.
 var droppedName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
