@@ -240,7 +240,7 @@ func workflowLimit(response string) int64 {
 	case "PlanView":
 		// A plan view is one JSON of at most 4 MiB.
 		return 4 << 20
-	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
+	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
 		return 16 << 10
 	case "Hive":
 		return 5 << 20
@@ -398,6 +398,8 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 				return false
 			}
 		}
+	case wf.RunUsageRequest:
+		return v.By == "source" || v.Cursor == "" && v.Limit == 0
 	case wf.StartWebhookRunRequest:
 		if v.Key == "" {
 			return true
@@ -604,6 +606,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	switch v := result.(type) {
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
+	case *wf.Usage:
+		return workflowUsagePage(v, m)
 	case *wf.AuthoringCatalog:
 		return workflowAuthoringCatalog(v)
 	case *wf.BuildReport:

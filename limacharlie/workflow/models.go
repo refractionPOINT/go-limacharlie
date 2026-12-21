@@ -1010,6 +1010,7 @@ type Usage struct {
 	AITokens      string        `json:"ai_tokens"`
 	CostMicros    string        `json:"cost_micros"`
 	Sources       []SourceUsage `json:"sources,omitempty"`
+	Cursor        string        `json:"cursor,omitempty"`
 }
 type SharedRecord struct {
 	Key         string `json:"key"`
@@ -1571,6 +1572,8 @@ type RunUsageRequest struct {
 	Period   string `json:"period"`
 	Workflow string `json:"workflow,omitempty"`
 	By       string `json:"by,omitempty"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
 }
 type GetHealthRequest struct {
 	Workflow string `json:"workflow"`

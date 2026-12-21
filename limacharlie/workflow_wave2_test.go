@@ -717,3 +717,92 @@ func TestHiveReadModifyWriteSendsOnlyTheEtag(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(sent, `"etag":"etag-1"`))
 }
+
+func usagePage(cursor string, first, n int) wf.Usage {
+	u := wf.Usage{RunCount: "7", ProviderCalls: "0", CPUMS: "0", MemoryMibMS: "0", StorageBytes: "0", EgressBytes: "0", AITokens: "0", CostMicros: "0", Cursor: cursor}
+	for i := range n {
+		u.Sources = append(u.Sources, wf.SourceUsage{SourceOID: workflowTestOID(first + i), RunCount: "1", EventCount: "2"})
+	}
+	return u
+}
+
+func TestWorkflowUsageBySource(t *testing.T) {
+	// The first page is a full one, far past 16 KiB.
+	pages := map[string]wf.Usage{"": usagePage("c1", 1, 5000), "c1": usagePage("c2", 5001, 5000), "c2": usagePage("", 10001, 1)}
+	var sent []wf.RunUsageRequest
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		var in wf.RunUsageRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		sent = append(sent, in)
+		return workflowResponse(200, pages[in.Cursor])
+	})
+	usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "score")
+	require.NoError(t, err)
+	require.Len(t, usage.Sources, 10001)
+	require.Equal(t, workflowTestOID(10001), usage.Sources[10000].SourceOID)
+	require.Equal(t, "7", usage.RunCount, "the totals are the month's, not summed over pages")
+	require.Empty(t, usage.Cursor)
+	want := wf.RunUsageRequest{Period: "2026-12", Workflow: "score", By: "source"}
+	require.Len(t, sent, 3)
+	for i, cursor := range []string{"", "c1", "c2"} {
+		want.Cursor = cursor
+		require.Equal(t, want, sent[i])
+	}
+}
+
+// Pages that do not add up to one month give an error, never a partial list.
+func TestWorkflowUsageBySourceRefusesPagesThatDisagree(t *testing.T) {
+	otherTotal := usagePage("", 3, 1)
+	otherTotal.RunCount = "8"
+	for name, last := range map[string]wf.Usage{
+		"other totals":    otherTotal,
+		"repeated source": usagePage("", 2, 1),
+		"same cursor":     usagePage("c1", 3, 1),
+		"cursor, no rows": usagePage("c2", 3, 0),
+	} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			if bytes.Contains(raw, []byte("cursor")) {
+				return workflowResponse(200, last)
+			}
+			return workflowResponse(200, usagePage("c1", 1, 2))
+		})
+		usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "")
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+		require.Nil(t, usage, name)
+	}
+}
+
+func TestWorkflowUsageRequestAndPage(t *testing.T) {
+	sent := 0
+	var answer wf.Usage
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		sent++
+		return workflowResponse(200, answer)
+	})
+	for _, in := range []wf.RunUsageRequest{{Period: "2026-12", Cursor: "c1"}, {Period: "2026-12", Limit: 5}, {Period: "2026-12", By: "source", Limit: 101}} {
+		_, err := org.WorkflowRunUsage(t.Context(), in)
+		require.ErrorIs(t, err, ErrWorkflowRequest)
+	}
+	require.Zero(t, sent)
+
+	unordered := usagePage("", 1, 2)
+	slices.Reverse(unordered.Sources)
+	bySource := wf.RunUsageRequest{Period: "2026-12", By: "source", Limit: 2}
+	for _, c := range []struct {
+		in   wf.RunUsageRequest
+		page wf.Usage
+		ok   bool
+	}{
+		{wf.RunUsageRequest{Period: "2026-12"}, usagePage("", 1, 0), true},
+		{wf.RunUsageRequest{Period: "2026-12"}, usagePage("", 1, 1), false},
+		{bySource, usagePage("c1", 1, 2), true},
+		{bySource, usagePage("", 1, 0), true},
+		{bySource, usagePage("", 1, 3), false},
+		{bySource, unordered, false},
+	} {
+		answer = c.page
+		_, err := org.WorkflowRunUsage(t.Context(), c.in)
+		require.Equal(t, c.ok, err == nil, "%+v %+v: %v", c.in, c.page, err)
+	}
+}
