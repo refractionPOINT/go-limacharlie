@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,20 +25,48 @@ func testHMAC(secret []byte, msg string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// The v2 signature covers key, delay and flush in fixed positions, so moving a
-// value between fields, or dropping one, changes the signature.
-func TestWorkflowWebhookV2Signature(t *testing.T) {
-	secret := bytes.Repeat([]byte("s"), 32)
-	body := []byte(`{"host":"a"}`)
-	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1...."+string(body)),
-		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{}, body))
-	keyed := WorkflowWebhookKeyed{Key: "host-1", DelaySeconds: 900, Flush: true}
-	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1.host-1.900.1."+string(body)),
-		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", keyed, body))
-	require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1.host-1..."+string(body)),
-		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{Key: "host-1"}, body))
-	require.NotEqual(t, WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{Key: "900"}, body),
-		WorkflowWebhookSignature(secret, 42, testOID, "triage", "d1", WorkflowWebhookKeyed{DelaySeconds: 900}, body))
+// The signer matches the contract's shared webhook vectors byte for byte,
+// and a delivery carries the vector's headers and signature.
+func TestWorkflowWebhookV2Vectors(t *testing.T) {
+	var v struct {
+		Webhook struct {
+			Secret string `json:"secret"`
+			OID    string `json:"oid"`
+			Cases  []struct {
+				Request   wf.StartWebhookRunRequest `json:"request"`
+				Signed    string                    `json:"signed"`
+				Signature string                    `json:"signature"`
+			} `json:"cases"`
+		} `json:"webhook"`
+	}
+	require.NoError(t, json.Unmarshal(wf.VectorsJSON(), &v))
+	require.NotEmpty(t, v.Webhook.Cases)
+	secret := []byte(v.Webhook.Secret)
+	for _, c := range v.Webhook.Cases {
+		r := c.Request
+		require.Equal(t, c.Signed, wf.WebhookSignedString(v.Webhook.OID, r))
+		require.Equal(t, c.Signature, testHMAC(secret, c.Signed))
+		ts, err := strconv.ParseInt(r.Timestamp, 10, 64)
+		require.NoError(t, err)
+		keyed := WorkflowWebhookKeyed{Key: r.Key, DelaySeconds: r.DelaySeconds, Flush: r.Flush}
+		require.Equal(t, c.Signature, WorkflowWebhookSignature(secret, ts, v.Webhook.OID, r.Workflow, r.ID, keyed, []byte(r.Body)))
+		if !strings.HasPrefix(strings.TrimSpace(r.Body), "{") {
+			continue
+		}
+		sent := 0
+		org := workflowTestOrg(v.Webhook.OID, func(req *http.Request) (*http.Response, error) {
+			sent++
+			raw, _ := io.ReadAll(req.Body)
+			require.Equal(t, r.Body, string(raw))
+			require.Equal(t, c.Signature, req.Header.Get("X-Workflow-Signature"))
+			require.Equal(t, r.Timestamp, req.Header.Get("X-Workflow-Timestamp"))
+			require.Equal(t, r.Key, req.Header.Get("X-Workflow-Key"))
+			return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: r.Key})
+		})
+		_, err = WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: v.Webhook.OID, Workflow: r.Workflow, ID: r.ID, Timestamp: time.Unix(ts, 0), Secret: secret, Body: []byte(r.Body), Keyed: keyed, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+		require.NoError(t, err, c.Signed)
+		require.Equal(t, 1, sent)
+	}
 }
 
 func TestWorkflowWebhookKeyedDelivery(t *testing.T) {
@@ -64,7 +93,14 @@ func TestWorkflowWebhookKeyedDelivery(t *testing.T) {
 				flush = "1"
 			}
 			require.Equal(t, flush, r.Header.Get("X-Workflow-Flush"))
-			require.Equal(t, testHMAC(secret, "v2.42."+testOID+".triage.d1."+keyed.Key+"."+delay+"."+flush+"."+string(body)), r.Header.Get("X-Workflow-Signature"))
+			signedDelay, signedFlush := "0", "0"
+			if delay != "" {
+				signedDelay = delay
+			}
+			if flush != "" {
+				signedFlush = flush
+			}
+			require.Equal(t, testHMAC(secret, fmt.Sprintf("v2.42.%s.6:triage.2:d1.%d:%s.%s.%s.%s", testOID, len(keyed.Key), keyed.Key, signedDelay, signedFlush, body)), r.Header.Get("X-Workflow-Signature"))
 			outcome := "started"
 			if keyed.DelaySeconds != 0 {
 				outcome = "pending"
@@ -347,8 +383,12 @@ func testFleetItem(oid, workflow, state string) WorkflowFleetActivation {
 }
 
 func TestWorkflowFleetActivations(t *testing.T) {
+	// A page may end inside an org (org 1 continues on page 2) and may be
+	// empty with a cursor (page 3): only a page without a cursor ends.
 	pages := []WorkflowFleetPage{
-		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready"), testFleetItem(workflowTestOID(1), "b", "paused"), testFleetItem(workflowTestOID(2), "", "unknown")}, Cursor: workflowTestOID(2)},
+		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready")}, Cursor: "p1"},
+		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "b", "paused"), testFleetItem(workflowTestOID(2), "", "unknown")}, Cursor: "p2"},
+		{Items: []WorkflowFleetActivation{}, Cursor: "p3"},
 		{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "blocked")}},
 	}
 	var requests []WorkflowFleetRequest
@@ -360,23 +400,25 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		return workflowResponse(200, pages[len(requests)-1])
 	})
 	var items []WorkflowFleetActivation
-	e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Limit: 2}, 3, func(p *WorkflowFleetPage) error {
+	e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Limit: 2}, 4, func(p *WorkflowFleetPage) error {
 		items = append(items, p.Items...)
 		return nil
 	})
 	require.NoError(t, e)
 	require.Len(t, items, 4)
-	require.Equal(t, []WorkflowFleetRequest{{Limit: 2}, {Limit: 2, Cursor: workflowTestOID(2)}}, requests)
+	require.Equal(t, []WorkflowFleetRequest{{Limit: 2}, {Limit: 2, Cursor: "p1"}, {Limit: 2, Cursor: "p2"}, {Limit: 2, Cursor: "p3"}}, requests)
 
-	in := WorkflowFleetRequest{Workflow: "a", Cursor: workflowTestOID(1), OIDs: []string{workflowTestOID(2), workflowTestOID(3)}}
+	in := WorkflowFleetRequest{Workflow: "a", Cursor: "c1", OIDs: []string{workflowTestOID(2), workflowTestOID(3)}}
 	for name, tc := range map[string]struct {
 		page  WorkflowFleetPage
 		valid bool
 	}{
-		"valid":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown"), testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: workflowTestOID(3)}, true},
-		"before_cursor":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready")}}, false},
-		"after_next":       {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: workflowTestOID(2)}, false},
-		"cursor_backwards": {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: workflowTestOID(1)}, false},
+		"valid":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown"), testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: "c2"}, true},
+		"empty_with_next":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c2"}, true},
+		"last_page":        {WorkflowFleetPage{Items: []WorkflowFleetActivation{}}, true},
+		"cursor_repeats":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c1"}, false},
+		"cursor_charset":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c.2"}, false},
+		"cursor_too_long":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: strings.Repeat("c", 4097)}, false},
 		"not_requested":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(4), "a", "ready")}}, false},
 		"other_workflow":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "b", "ready")}}, false},
 		"unsorted":         {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "ready"), testFleetItem(workflowTestOID(2), "a", "ready")}}, false},
@@ -405,7 +447,7 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		tooMany[i] = workflowTestOID(i)
 	}
 	for _, bad := range []WorkflowFleetRequest{
-		{Limit: WorkflowFleetMaxLimit + 1}, {Limit: -1}, {Cursor: "nope"}, {Workflow: "Bad Name"}, {PackageSHA256: "x"},
+		{Limit: WorkflowFleetMaxLimit + 1}, {Limit: -1}, {Cursor: "no/pe"}, {Cursor: strings.Repeat("c", 4097)}, {Workflow: "Bad Name"}, {PackageSHA256: "x"},
 		{GroupID: "group"}, {OIDs: []string{workflowTestOID(1), workflowTestOID(1)}}, {OIDs: tooMany},
 	} {
 		_, e := org.WorkflowFleetActivations(t.Context(), bad)

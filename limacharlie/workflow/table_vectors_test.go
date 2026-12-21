@@ -210,8 +210,8 @@ func (m *refTables) put(alias, key string, r tableVectorRecord) {
 }
 
 func (m *refTables) ttl(alias string) uint64 {
-	if s := m.schemas[alias]; s.TtlSeconds != 0 || s.MaxRecords != 0 {
-		return s.TtlSeconds
+	if s := m.schemas[alias]; s.TtlSeconds != nil {
+		return *s.TtlSeconds
 	}
 	return TableDefaultTTLSeconds
 }
@@ -325,7 +325,7 @@ func (m *refTables) apply(now uint64, ops []RecordOp) (RecordChanges, error) {
 			maps.Copy(value, op.Value)
 		case "incr":
 			n, _ := value[op.Column].(float64)
-			value[op.Column] = n + op.By
+			value[op.Column] = n + *op.By
 		}
 		if !next.accepts(op.Table, value) {
 			return RecordChanges{}, Invalid

@@ -15,7 +15,7 @@ import (
 // packageFixtureSHA256 is the package digest of workflow/testdata/package.
 // The Python SDK's tests hold the same project, byte for byte, and assert the
 // same digest, so both SDKs name a package identically.
-const packageFixtureSHA256 = "1ae36ec82071c70b445b8363eb6aeb37d9f2284a2124249670d1a16c541ea915"
+const packageFixtureSHA256 = "2d922cfb5000dbbae6304f017469040f0ec84c3c35936ecdfd04409ad9aa3a62"
 
 // This pins PackageSHA256 over entries the test builds from the fixture's
 // files by the documented rule. The Go SDK has no directory inventory to run

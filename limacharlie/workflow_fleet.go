@@ -3,6 +3,7 @@ package limacharlie
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -28,7 +29,8 @@ type WorkflowFleetRequest struct {
 	GroupID string `json:"group_id,omitempty"`
 	// OIDs names explicit orgs (at most WorkflowFleetMaxOIDs).
 	OIDs []string `json:"oids,omitempty"`
-	// Cursor is the previous page's Cursor.
+	// Cursor is the previous page's Cursor, an opaque token bound to the
+	// other fields (send them unchanged).
 	Cursor string `json:"cursor,omitempty"`
 	// Limit is the number of orgs per page (1 to WorkflowFleetMaxLimit; 0 for
 	// the service default).
@@ -52,16 +54,25 @@ type WorkflowFleetActivation struct {
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
+// A page may end inside an org's policies, so the next page can start with
+// more of the same org. A page may hold no items and still carry a Cursor:
+// only a page without one is the last.
 type WorkflowFleetPage struct {
 	Items  []WorkflowFleetActivation `json:"items"`
 	Cursor string                    `json:"cursor,omitempty"`
 }
 
+// workflowFleetCursorRe is the gateway's opaque fleet cursor: unpadded
+// base64url of at most 4096 bytes (validFleetCursor).
+var workflowFleetCursorRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func validFleetCursor(s string) bool { return len(s) <= 4096 && workflowFleetCursorRe.MatchString(s) }
+
 var workflowFleetStates = []string{"ready", "awaiting_review", "paused", "disabled", "denied", "revoked", "blocked", "unknown"}
 
 func (in WorkflowFleetRequest) valid() bool {
 	if in.Workflow != "" && !ValidWorkflowName(in.Workflow) || in.PackageSHA256 != "" && !workflowSHA256Re.MatchString(in.PackageSHA256) ||
-		in.GroupID != "" && !workflowOIDRe.MatchString(in.GroupID) || in.Cursor != "" && !ValidWorkflowOID(in.Cursor) ||
+		in.GroupID != "" && !workflowOIDRe.MatchString(in.GroupID) || in.Cursor != "" && !validFleetCursor(in.Cursor) ||
 		in.Limit < 0 || in.Limit > WorkflowFleetMaxLimit || len(in.OIDs) > WorkflowFleetMaxOIDs {
 		return false
 	}
@@ -98,20 +109,18 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 	return &page, nil
 }
 
-// valid binds a page to its request: sorted unique items of valid orgs past
-// the request cursor, in the requested orgs, workflow and package, and a
-// cursor that moves forward and covers every item.
+// valid binds a page to its request: sorted unique items of valid orgs in
+// the requested orgs, workflow and package, and a cursor that moves.
 func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 	requested := map[string]bool{}
 	for _, oid := range in.OIDs {
 		requested[oid] = true
 	}
-	if p.Cursor != "" && (!ValidWorkflowOID(p.Cursor) || p.Cursor <= in.Cursor) {
+	if p.Cursor != "" && (!validFleetCursor(p.Cursor) || p.Cursor == in.Cursor) {
 		return false
 	}
 	for i, item := range p.Items {
-		if !ValidWorkflowOID(item.OID) || in.Cursor != "" && item.OID <= in.Cursor || p.Cursor != "" && item.OID > p.Cursor ||
-			!slices.Contains(workflowFleetStates, item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
+		if !ValidWorkflowOID(item.OID) || !slices.Contains(workflowFleetStates, item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
 			len(in.OIDs) > 0 && in.GroupID == "" && !requested[item.OID] {
 			return false
 		}

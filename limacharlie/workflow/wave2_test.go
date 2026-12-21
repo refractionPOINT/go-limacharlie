@@ -184,3 +184,104 @@ func TestWave2Routes(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// Typed Go clients must be able to write an explicit zero where it differs
+// from absent: a never-expiring table and an increment by 0.
+func TestExplicitZeroRoundTrip(t *testing.T) {
+	zero := uint64(0)
+	b, e := Canonical(WorkflowTable{Columns: map[string]string{"n": "number"}, TtlSeconds: &zero, MaxRecords: 10})
+	if e != nil || !strings.Contains(string(b), `"ttl_seconds":0`) {
+		t.Fatal(string(b), e)
+	}
+	table, e := Decode[WorkflowTable](b)
+	if e != nil || table.TtlSeconds == nil || *table.TtlSeconds != 0 {
+		t.Fatal("never-expiring table lost its ttl", e)
+	}
+	// Absent stays absent: the table takes the default TTL.
+	b, e = Canonical(WorkflowTable{Columns: map[string]string{"n": "number"}})
+	if e != nil || strings.Contains(string(b), "ttl_seconds") {
+		t.Fatal(string(b), e)
+	}
+	if table, e = Decode[WorkflowTable](b); e != nil || table.TtlSeconds != nil {
+		t.Fatal("absent ttl decoded as set", e)
+	}
+	by := 0.0
+	b, e = Canonical(ChangeRecordsRequest{IdempotencyKey: "i", Ops: []RecordOp{{Table: "t", Key: "k", Op: "incr", Column: "n", By: &by}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	in, e := Decode[ChangeRecordsRequest](b)
+	if e != nil || in.Ops[0].By == nil || *in.Ops[0].By != 0 {
+		t.Fatal("incr by 0 lost its by", string(b), e)
+	}
+}
+
+// The vectors are produced by an independent Python implementation.
+func TestWebhookSignatureVectors(t *testing.T) {
+	var v struct {
+		Webhook struct {
+			Secret, OID string
+			Cases       []struct {
+				Request           StartWebhookRunRequest
+				Signed, Signature string
+			}
+		}
+	}
+	mustJSON(VectorsJSON(), &v)
+	if len(v.Webhook.Cases) < 6 {
+		t.Fatal("missing webhook vectors")
+	}
+	for _, x := range v.Webhook.Cases {
+		if got := WebhookSignedString(v.Webhook.OID, x.Request); got != x.Signed {
+			t.Fatalf("signed string %q, want %q", got, x.Signed)
+		}
+		if got := WebhookSignature([]byte(v.Webhook.Secret), v.Webhook.OID, x.Request); got != x.Signature {
+			t.Fatal(x.Signed, got)
+		}
+	}
+	// Vectors 1 and 2 are the v1-era ambiguity: key "a.1" with no delay
+	// against key "a" with delay 1.
+	if v.Webhook.Cases[1].Request.Key != "a.1" || v.Webhook.Cases[2].Request.Key != "a" || v.Webhook.Cases[2].Request.DelaySeconds != 1 ||
+		v.Webhook.Cases[1].Signature == v.Webhook.Cases[2].Signature {
+		t.Fatal("ambiguity vectors")
+	}
+}
+
+// No two distinct requests sign the same text, even when the workflow, id
+// and key carry periods and digits that could shift field boundaries.
+func TestWebhookSignedStringUnambiguous(t *testing.T) {
+	parts := []string{"", "a", "1", "a.1", "1.a", ".", "0:", "1:a", "a.1.0"}
+	seen := map[string]StartWebhookRunRequest{}
+	for _, wf := range parts[1:] {
+		for _, id := range parts[1:] {
+			for _, key := range parts {
+				for _, delay := range []uint64{0, 1, 10} {
+					for _, flush := range []bool{false, true} {
+						for _, body := range []string{"", "1", "0.1", ".x"} {
+							r := StartWebhookRunRequest{Timestamp: "1", Workflow: wf, ID: id, Key: key, DelaySeconds: delay, Flush: flush, Body: body}
+							s := WebhookSignedString("00000000-0000-4000-8000-000000000001", r)
+							if prev, ok := seen[s]; ok {
+								t.Fatalf("%+v and %+v both sign %q", prev, r, s)
+							}
+							seen[s] = r
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestFleetRequestCursor(t *testing.T) {
+	oid := `"00000000-0000-4000-8000-000000000001"`
+	for b, ok := range map[string]bool{
+		`{"oids":[` + oid + `]}`:                                  true,
+		`{"oids":[` + oid + `],"workflow":"w","cursor":"opaque"}`: true,
+		`{"oids":[]}`:                        false,
+		`{"oids":[` + oid + `,` + oid + `]}`: false,
+	} {
+		if e := Validate("FleetActivationStatusRequest", []byte(b)); (e == nil) != ok {
+			t.Fatal(b, e)
+		}
+	}
+}

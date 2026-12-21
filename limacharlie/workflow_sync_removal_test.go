@@ -28,7 +28,7 @@ type rowCount int16
 
 func TestValidateWorkflowTableRowNumbers(t *testing.T) {
 	ttl := uint64(60)
-	table := WorkflowTable{Columns: map[string]string{"n": "number"}, TTLSeconds: &ttl}
+	table := WorkflowTable{Columns: map[string]string{"n": "number"}, TtlSeconds: &ttl}
 	for _, v := range []any{int8(-1), int16(2), int32(3), int64(4), int(5), uint(6), uint8(7), uint16(8), uint32(9), uint64(10),
 		float32(1.5), 2.5, rowCount(3), json.Number("12"), json.Number("-1.5e3"), json.Number("0")} {
 		require.NoError(t, ValidateWorkflowTableRow(table, map[string]any{"n": v}), "%T %v", v, v)

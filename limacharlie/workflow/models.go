@@ -793,7 +793,7 @@ type Policy struct {
 }
 type WorkflowTable struct {
 	Columns    map[string]string `json:"columns"`
-	TtlSeconds uint64            `json:"ttl_seconds,omitempty"`
+	TtlSeconds *uint64           `json:"ttl_seconds,omitempty"`
 	TtlFrom    string            `json:"ttl_from,omitempty"`
 	MaxRecords uint64            `json:"max_records,omitempty"`
 }
@@ -1023,15 +1023,15 @@ type RecordPage struct {
 	Cursor string         `json:"cursor,omitempty"`
 }
 type RecordOp struct {
-	Table      string  `json:"table"`
-	Key        string  `json:"key"`
-	Op         string  `json:"op"`
-	Value      Object  `json:"value,omitempty"`
-	Column     string  `json:"column,omitempty"`
-	By         float64 `json:"by,omitempty"`
-	IfEtag     string  `json:"if_etag,omitempty"`
-	IfAbsent   bool    `json:"if_absent,omitempty"`
-	TtlSeconds uint64  `json:"ttl_seconds,omitempty"`
+	Table      string   `json:"table"`
+	Key        string   `json:"key"`
+	Op         string   `json:"op"`
+	Value      Object   `json:"value,omitempty"`
+	Column     string   `json:"column,omitempty"`
+	By         *float64 `json:"by,omitempty"`
+	IfEtag     string   `json:"if_etag,omitempty"`
+	IfAbsent   bool     `json:"if_absent,omitempty"`
+	TtlSeconds uint64   `json:"ttl_seconds,omitempty"`
 }
 type RecordResult struct {
 	Table  string `json:"table"`
@@ -1606,6 +1606,7 @@ type FleetActivationStatusRequest struct {
 	Oids          []string `json:"oids"`
 	Workflow      string   `json:"workflow,omitempty"`
 	PackageSHA256 string   `json:"package_sha256,omitempty"`
+	Cursor        string   `json:"cursor,omitempty"`
 }
 type GetRunBudgetRequest struct {
 	Period   string `json:"period"`

@@ -114,24 +114,15 @@ type WorkflowTests struct {
 }
 
 // WorkflowTable is a workflow_table record: a shared typed table's schema
-// and retention. A record may leave any column out; present columns are
-// typed.
-type WorkflowTable struct {
-	// Columns maps a column slug to one of the WorkflowColumn* types (1 to
-	// WorkflowMaxTableColumns).
-	Columns map[string]string `json:"columns"`
-	// TTLSeconds is how long a record is kept: nil for the default
-	// (WorkflowDefaultTableTTL, 7 days), 0 to never expire (then MaxRecords
-	// is required) or WorkflowMinTableTTL to WorkflowMaxTableTTL. A write may
-	// ask for less, never more.
-	TTLSeconds *uint64 `json:"ttl_seconds,omitempty"`
-	// TTLFrom is "write" (the default: each write restarts the TTL) or
-	// "create".
-	TTLFrom string `json:"ttl_from,omitempty"`
-	// MaxRecords bounds a never-expiring table (1 to
-	// WorkflowMaxTableRecords). Refused when the table expires.
-	MaxRecords uint64 `json:"max_records,omitempty"`
-}
+// and retention, the contract's type. Columns maps a column slug to one of
+// the WorkflowColumn* types (1 to WorkflowMaxTableColumns); a record may
+// leave any column out, and present columns are typed. TtlSeconds is how long
+// a record is kept: nil for the default (WorkflowDefaultTableTTL, 7 days), 0
+// to never expire (then MaxRecords, 1 to WorkflowMaxTableRecords, is
+// required) or WorkflowMinTableTTL to WorkflowMaxTableTTL; a write may ask
+// for less, never more. TtlFrom is "write" (the default: each write restarts
+// the TTL) or "create".
+type WorkflowTable = wf.WorkflowTable
 
 // WorkflowSharedRecord is a shared record as read, with its version.
 type WorkflowSharedRecord[T any] struct {
@@ -254,17 +245,17 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 			return fmt.Errorf("columns.%s must be string, number, boolean, timestamp, detection, case or run", name)
 		}
 	}
-	if t.TTLSeconds != nil && *t.TTLSeconds != 0 && (*t.TTLSeconds < WorkflowMinTableTTL || *t.TTLSeconds > WorkflowMaxTableTTL) {
+	if t.TtlSeconds != nil && *t.TtlSeconds != 0 && (*t.TtlSeconds < WorkflowMinTableTTL || *t.TtlSeconds > WorkflowMaxTableTTL) {
 		return fmt.Errorf("ttl_seconds must be 0 or %d to %d", WorkflowMinTableTTL, WorkflowMaxTableTTL)
 	}
-	never := t.TTLSeconds != nil && *t.TTLSeconds == 0
+	never := t.TtlSeconds != nil && *t.TtlSeconds == 0
 	if never != (t.MaxRecords != 0) {
 		return fmt.Errorf("max_records is required when ttl_seconds is 0 and refused otherwise")
 	}
 	if t.MaxRecords > WorkflowMaxTableRecords {
 		return fmt.Errorf("max_records must be 1 to %d", WorkflowMaxTableRecords)
 	}
-	if t.TTLFrom != "" && t.TTLFrom != "write" && t.TTLFrom != "create" {
+	if t.TtlFrom != "" && t.TtlFrom != "write" && t.TtlFrom != "create" {
 		return fmt.Errorf("ttl_from must be write or create")
 	}
 	// The contract checks the same record, so the SDK and the service agree.

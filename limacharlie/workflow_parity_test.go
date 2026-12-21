@@ -78,7 +78,7 @@ func TestWorkflowSharedParity(t *testing.T) {
 		require.Error(t, workflowStrictDecode([]byte(raw), &c))
 	}
 	ttl := uint64(60)
-	table := WorkflowTable{Columns: map[string]string{"n": "number", "summary": "string", "id": "run"}, TTLSeconds: &ttl}
+	table := WorkflowTable{Columns: map[string]string{"n": "number", "summary": "string", "id": "run"}, TtlSeconds: &ttl}
 	row := map[string]any{"n": json.Number("0.5"), "summary": "ordinary", "id": oldArtifact}
 	require.NoError(t, ValidateWorkflowTableRow(table, row))
 	// Any column may be absent; an unknown one, an empty row or a null is refused.

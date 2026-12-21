@@ -2,9 +2,6 @@ package limacharlie
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -46,23 +43,16 @@ type WorkflowWebhookKeyed struct {
 // (signature v2): the lowercase hex HMAC-SHA256, keyed with the webhook
 // secret's value, of
 //
-//	"v2." timestamp "." oid "." workflow "." id "." key "." delay "." flush "." body
+//	v2.<ts>.<oid>.<len(workflow)>:<workflow>.<len(id)>:<id>.<len(key)>:<key>.<delay>.<flush>.<body>
 //
-// where timestamp is in unix seconds, key is the X-Workflow-Key value, delay
-// the decimal X-Workflow-Delay seconds when nonzero, flush "1" when set (each
-// empty when absent) and body the exact bytes sent.
+// where ts is unix seconds, len the byte length in decimal (an absent key is
+// "0:"), delay the X-Workflow-Delay seconds (0 when absent), flush 1 or 0 and
+// body the exact bytes sent (wf.WebhookSignedString).
 func WorkflowWebhookSignature(secret []byte, timestamp int64, oid, workflow, id string, keyed WorkflowWebhookKeyed, body []byte) string {
-	delay, flush := "", ""
-	if keyed.DelaySeconds != 0 {
-		delay = strconv.FormatUint(keyed.DelaySeconds, 10)
-	}
-	if keyed.Flush {
-		flush = "1"
-	}
-	mac := hmac.New(sha256.New, secret)
-	fmt.Fprintf(mac, "v2.%d.%s.%s.%s.%s.%s.%s.", timestamp, oid, workflow, id, keyed.Key, delay, flush)
-	mac.Write(body)
-	return hex.EncodeToString(mac.Sum(nil))
+	return wf.WebhookSignature(secret, oid, wf.StartWebhookRunRequest{
+		Timestamp: strconv.FormatInt(timestamp, 10), Workflow: workflow, ID: id, Body: string(body),
+		Key: keyed.Key, DelaySeconds: keyed.DelaySeconds, Flush: keyed.Flush,
+	})
 }
 
 // WorkflowWebhookRequest is one signed webhook delivery.
