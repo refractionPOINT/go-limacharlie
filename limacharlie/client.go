@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -367,7 +369,8 @@ func (c *Client) exchangeJWTFor(parent context.Context, oid string, expiry time.
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != 200 {
-		return "", NewRESTError(resp.Status)
+		// Without a reason phrase the text is the bare code: it always starts with it.
+		return "", NewRESTError(cmp.Or(resp.Status, strconv.Itoa(resp.StatusCode)))
 	}
 
 	respData := bytes.Buffer{}

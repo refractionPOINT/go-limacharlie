@@ -4,7 +4,6 @@ package limacharlie
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -76,12 +75,15 @@ type WorkflowError struct {
 	// it is about and what is allowed. It never holds a value that was sent,
 	// and is empty when the service gave none. Show it to people; use Code,
 	// Reason and Field in code, and expect reasons that this version does not
-	// list.
+	// list. When Publish ends on "unavailable", it is this package's own
+	// sentence, with the build ID.
 	Message      string
 	Retryable    bool
 	RetryAfterMS uint64
 	Unknown      bool
-	cause        error
+	// cause is a fixed error (of the context, or io.ErrUnexpectedEOF), never the
+	// transport's own: that can hold addresses and a proxy's password.
+	cause error
 }
 
 func (e *WorkflowError) Error() string {
@@ -363,7 +365,7 @@ func (org *Organization) workflowToken(ctx context.Context, auth *workflowTokenC
 			var refused RESTError
 			if err != nil && (!errors.As(err, &refused) || strings.HasPrefix(refused.s, "5") || strings.HasPrefix(refused.s, "408") || strings.HasPrefix(refused.s, "429")) {
 				// No answer about the credentials, and the request was not sent.
-				return "", &WorkflowError{Code: "unavailable", Retryable: true, cause: err}
+				return "", &WorkflowError{Code: "unavailable", Retryable: true}
 			}
 			return "", &WorkflowError{Code: "authentication_failed"}
 		}
@@ -473,7 +475,11 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit {
-		return nil, &WorkflowError{Code: "invalid_response", Status: resp.StatusCode, Unknown: write, cause: cmp.Or(ctx.Err(), err)}
+		cause := ctx.Err()
+		if cause == nil && err != nil {
+			cause = io.ErrUnexpectedEOF
+		}
+		return nil, &WorkflowError{Code: "invalid_response", Status: resp.StatusCode, Unknown: write, cause: cause}
 	}
 	if resp.StatusCode != want {
 		if op == "hive" {

@@ -369,8 +369,9 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // Use a context deadline: without one the wait ends after 45 minutes with
 // context.DeadlineExceeded. A poll that gets no answer is repeated until then; if
 // the last ones got none, the error is also a WorkflowError with the code
-// "unavailable". Whenever the wait ends early, the last build is returned too: it
-// goes on, so poll its BuildID with WorkflowGetBuild.
+// "unavailable". A poll that the deadline cut short doesn't count as one of them.
+// The last build is returned with any error of the wait: while its State is
+// "queued" or "building" it goes on, so poll its BuildID with WorkflowGetBuild.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
@@ -463,13 +464,14 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		}
 		poll, cancel := context.WithTimeout(ctx, workflowPollTimeout)
 		next, err := org.WorkflowGetBuild(poll, wf.GetBuildRequest{BuildID: build.BuildID})
+		late := poll.Err() != nil
 		cancel()
 		switch failure, again := workflowLostRead(err); {
 		case err == nil:
 			build, lost = next, nil
 			delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
 		case ctx.Err() != nil: // the next turn says how the wait ended
-		case !again:
+		case !again && !late: // a BeforeDecode hook can use up the poll's time
 			return build, err
 		default:
 			lost = failure
@@ -493,7 +495,7 @@ func workflowLostRead(err error) (*WorkflowError, bool) {
 	}
 	return e, e.Code == "transport" || e.Code == "unavailable" ||
 		e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500 ||
-		e.Code == "invalid_response" && e.cause != nil // the answer was cut
+		e.Code == "invalid_response" && e.cause != nil && isSuccessStatus(e.Status) // the answer was cut
 }
 
 func workflowChunk(off, size uint64, data []byte, eof bool, hash string) bool {

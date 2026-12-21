@@ -13,6 +13,8 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `Publish` asks again when a poll of the build gets no answer, a 408, a 429 or a 5xx, with backoff until the context's deadline (or 45 minutes). Before, one lost answer ended it with an error although the build went on. One poll takes at most 15 seconds. The requests that upload and start the build are never repeated.
 - When the deadline passes and the last polls got no answer, the error is a `WorkflowError` with the code `unavailable` that names the build ID. It still matches `context.DeadlineExceeded`, and the last known build is returned with it, as before.
 - When the service that issues tokens does not answer, a workflow request fails with the code `unavailable`. Before, it was `authentication_failed`.
+- A `BeforeDecode` hook that uses up the 15 seconds of a poll no longer ends the wait: the poll is repeated. A refusal whose body is cut ends it at once.
+- `errors.Unwrap` of a `WorkflowError` gives only an error of the context or `io.ErrUnexpectedEOF`, never the transport's own error.
 
 ### Workflows: find the step that failed
 
