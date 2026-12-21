@@ -471,7 +471,7 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			build, lost = next, nil
 			delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
 		case ctx.Err() != nil: // the next turn says how the wait ended
-		case !again && !late: // a BeforeDecode hook can use up the poll's time
+		case !again && !(late && failure.Code == "decode_refused"): // a BeforeDecode hook that was cut off gets another turn
 			return build, err
 		default:
 			lost = failure
@@ -495,7 +495,7 @@ func workflowLostRead(err error) (*WorkflowError, bool) {
 	}
 	return e, e.Code == "transport" || e.Code == "unavailable" ||
 		e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500 ||
-		e.Code == "invalid_response" && e.cause != nil && isSuccessStatus(e.Status) // the answer was cut
+		e.Code == "invalid_response" && e.cause != nil // the answer was cut
 }
 
 func workflowChunk(off, size uint64, data []byte, eof bool, hash string) bool {
