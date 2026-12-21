@@ -169,34 +169,36 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 	return true
 }
 
-// WorkflowFleetActivationsPages follows the cursor until the last page or
-// until maxPages pages were read (ErrWorkflowIncomplete).
+// WorkflowFleetActivationsPages follows the cursor until the last page. visit
+// gets at most maxPages pages; when more remain, the call returns
+// ErrWorkflowIncomplete and the last visited page's Cursor resumes the walk.
 //
 // When the region of an org a page ended inside does not answer, the rest of
 // that org is asked for up to three times in all, after a short wait each
 // time. If it answers, visit never sees the org as unknown for this. If it
 // still does not, visit gets a last page with that org as unknown, and the
 // call returns a retryable WorkflowError (code "unavailable", reason
-// "SITE_UNAVAILABLE"): resume later with that page's Cursor.
+// "SITE_UNAVAILABLE"): resume later with that page's Cursor. When the service
+// moves on to other orgs before that, the org is asked for once more from
+// where it stopped, and visit sees it as unknown only if it still does not
+// answer.
 func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in WorkflowFleetRequest, maxPages int, visit func(*WorkflowFleetPage) error) error {
 	if visit == nil || maxPages < 1 || maxPages > 10000 {
 		return ErrWorkflowRequest
 	}
 	seen := map[string]bool{}
-	// held is an unknown org that visit has not seen, with the cursor that
-	// asks for it from the start.
-	var held *WorkflowFleetPage
-	tries, pages := 0, 0 // a page that is asked for again is not counted
-	release := func(cursor string) error {
-		page := held
-		held = nil
-		if page == nil {
-			return nil
+	pages := 0 // the pages of the walk, without those that are asked for again
+	show := func(page *WorkflowFleetPage) error {
+		if pages == maxPages {
+			return ErrWorkflowIncomplete
 		}
 		pages++
-		page.Cursor = cursor
 		return visit(page)
 	}
+	// held is an unknown org that visit has not seen, with the cursor that
+	// asks for the rest of it from the start.
+	var held *WorkflowFleetPage
+	tries := 0
 	for pages < maxPages {
 		if seen[in.Cursor] {
 			return ErrWorkflowIncomplete
@@ -206,16 +208,41 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 		if err != nil {
 			return err
 		}
-		next := page.Cursor
-		if oid := page.retries(in); oid != "" {
-			if held == nil || held.Items[0].OID != oid {
-				if err := release(in.Cursor); err != nil {
+		if held != nil && len(page.Items) == 0 && page.Cursor != "" {
+			// The rest of the held org may still follow.
+			pages++
+			in.Cursor = page.Cursor
+			continue
+		}
+		if held != nil && (len(page.Items) == 0 || page.Items[0].OID != held.Items[0].OID) {
+			// The walk moved past the held org. Either it has nothing more, or
+			// it still did not answer: only asking again tells.
+			again := in
+			again.Cursor = held.Cursor
+			answer, err := org.WorkflowFleetActivations(ctx, again)
+			if err != nil {
+				return err
+			}
+			switch answer.retries(again) {
+			case held.Items[0].OID:
+				held.Cursor = in.Cursor
+				if err := show(held); err != nil {
 					return err
 				}
+			case "":
+				// The answer covers everything after the held org's cursor, so
+				// it replaces the page. It may lead to a cursor seen before.
+				page = answer
+				delete(seen, page.Cursor)
+			}
+			held = nil
+		}
+		if oid := page.retries(in); oid != "" {
+			if held == nil {
 				held, tries = &WorkflowFleetPage{Items: page.Items, Cursor: in.Cursor}, 0
 			}
 			if tries == len(workflowFleetRetryWaits) {
-				if err := release(held.Cursor); err != nil {
+				if err := show(held); err != nil {
 					return err
 				}
 				return &WorkflowError{Code: "unavailable", Reason: "SITE_UNAVAILABLE", Status: 200, Retryable: true}
@@ -224,34 +251,17 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 				return err
 			}
 			tries++
-			in.Cursor = next
+			in.Cursor = page.Cursor
 			continue
 		}
-		pages++
-		if held != nil {
-			if len(page.Items) == 0 && next != "" {
-				// The rest of the held org may still follow.
-				in.Cursor = next
-				continue
-			}
-			if len(page.Items) > 0 && page.Items[0].OID == held.Items[0].OID {
-				held = nil // it answered, or this page says it did not
-			} else if err := release(in.Cursor); err != nil {
-				return err
-			}
-		}
-		if err := visit(page); err != nil {
+		held = nil // it answered, or this page says it did not
+		if err := show(page); err != nil {
 			return err
 		}
-		if next == "" {
+		if page.Cursor == "" {
 			return nil
 		}
-		in.Cursor = next
-	}
-	if held != nil {
-		if err := release(held.Cursor); err != nil {
-			return err
-		}
+		in.Cursor = page.Cursor
 	}
 	return ErrWorkflowIncomplete
 }

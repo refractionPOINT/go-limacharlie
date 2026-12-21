@@ -405,7 +405,7 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 
 // workflowPublicationTimeout bounds the wait for a build when the caller's
 // context has no deadline. The service gives up on a build before this.
-const workflowPublicationTimeout = 45 * time.Minute
+var workflowPublicationTimeout = 45 * time.Minute
 
 func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build, digest string) (*wf.Build, error) {
 	if _, ok := ctx.Deadline(); !ok {

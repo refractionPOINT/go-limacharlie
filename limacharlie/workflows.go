@@ -122,7 +122,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Code, e.Reason, e.Field = x.ErrorCode, x.ReasonCode, x.Field
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
-			e.Unknown = !refused && e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete")
+			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		}
 	}
 	return e
@@ -200,17 +200,20 @@ func (a *workflowTokenCache) drop(jwt string) {
 
 // workflowScope returns the token cache and the org scope of an operation. A
 // fleet call spans the user's orgs, so with a user API key its token names no
-// org and the service looks up the user's orgs. A client limited to some
-// permissions names every org instead: only that token form carries the limit.
-func (org *Organization) workflowScope(op string) (*workflowTokenCache, string) {
-	opt := org.client.options
-	if op != "workflows_fleet" || opt.UID == "" {
-		return &org.workflowAuth, opt.OID
+// org and the service looks up the user's orgs. That token cannot carry the
+// permissions the client is limited to, so the limit is checked here.
+//
+// Only single options are read: the generic client may replace its JWT at any
+// time, so copying them all would race with it.
+func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, error) {
+	c := org.client
+	if op != "workflows_fleet" || c.options.UID == "" {
+		return &org.workflowAuth, c.options.OID, nil
 	}
-	if opt.Permissions != nil {
-		return &org.workflowFleetAuth, ""
+	if p := c.options.Permissions; p != nil && !slices.Contains(p, "workflow_policy.get") {
+		return nil, "", &WorkflowError{Code: "denied", Status: http.StatusForbidden}
 	}
-	return &org.workflowFleetAuth, "-"
+	return &org.workflowFleetAuth, "-", nil
 }
 
 // API key clients never read the generic client's mutable JWT. A cancelled
@@ -333,7 +336,10 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	for k, v := range headers {
 		req.Header[k] = v
 	}
-	auth, scope := org.workflowScope(op)
+	auth, scope, err := org.workflowScope(op)
+	if err != nil {
+		return nil, err
+	}
 	token := ""
 	if op != "start_webhook_run" {
 		if token, err = org.workflowToken(ctx, auth, scope); err != nil {
@@ -366,6 +372,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 			var m struct {
 				Error string `json:"error"`
 				Code  string `json:"error_code"`
+				Retry any    `json:"retry"`
 			}
 			if json.Unmarshal(raw, &m) == nil {
 				switch {
@@ -381,6 +388,10 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 					return nil, &WorkflowError{Code: "unsupported", Status: resp.StatusCode}
 				case strings.Contains(m.Error, "RECORD_NOT_FOUND"):
 					return nil, &WorkflowError{Code: "not_found", Status: resp.StatusCode}
+				case write && resp.StatusCode == http.StatusBadRequest && m.Retry != nil && !strings.HasPrefix(m.Error, "lc_error_code:"):
+					// A write without a version relays any failure as a 400,
+					// also one that came after the record was stored.
+					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
 				}
 			}
 		}
@@ -674,7 +685,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			if op == "search_records" && !workflowScalars(item["value"], true) {
 				return false
 			}
-			if expires, ok := item["expires_at_ms"].(float64); ok && int64(expires) <= time.Now().UnixMilli() {
+			// workflowLiveRows already left out the expired records of a page.
+			if expires, ok := item["expires_at_ms"].(float64); ok && op != "search_records" && int64(expires) <= time.Now().UnixMilli() {
 				return false
 			}
 		}

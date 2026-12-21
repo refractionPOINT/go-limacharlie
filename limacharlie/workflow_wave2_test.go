@@ -15,10 +15,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -570,6 +572,7 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 	first := page("c0", ready(1, "a"))
 	for name, tc := range map[string]struct {
 		replies, visited []WorkflowFleetPage
+		again            int // the request that asks again from "c0", if any
 		maxPages         int
 		fails            string
 	}{
@@ -589,13 +592,27 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			maxPages: 3,
 		},
 		"another_org_follows": {
-			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
 			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 3,
+		},
+		"the_org_had_nothing_more": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 2,
+		},
+		"the_org_had_more": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("c1", ready(2, "b")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c1", ready(2, "b")), page("", ready(3, "a"))},
+			again:    3,
 			maxPages: 3,
 		},
 		"nothing_follows": {
-			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("")},
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page(""), page("d1", unknown(2))},
 			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("")},
+			again:    3,
 			maxPages: 3,
 		},
 		"empty_page_between": {
@@ -604,13 +621,28 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			maxPages: 3,
 		},
 		"several_unreachable_orgs": {
-			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("c3", unknown(4)), page("", unknown(5))},
-			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("c3", unknown(4)), page("", unknown(5))},
-			maxPages: 5,
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("d1", unknown(2)),
+				page("c3", unknown(3)), page("c4", unknown(3))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("c1", unknown(3))},
+			again:    3,
+			maxPages: 9, fails: "unavailable",
+		},
+		"another_org_stops_answering": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("d1", unknown(3)),
+				page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("", ready(3, "a"))},
+			again:    3,
+			maxPages: 2,
+		},
+		"budget_ends_on_the_org_that_did_not_answer": {
+			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
+			visited:  []WorkflowFleetPage{first, page("c1", unknown(2))},
+			again:    3,
+			maxPages: 2, fails: "incomplete",
 		},
 		"budget_ends_on_a_held_org": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2")},
-			visited:  []WorkflowFleetPage{first, page("c0", unknown(1))},
+			visited:  []WorkflowFleetPage{first},
 			maxPages: 2, fails: "incomplete",
 		},
 		"same_cursor": {
@@ -635,8 +667,15 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			require.Equal(t, tc.visited, visited)
 			require.Len(t, cursors, len(tc.replies))
 			for i, c := range cursors[1:] {
-				require.Equal(t, tc.replies[i].Cursor, c, "each request follows the newest cursor")
+				want := tc.replies[i].Cursor
+				if i+1 == tc.again {
+					want = "c0"
+				} else if tc.again > 0 && i == tc.again && tc.replies[i].Items[0].State == "unknown" {
+					want = tc.replies[i-1].Cursor // the page before the repeat goes on
+				}
+				require.Equal(t, want, c, "request %d", i+1)
 			}
+			require.LessOrEqual(t, len(visited), tc.maxPages)
 			switch tc.fails {
 			case "":
 				require.NoError(t, e)
@@ -673,7 +712,7 @@ func TestWorkflowFleetToken(t *testing.T) {
 		scope url.Values
 	}{
 		"user_key":         {uid: "user", scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
-		"user_key_limited": {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "perms": {"workflow_policy.get"}}},
+		"user_key_limited": {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {"workflow_policy.get"}}},
 		"org_key":          {scope: url.Values{"oid": {testOID}}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -720,6 +759,93 @@ func TestWorkflowFleetToken(t *testing.T) {
 			require.Equal(t, "Bearer token-3", used["/v1/workflows/"+testOID+"/runs/search"])
 		})
 	}
+}
+
+// The permission limit cannot travel in a fleet token, so a client without the
+// permission is refused before it gets one.
+func TestWorkflowFleetTokenKeepsPermissionLimit(t *testing.T) {
+	for _, perms := range [][]string{{}, {"workflow.get"}} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			t.Errorf("unexpected request to %s", r.URL)
+			return workflowResponse(500, "{}")
+		})
+		org.client.options.APIKey, org.client.options.UID, org.client.options.Permissions = "key", "user", perms
+		_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+		require.Equal(t, "denied", WorkflowErrorCode(e), perms)
+	}
+}
+
+// The generic client replaces its JWT while Workflows calls run. The race
+// detector fails this test if a Workflows call reads that JWT.
+func TestWorkflowCallsDoNotReadTheGenericJWT(t *testing.T) {
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "jwt.invalid" {
+			return workflowResponse(200, Dict{"jwt": "token"})
+		}
+		return workflowResponse(200, Dict{"items": []any{}})
+	})
+	org.client.options.APIKey, org.client.options.UID = "key", "user"
+	org.client.jwtURL = "https://jwt.invalid"
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for range 50 {
+			_, e := org.client.RefreshJWT(time.Hour)
+			assert.NoError(t, e)
+		}
+	}()
+	for range 50 {
+		_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+		require.NoError(t, e)
+		_, e = org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{})
+		require.NoError(t, e)
+	}
+}
+
+// A write without a version relays a backend failure as a 400, also when the
+// record may have been stored.
+func TestWorkflowUnversionedWriteOutcome(t *testing.T) {
+	for body, unknown := range map[string]bool{
+		`{"error":"deadline exceeded","retry":true}`:                 true,
+		`{"error":"deadline exceeded","retry":false}`:                true,
+		`{"error":"lc_error_code:INVALID_RECORD - x","retry":false}`: false,
+		`{"error":"invalid workflow record"}`:                        false,
+	} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
+		e := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
+		require.Error(t, e)
+		require.Equal(t, unknown, IsWorkflowOutcomeUnknown(e), body)
+	}
+}
+
+// A refusal decided before the write is never an unknown outcome, whatever
+// its code.
+func TestWorkflowRefusedWriteIsNotUnknown(t *testing.T) {
+	for _, code := range []string{"incomplete", "outcome_unknown"} {
+		body := fmt.Sprintf(`{"error_code":%q,"retryable":false`, code)
+		require.True(t, IsWorkflowOutcomeUnknown(workflowFailure("hive", 409, []byte(body+"}"), true)))
+		e := workflowFailure("hive", 409, []byte(body+`,"http_status":409,"error":"x"}`), true)
+		require.Equal(t, code, WorkflowErrorCode(e))
+		require.False(t, IsWorkflowOutcomeUnknown(e))
+	}
+}
+
+// Without a deadline of its own, the wait for a build still ends.
+func TestWorkflowPublicationTimeout(t *testing.T) {
+	defer func(d time.Duration) { workflowPublicationTimeout = d }(workflowPublicationTimeout)
+	workflowPublicationTimeout = time.Millisecond
+	building := &wf.Build{BuildID: "job", Revision: "1", State: "building", PackageSHA256: oldArtifact}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.Context().Err() != nil {
+			return nil, r.Context().Err()
+		}
+		return workflowResponse(200, building)
+	})
+	last, err := org.waitForPublication(context.Background(), building, oldArtifact)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, "building", last.State)
 }
 
 func TestWorkflowReviewQueue(t *testing.T) {

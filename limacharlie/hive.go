@@ -96,11 +96,13 @@ type GetRecordRequest struct {
 	Record RecordID `json:"record_id" yaml:"record_id"`
 }
 
+// Deprecated: the SDK no longer uses it. HiveBatch builds its own requests.
 type MutationRequest struct {
 	Record RecordID             `json:"record_id" yaml:"record_id"`
 	Config ConfigRecordMutation `json:"record" yaml:"record"`
 }
 
+// Deprecated: the SDK no longer uses it. HiveBatch builds its own requests.
 type MtdMutationRequest struct {
 	Record RecordID `json:"record_id" yaml:"record_id"`
 	UsrMtd UsrMtd   `json:"usr_mtd" yaml:"usr_mtd"`
