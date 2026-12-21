@@ -1427,6 +1427,11 @@
       "text": "{\"debug\":1,\"error_code\":\"denied\"}"
     },
     {
+      "name": "text over the limit of its field",
+      "model": "JobFailure",
+      "text": "{\"debug\":1,\"summary\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}"
+    },
+    {
       "name": "required field that differs in case",
       "model": "Error",
       "text": "{\"Retryable\":false,\"error_code\":\"denied\"}"

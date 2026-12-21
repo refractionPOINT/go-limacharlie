@@ -197,3 +197,43 @@ func TestAdapterEffects(t *testing.T) {
 		t.Fatal("open adapter contract")
 	}
 }
+
+// check knows two keywords next to a $ref, and only for a string.
+func TestRefSiblings(t *testing.T) {
+	var doc any
+	mustJSON(schema, &doc)
+	bounded := 0
+	var walk func(any, string)
+	walk = func(v any, at string) {
+		switch v := v.(type) {
+		case Object:
+			if ref, ok := v["$ref"].(string); ok && len(v) > 1 {
+				bounded++
+				for k := range v {
+					if k != "$ref" && k != "minLength" && k != "maxLength" {
+						t.Errorf("%s has %s next to a $ref", at, k)
+					}
+				}
+				if definitions[strings.TrimPrefix(ref, "#/$defs/")].Type != "string" {
+					t.Errorf("%s bounds what is not a string", at)
+				}
+			}
+			for k, x := range v {
+				walk(x, at+"/"+k)
+			}
+		case []any:
+			for _, x := range v {
+				walk(x, at+"/*")
+			}
+		}
+	}
+	walk(doc, "")
+	if bounded == 0 {
+		t.Fatal("nothing to check")
+	}
+	for n, ok := range map[int]bool{0: false, 1: true, 256: true, 257: false} {
+		if err := Validate("JobFailure", []byte(`{"summary":"`+strings.Repeat("é", n)+`"}`)); (err == nil) != ok {
+			t.Error(n, err)
+		}
+	}
+}

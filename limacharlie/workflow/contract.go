@@ -334,7 +334,15 @@ func (d *shape) check(v any, p string) error {
 		return bad()
 	}
 	if d.Ref != "" {
-		return definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p)
+		if e := definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p); e != nil {
+			return e
+		}
+		// The only keywords that the schema puts next to a $ref
+		// (TestRefSiblings) bound the length of a string.
+		if s, ok := v.(string); ok && (int64(utf8.RuneCountInString(s)) < d.MinLength || d.MaxLength > 0 && int64(utf8.RuneCountInString(s)) > d.MaxLength) {
+			return bad()
+		}
+		return nil
 	}
 	if d.Const != nil && d.Const != v {
 		return bad()
