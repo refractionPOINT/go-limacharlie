@@ -81,8 +81,10 @@ func (p WorkflowFleetPage) retries(in WorkflowFleetRequest) string {
 }
 
 // workflowFleetRetryWaits is how long WorkflowFleetActivationsPages waits
-// before each new try of an org that did not answer.
-var workflowFleetRetryWaits = []time.Duration{time.Second, 2 * time.Second}
+// before each new try of an org that did not answer. The service moves on
+// after its third retry. When that page lists only the org, it looks like
+// another retry, and one more request, without a wait, tells them apart.
+var workflowFleetRetryWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 0}
 
 // workflowFleetCursorRe is an opaque fleet cursor: unpadded base64url of at
 // most 4096 bytes.
@@ -174,14 +176,14 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 // ErrWorkflowIncomplete and the last visited page's Cursor resumes the walk.
 //
 // When the region of an org a page ended inside does not answer, the rest of
-// that org is asked for up to three times in all, after a short wait each
-// time. If it answers, visit never sees the org as unknown for this. If it
-// still does not, visit gets a last page with that org as unknown, and the
-// call returns a retryable WorkflowError (code "unavailable", reason
-// "SITE_UNAVAILABLE"): resume later with that page's Cursor. When the service
-// moves on to other orgs before that, the org is asked for once more from
+// that org is asked for again, after waits of 1, 2 and 4 seconds. If it
+// answers, visit never sees the org as unknown for this. If it does not, the
+// service moves on to the other orgs. The org is then asked for once more from
 // where it stopped, and visit sees it as unknown unless that request shows
-// that it answered.
+// that it answered. If the service does not move on, visit gets a last page
+// with that org as unknown, and the call returns a retryable WorkflowError
+// (code "unavailable", reason "SITE_UNAVAILABLE"): resume later with that
+// page's Cursor.
 //
 // Each unreachable org can cost a wait and extra requests. For a walk of many
 // orgs leave in.Limit at its default: a small limit spreads the unreachable
@@ -202,7 +204,9 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 	// asks for the rest of it from the start.
 	var held *WorkflowFleetPage
 	tries := 0
-	for pages < maxPages {
+	// A page of the walk takes a few requests at most. More means that the
+	// service never moves on.
+	for steps := 0; pages < maxPages && steps < 10*(maxPages+1); steps++ {
 		page, err := org.WorkflowFleetActivations(ctx, in)
 		if err != nil {
 			return err

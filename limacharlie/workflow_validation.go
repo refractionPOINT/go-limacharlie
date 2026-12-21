@@ -12,7 +12,6 @@ var (
 	workflowOpName    = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*(@[1-9][0-9]*)?$`)
 	workflowExtension = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	workflowIndex     = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})$`)
-	workflowProtected = regexp.MustCompile(`(?i)(auth|password|passwd|secret|token|cookie|credential|api[_-]?key|private[_-]?key|headers?|body|signature|session[_-]?id)`)
 )
 
 func workflowListValid(list []string, limit int, valid func(string) bool) bool {

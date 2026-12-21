@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -115,7 +114,7 @@ func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*wf.Re
 // workflowWebhookKey reports whether a key can travel in a header: a padded
 // one is trimmed on the way, so its signature would no longer match.
 func workflowWebhookKey(s string) bool {
-	return utf8.ValidString(s) && workflowText(s, 256) && strings.Trim(s, " \t") == s
+	return wf.ValidRecordKey(s) && strings.Trim(s, " \t") == s
 }
 
 var workflowTimeRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,11})$`)

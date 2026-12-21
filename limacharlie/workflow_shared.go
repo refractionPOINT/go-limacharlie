@@ -292,9 +292,9 @@ func workflowRowNumber(v any) bool {
 
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
 // any column may be absent (even all of them), and every present column has
-// its type. A string is any UTF-8 text. Timestamps use RFC 3339, run IDs are SHA-256 digests, and
-// detection and case references use the engine ID alphabet. Errors name the
-// column, never the value.
+// its type. A string is any UTF-8 text. Timestamps use RFC 3339, run IDs are
+// SHA-256 digests, and detection and case references use the engine ID
+// alphabet. Errors name the column, never the value.
 func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
 	if b, e := wf.Canonical(value); e != nil || value == nil || len(b) > 8192 || len(value) > len(t.Columns) || ValidateWorkflowTable(t) != nil {
 		return ErrWorkflowRequest

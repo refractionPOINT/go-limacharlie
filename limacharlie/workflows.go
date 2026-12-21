@@ -411,7 +411,7 @@ func workflowText(s string, limit int) bool {
 func workflowID(s string) bool { return s != "." && s != ".." && workflowIDRe.MatchString(s) }
 
 func workflowRequestOK(oid string, m wf.Object, in any) bool {
-	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state", "key"} {
+	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state"} {
 		if s, ok := m[k].(string); ok && !workflowText(s, 512) {
 			return false
 		}
@@ -429,6 +429,10 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		return false
 	}
 	if !workflowFits(m["inputs"], workflowLimits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
+		return false
+	}
+	// Run keys and record keys follow one rule.
+	if key, ok := m["key"].(string); ok && !wf.ValidRecordKey(key) {
 		return false
 	}
 	switch v := in.(type) {
@@ -473,7 +477,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		inputs, err := wf.Parse([]byte(v.Body))
 		return err == nil && workflowWebhookKey(v.Key) && workflowFits(inputs, WorkflowMaxKeyedInputBytes)
 	case wf.StartRunRequest:
-		return v.Key == "" || workflowText(v.Key, 256) && workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
+		return v.Key == "" || workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
 	}
 	return true
 }
@@ -488,6 +492,10 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 	r := workflowRoutes[op]
 	if r.Path == "" || org == nil || org.client == nil || !ValidWorkflowOID(org.GetOID()) {
 		return nil, ErrWorkflowRequest
+	}
+	if usage, ok := in.(wf.RunUsageRequest); ok && usage.By == "source" && usage.Limit == 0 {
+		usage.Limit = workflowUsageSources
+		in = usage
 	}
 	raw, err := wf.Canonical(in)
 	if err != nil || len(raw) > WorkflowMaxRequestBytes || wf.Validate(r.Request, raw) != nil {

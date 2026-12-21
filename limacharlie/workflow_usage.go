@@ -7,10 +7,10 @@ import (
 )
 
 const (
-	// The most sources one usage page holds when the request sets no limit.
-	workflowUsageSources = 5000
-	// 5 million source organizations: only a server that never ends its
-	// pages gets there.
+	// The sources of one usage page when the caller sets no Limit. The service
+	// bounds the size of one response, which a page of a few hundred exceeds.
+	workflowUsageSources = 100
+	// 100,000 source organizations.
 	workflowUsagePages = 1000
 )
 
@@ -20,11 +20,8 @@ func workflowUsagePage(p *wf.Usage, request wf.Object) bool {
 	if request["by"] == nil {
 		return len(p.Sources) == 0 && p.Cursor == ""
 	}
-	most := workflowUsageSources
-	if limit, ok := request["limit"].(float64); ok {
-		most = int(limit)
-	}
-	if len(p.Sources) > most || p.Cursor != "" && len(p.Sources) == 0 {
+	limit, _ := request["limit"].(float64)
+	if len(p.Sources) > int(limit) || p.Cursor != "" && len(p.Sources) == 0 {
 		return false
 	}
 	for i := 1; i < len(p.Sources); i++ {
@@ -40,12 +37,11 @@ func workflowUsagePage(p *wf.Usage, request wf.Object) bool {
 // source organization. It follows the cursor to the last page. All pages
 // come from the same snapshot, so the totals and the sources always agree.
 // An error returns no usage, never a partial list. Use
-// WorkflowRunUsagePages to handle the sources one page at a time. Requires
-// workflow_policy.get.
+// WorkflowRunUsagePages to handle the sources one page at a time: a request by
+// source without a Limit asks for pages of 100. Requires workflow_policy.get.
 func (org *Organization) WorkflowUsageBySource(ctx context.Context, period, workflow string) (*wf.Usage, error) {
 	var out *wf.Usage
-	// Small pages: the service bounds the size of one response.
-	in := wf.RunUsageRequest{Period: period, Workflow: workflow, By: "source", Limit: 100}
+	in := wf.RunUsageRequest{Period: period, Workflow: workflow, By: "source"}
 	err := org.WorkflowRunUsagePages(ctx, in, workflowUsagePages, func(page *wf.Usage) error {
 		if out == nil {
 			out = page

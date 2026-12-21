@@ -561,7 +561,7 @@ func TestWorkflowFleetActivations(t *testing.T) {
 // waits, and a try that worked leaves no trace of the unknown.
 func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 	defer func(w []time.Duration) { workflowFleetRetryWaits = w }(workflowFleetRetryWaits)
-	workflowFleetRetryWaits = []time.Duration{0, 0}
+	workflowFleetRetryWaits = []time.Duration{0, 0, 0, 0}
 	page := func(cursor string, items ...WorkflowFleetActivation) WorkflowFleetPage {
 		return WorkflowFleetPage{Items: append([]WorkflowFleetActivation{}, items...), Cursor: cursor}
 	}
@@ -582,13 +582,22 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			maxPages: 2,
 		},
 		"stays_down": {
-			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3", unknown(1))},
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3", unknown(1)),
+				page("c4", unknown(1)), page("c5", unknown(1))},
 			visited:  []WorkflowFleetPage{first, page("c0", unknown(1))},
 			maxPages: 9, fails: "unavailable",
 		},
 		"resumed_page_moves_on_with_the_org": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
 			visited:  []WorkflowFleetPage{first, page("c2", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			maxPages: 3,
+		},
+		// The service gives up on the org in a page that lists only it.
+		"service_moves_on_after_its_last_retry": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3", unknown(1)),
+				page("c4", unknown(1)), page("", ready(2, "a")), page("d1", unknown(1))},
+			visited:  []WorkflowFleetPage{first, page("c4", unknown(1)), page("", ready(2, "a"))},
+			again:    6,
 			maxPages: 3,
 		},
 		"another_org_follows": {
@@ -622,7 +631,7 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 		},
 		"several_unreachable_orgs": {
 			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2", unknown(3)), page("d1", unknown(2)),
-				page("c3", unknown(3)), page("c4", unknown(3))},
+				page("c3", unknown(3)), page("c4", unknown(3)), page("c5", unknown(3)), page("c6", unknown(3))},
 			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("c1", unknown(3))},
 			again:    3,
 			maxPages: 9, fails: "unavailable",
@@ -708,6 +717,18 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			}
 		})
 	}
+	// A service that never moves on does not hold the caller for ever.
+	requests := 0
+	endless := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		requests++
+		return workflowResponse(200, page(fmt.Sprint("e", requests), unknown(requests)))
+	})
+	e := endless.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error {
+		t.Error("visited a page")
+		return nil
+	})
+	require.ErrorIs(t, e, ErrWorkflowIncomplete)
+	require.LessOrEqual(t, requests, 60)
 	// A cancelled context ends the wait.
 	workflowFleetRetryWaits = []time.Duration{time.Hour}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -715,7 +736,7 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 		defer cancel()
 		return workflowResponse(200, page("c1", unknown(1)))
 	})
-	e := org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error { return nil })
+	e = org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error { return nil })
 	require.ErrorIs(t, e, context.Canceled)
 }
 
@@ -1115,12 +1136,58 @@ func TestWorkflowUsageRequestAndPage(t *testing.T) {
 		{bySource, usagePage("", 1, 3), false},
 		{bySource, unordered, false},
 		{bySource, usagePage("c1", 1, 0), false},
-		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("", 1, 5000), true},
-		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("", 1, 5001), false},
+		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("c1", 1, 100), true},
+		{wf.RunUsageRequest{Period: "2026-12", By: "source"}, usagePage("", 1, 101), false},
 	} {
 		answer = c.page
 		_, err := org.WorkflowRunUsage(t.Context(), c.in)
 		require.Equal(t, c.ok, err == nil, "%+v %+v: %v", c.in, c.page, err)
+	}
+}
+
+// Run keys and record keys follow the contract's one rule: any text without
+// control characters, up to 256 bytes.
+func TestWorkflowKeys(t *testing.T) {
+	var sent []string
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if key := r.Header.Get("X-Workflow-Key"); key != "" {
+			sent = append(sent, key)
+			return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: key})
+		}
+		var in struct{ Key string }
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		sent = append(sent, in.Key)
+		if strings.HasSuffix(r.URL.Path, "/search") {
+			return workflowResponse(200, Dict{"table": "scores", "items": []any{}})
+		}
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: in.Key})
+	})
+	uses := map[string]func(key string) error{
+		"search": func(key string) error {
+			_, err := org.WorkflowSearchRecords(t.Context(), wf.SearchRecordsRequest{Table: "scores", Key: key})
+			return err
+		},
+		"start": func(key string) error {
+			_, err := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: key, IdempotencyKey: "k1"})
+			return err
+		},
+		"webhook": func(key string) error {
+			_, err := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Secret: bytes.Repeat([]byte("s"), 32), Body: []byte("{}"),
+				Keyed: WorkflowWebhookKeyed{Key: key}, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+			return err
+		},
+	}
+	for name, use := range uses {
+		for _, key := range []string{"a\u0085\u202eb", "invoice\u202egnp.exe", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", strings.Repeat("k", 256)} {
+			sent = nil
+			require.NoError(t, use(key), "%s %q", name, key)
+			require.Equal(t, []string{key}, sent, name)
+		}
+		sent = nil
+		for _, key := range []string{strings.Repeat("k", 257), "a\nb", "a\x7fb"} {
+			require.ErrorIs(t, use(key), ErrWorkflowRequest, "%s %q", name, key)
+		}
+		require.Empty(t, sent, name)
 	}
 }
 
