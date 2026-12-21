@@ -292,11 +292,9 @@ func workflowLimit(response string) int64 {
 		return 8 << 20
 	case "PackageChunk", "ExportChunk":
 		return 384 << 10
-	case "Inspection", "ApprovalDetail":
-		// Up to 64 fields of 2 KiB of text, which JSON escaping can double.
-		return 512 << 10
-	case "Sample":
-		return 128 << 10
+	case "Inspection", "ApprovalDetail", "Sample":
+		// The service's 1 MiB of result, plus its envelope.
+		return 1<<20 + 4<<10
 	case "PlanView":
 		// A plan view is one JSON of at most 4 MiB.
 		return 4 << 20

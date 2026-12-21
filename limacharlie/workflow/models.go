@@ -202,6 +202,7 @@ type CaseTrigger struct {
 	Kind      string `json:"kind"`
 	SourceOID string `json:"source_oid,omitempty"`
 	Key       string `json:"key,omitempty"`
+	Rule      string `json:"rule,omitempty"`
 }
 type Case struct {
 	ID           string                           `json:"id"`
@@ -264,10 +265,15 @@ type Comparison struct {
 	Removed         []string    `json:"removed"`
 	Changed         []string    `json:"changed"`
 }
+type Overlay struct {
+	Path string `json:"path"`
+	Text string `json:"text"`
+}
 type ToolRequest struct {
 	Version   int               `json:"version"`
 	Command   string            `json:"command"`
 	Files     map[string][]byte `json:"files,omitempty"`
+	Overlay   *Overlay          `json:"overlay,omitempty"`
 	Package   *Bundle           `json:"package,omitempty"`
 	Candidate *Bundle           `json:"candidate,omitempty"`
 	Suite     *Suite            `json:"suite,omitempty"`
@@ -287,6 +293,7 @@ type ToolResponse struct {
 	SourceMap      *SourceMap   `json:"source_map,omitempty"`
 	Reports        []Report     `json:"reports,omitempty"`
 	Comparison     *Comparison  `json:"comparison,omitempty"`
+	Preview        *PlanPreview `json:"preview,omitempty"`
 }
 type Operation struct {
 	Required []string `json:"required"`
@@ -1173,11 +1180,21 @@ type PlanView struct {
 	Children       map[string]string       `json:"children"`
 	Triggers       []string                `json:"triggers"`
 }
+type PlanPreview struct {
+	View           *PlanView         `json:"view,omitempty"`
+	Complete       bool              `json:"complete"`
+	Cut            *Span             `json:"cut,omitempty"`
+	Diagnostics    []Diagnostic      `json:"diagnostics"`
+	Synthetic      []string          `json:"synthetic"`
+	Files          map[string]string `json:"files"`
+	CompilerSHA256 string            `json:"compiler_sha256"`
+}
 type GraphNode struct {
 	StepID          string            `json:"step_id"`
 	Scope           []string          `json:"scope"`
 	Use             string            `json:"use"`
 	States          map[string]uint64 `json:"states"`
+	Queued          uint64            `json:"queued,omitempty"`
 	Attempts        uint64            `json:"attempts"`
 	FirstStartMS    uint64            `json:"first_start_ms,omitempty"`
 	LastEndMS       uint64            `json:"last_end_ms,omitempty"`

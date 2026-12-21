@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "b815a75a7a0d093c7c086bb6123ba5678834d5974a378229208bc87304e80443", "vectors": "109c178bfed70bbfb7d417d8357424b223ed00abc10de3913eccc9c3ff99f5f4"}
+	hashes := map[string]string{"schema": "e879d33aaa297a070a1f128d6062e0c44251f9303b53107921d86ec2fdcbb028", "vectors": "109c178bfed70bbfb7d417d8357424b223ed00abc10de3913eccc9c3ff99f5f4"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -103,6 +103,72 @@ func TestWorkflowRefusalsPathsAndErrors(t *testing.T) {
 	require.Equal(t, "invalid_response", WorkflowErrorCode(e))
 }
 
+// A reply that shows values may hold a whole step input.
+func TestWorkflowValueReplyLimit(t *testing.T) {
+	const bound = 1<<20 + 4<<10
+	at := wf.Occurrence{StepID: "read", Path: []wf.PathItem{}, Attempt: 1}
+	expires := uint64(time.Now().Add(time.Hour).UnixMilli())
+	for name, x := range map[string]struct {
+		reply func(wf.Object) any
+		call  func(*Organization) (wf.Object, error)
+	}{
+		"inspection": {
+			func(fields wf.Object) any {
+				return wf.Inspection{RunID: newArtifact, Workflow: "demo", ArtifactSHA256: newArtifact, ExpiresAtMS: expires, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowInspectRun(t.Context(), wf.InspectRunRequest{RunID: newArtifact})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+		"approval": {
+			func(fields wf.Object) any {
+				return wf.ApprovalDetail{ApprovalID: oldArtifact, IntentSHA256: oldArtifact, Operation: "cases.create@1", Binding: "cases", TargetRef: oldArtifact, ArgumentsSHA256: oldArtifact, Quorum: 1, ExpiresAtMS: expires, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowGetApproval(t.Context(), wf.GetApprovalRequest{RunID: newArtifact, ApprovalID: oldArtifact})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+		"sample": {
+			func(fields wf.Object) any {
+				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "sensor.get@1", ObservedAtMS: 3, Fields: fields}
+			},
+			func(org *Organization) (wf.Object, error) {
+				out, e := org.WorkflowPreviewRead(t.Context(), wf.PreviewReadRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, At: at, Inputs: wf.Object{}, Consent: true, IdempotencyKey: "k"})
+				if e != nil {
+					return nil, e
+				}
+				return out.Fields, nil
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			empty, e := json.Marshal(x.reply(wf.Object{"hostname": ""}))
+			require.NoError(t, e)
+			for over := range 2 {
+				text := strings.Repeat("x", bound-len(empty)+over)
+				org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+					return workflowResponse(200, x.reply(wf.Object{"hostname": text}))
+				})
+				fields, e := x.call(org)
+				if over > 0 {
+					require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+					continue
+				}
+				require.NoError(t, e)
+				require.Equal(t, text, fields["hostname"])
+			}
+		})
+	}
+}
+
 func TestWorkflowWebhookAndGraph(t *testing.T) {
 	secret := bytes.Repeat([]byte("s"), 32)
 	body := []byte(" { \"key\":42 }\n")
@@ -144,7 +210,7 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 	_, _, _, digest := testSourceInventory(t, b)
 	id, e := wf.Digest(b.Manifest)
 	require.NoError(t, e)
-	require.Equal(t, "6ef8ea4c204183d7d6516a223082bc17e1700ce86060ebbf7d24a32836fd816a", id)
+	require.Equal(t, "3cb2d5cc9a271a5e7661879849c901ca63c2b10536cc5f6b41ccf183a6baa924", id)
 	var mu sync.Mutex
 	uploaded := map[string][]byte{}
 	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
