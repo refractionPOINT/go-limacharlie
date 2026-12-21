@@ -600,6 +600,13 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			again:    6,
 			maxPages: 3,
 		},
+		// An empty page is an answer: the service then retries three times again.
+		"stops_answering_twice": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2", unknown(1)), page("c3"), page("c4", unknown(1)),
+				page("c5", unknown(1)), page("c6", unknown(1)), page("c7", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c7", unknown(1), ready(2, "a")), page("", ready(3, "a"))},
+			maxPages: 9,
+		},
 		"another_org_follows": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
 			visited:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
@@ -667,7 +674,7 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 		},
 		"budget_ends_on_a_held_org": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2")},
-			visited:  []WorkflowFleetPage{first, page("c0", unknown(1))},
+			visited:  []WorkflowFleetPage{first, page("c2", unknown(1))},
 			maxPages: 2, fails: "incomplete",
 		},
 		"same_cursor": {
@@ -716,6 +723,38 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 				}
 			}
 		})
+	}
+	// Resuming a walk that stopped always makes progress, also when an org
+	// never answers and as many empty pages follow it as the budget allows.
+	// Positions are p<n>: org 1 is unreachable, org 6 is the only one with a policy.
+	resumed := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		var in WorkflowFleetRequest
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		n, _ := strconv.Atoi(strings.TrimPrefix(in.Cursor, "p"))
+		next := fmt.Sprint("p", n+1)
+		switch n {
+		case 1:
+			return workflowResponse(200, page(next, unknown(1)))
+		case 6:
+			return workflowResponse(200, page("", ready(6, "a")))
+		}
+		return workflowResponse(200, page(next))
+	})
+	for budget := 1; budget <= 8; budget++ {
+		in, items := WorkflowFleetRequest{Cursor: "p1"}, []WorkflowFleetActivation{}
+		for calls := 0; ; calls++ {
+			require.Less(t, calls, 10, "budget %d", budget)
+			err := resumed.WorkflowFleetActivationsPages(t.Context(), in, budget, func(p *WorkflowFleetPage) error {
+				items = append(items, p.Items...)
+				in.Cursor = p.Cursor
+				return nil
+			})
+			if err == nil {
+				break
+			}
+			require.ErrorIs(t, err, ErrWorkflowIncomplete)
+		}
+		require.Equal(t, []WorkflowFleetActivation{unknown(1), ready(6, "a")}, items, "budget %d", budget)
 	}
 	// A service that never moves on does not hold the caller for ever.
 	requests, visits := 0, 0

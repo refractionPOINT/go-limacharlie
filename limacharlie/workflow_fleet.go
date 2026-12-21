@@ -180,10 +180,11 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 // answers, visit never sees the org as unknown for this. If it does not, the
 // service moves on to the other orgs. The org is then asked for once more from
 // where it stopped, and visit sees it as unknown unless that request shows
-// that it answered. If the service does not move on, visit gets a last page
-// with that org as unknown, and the call returns a retryable WorkflowError
-// (code "unavailable", reason "SITE_UNAVAILABLE"): resume later with that
-// page's Cursor.
+// that it answered. When maxPages ends the walk before that, the last page
+// lists the org as unknown. If the service does not move on, visit gets a last
+// page with that org as unknown, and the call returns a retryable
+// WorkflowError (code "unavailable", reason "SITE_UNAVAILABLE"): resume later
+// with that page's Cursor. An org can be listed as unknown more than once.
 //
 // Each unreachable org can cost a wait and extra requests. For a walk of many
 // orgs leave in.Limit at its default: a small limit spreads the unreachable
@@ -212,8 +213,10 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 			return err
 		}
 		if held != nil && len(page.Items) == 0 && page.Cursor != "" {
-			// The rest of the held org may still follow.
+			// The rest of the held org may still follow. The service counts
+			// its retries anew from here.
 			pages++
+			tries = 0
 			in.Cursor = page.Cursor
 			continue
 		}
@@ -271,7 +274,9 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 		in.Cursor = page.Cursor
 	}
 	if held != nil {
-		// Only empty pages followed: the walk resumes at this org.
+		// The budget ended before the org answered. The cursor is the position
+		// that the walk reached, so that resuming always makes progress.
+		held.Cursor = in.Cursor
 		if err := visit(held); err != nil {
 			return err
 		}
