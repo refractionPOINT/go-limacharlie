@@ -447,6 +447,8 @@ func validateModel(name string, v any) error {
 		return validRecordOps(v.(Object)["ops"].([]any))
 	case "WorkflowTable":
 		return validTable(v.(Object))
+	case "WorkflowLibrary":
+		return validLibrary(v.(Object))
 	case "EntityResult":
 	default:
 		return nil
@@ -496,11 +498,23 @@ const MaxRecordTables = 4
 // neither and no TTL; if_etag and if_absent exclude each other; at most
 // MaxRecordTables tables; each (table, key) at most once.
 func validRecordOps(ops []any) error {
+	switch i := badRecordOp(ops); i {
+	case -1:
+		return nil
+	case len(ops):
+		return fmt.Errorf("%w at /ops", Invalid)
+	default:
+		return fmt.Errorf("%w at /ops/%d", Invalid, i)
+	}
+}
+
+// badRecordOp is the index of the first entry that breaks a rule, len(ops)
+// when the batch has too many tables, or -1.
+func badRecordOp(ops []any) int {
 	tables := map[any]bool{}
 	keys := map[[2]any]bool{}
 	for i, x := range ops {
 		op := x.(Object)
-		bad := fmt.Errorf("%w at /ops/%d", Invalid, i)
 		_, value := op["value"]
 		_, column := op["column"]
 		_, by := op["by"]
@@ -508,30 +522,30 @@ func validRecordOps(ops []any) error {
 		switch op["op"] {
 		case "put", "merge":
 			if !value || column || by {
-				return bad
+				return i
 			}
 		case "incr":
 			if value || !column || !by {
-				return bad
+				return i
 			}
 		case "delete":
 			if value || column || by || ttl {
-				return bad
+				return i
 			}
 		}
 		if _, etag := op["if_etag"]; etag && op["if_absent"] != nil {
-			return bad
+			return i
 		}
 		k := [2]any{op["table"], op["key"]}
 		if keys[k] {
-			return bad
+			return i
 		}
 		keys[k], tables[op["table"]] = true, true
 	}
 	if len(tables) > MaxRecordTables {
-		return fmt.Errorf("%w at /ops", Invalid)
+		return len(ops)
 	}
-	return nil
+	return -1
 }
 
 // Table TTL bounds shared by Hive and the engine (contract/README.md).
