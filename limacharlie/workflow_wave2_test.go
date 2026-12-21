@@ -792,15 +792,20 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 	require.Equal(t, 1, visits)
 	require.ErrorIs(t, e, ErrWorkflowIncomplete)
 	require.LessOrEqual(t, requests, 60)
-	// A cancelled context ends the wait.
+	// A cancelled context ends the wait, and keeps the position too.
 	workflowFleetRetryWaits = []time.Duration{time.Hour}
 	ctx, cancel := context.WithCancel(t.Context())
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		defer cancel()
 		return workflowResponse(200, page("c1", unknown(1)))
 	})
-	e = org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error { return nil })
+	var visited []WorkflowFleetPage
+	e = org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "c0"}, 2, func(p *WorkflowFleetPage) error {
+		visited = append(visited, *p)
+		return nil
+	})
 	require.ErrorIs(t, e, context.Canceled)
+	require.Equal(t, []WorkflowFleetPage{page("c1", unknown(1))}, visited)
 }
 
 // The fleet spans the user's orgs, so a user API key's token must not name
