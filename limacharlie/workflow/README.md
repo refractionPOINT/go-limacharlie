@@ -1,4 +1,4 @@
-The portable Workflows engine contract is pinned at `cec2782`.
+The portable Workflows engine contract is pinned at `cf7055c`.
 Copy contract.go, models.go, digests.go, webhook.go, the corresponding
 contract, entity, digest, table vector and wave-2 tests, schema.json,
 routes.json, catalog.json, vectors.json and table_vectors.json together (both
