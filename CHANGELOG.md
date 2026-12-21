@@ -34,6 +34,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - The SDK accepts an approval or a run inspection of up to 512 KiB (was 128 KiB). Their text may contain `[redacted]`, escapes, and a marker where a long value was cut.
 - Request values are bounded as the service bounds them: signal and callback values 64 KiB (`WorkflowMaxValueBytes`), keyed start inputs 16 KiB (`WorkflowMaxKeyedInputBytes`). A webhook key that starts or ends with a space or tab is refused.
 - `WorkflowListReviewQueuePages`: releases awaiting review.
+- Contract update: a suite case's `CaseTrigger` takes `Rule` for a start of kind `dr`, an `Observation` of kind `subflow` gives a child call a fake result, and `ToolRequest` and `ToolResponse` carry the `preview` command's `Overlay` and `PlanPreview`. The pinned compiler moves, so a project needs a new `workflow.lock`.
 - Usage per source organization is paged: `RunUsageRequest` takes `Cursor` and `Limit` (both need `By: "source"`) and `Usage` returns `Cursor`. `WorkflowUsageBySource` follows every page and returns one `Usage` with all the sources; `WorkflowRunUsagePages` gives the pages one at a time. A request by source without a `Limit` asks for 100 sources per page, because the service bounds the size of one response. The SDK now accepts a usage response larger than 16 KiB.
 - `WorkflowSearchRecords` leaves out a record that expired before the page was read, instead of refusing the whole page.
 - `Publish` with a context that has no deadline stops waiting for the build after 45 minutes.
