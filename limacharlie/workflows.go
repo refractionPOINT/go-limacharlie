@@ -106,12 +106,7 @@ var (
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
 	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
 	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
-	// The Hive wraps the code of an expiry in the past in the code INVALID,
-	// without a sentence.
-	workflowPastExpiryRe = regexp.MustCompile(`^lc_error_code:(?:INVALID - lc_error_code:)?INVALID_EXPIRY_TIME\b`)
 )
-
-const workflowPastExpiry = "the expiry of the record is in the past: it must be a later time, in milliseconds since 1970, or 0 for no expiry"
 
 // workflowVerdictWords removes what a refusal may quote or refer to: the
 // characters of a name, the word "input", and the form of a reference.
@@ -137,8 +132,8 @@ func workflowMessage(text string) string {
 // named the kind of record twice and showed values of the record, which can be
 // a credential in the wrong field: the text of such a refusal is dropped.
 func workflowHiveVerdict(text string) (string, bool) {
-	if workflowPastExpiryRe.MatchString(text) {
-		return workflowPastExpiry, true
+	if hivePastExpiryRe.MatchString(text) {
+		return hivePastExpiry, true
 	}
 	m := lcErrorCodeRe.FindStringSubmatch(text)
 	if m == nil || !verdictCodes[m[1]] {
@@ -502,7 +497,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 				}
 				if message, refused := workflowHiveVerdict(m.Error); refused && resp.StatusCode == http.StatusBadRequest {
 					// An expiry in the past stays in the past.
-					again := m.Retry == true && message != workflowPastExpiry
+					again := m.Retry == true && message != hivePastExpiry
 					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message, Retryable: again}
 				}
 			}

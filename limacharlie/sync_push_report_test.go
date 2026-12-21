@@ -610,6 +610,7 @@ func TestRecordRefusal(t *testing.T) {
 		{"no schema", 400, `{"error":"lc_error_code:NO_SCHEMA_AVAILABLE","retry":false}`, false, ""},
 		{"invalid record", 400, `{"error":"lc_error_code:INVALID_RECORD - x/y","retry":false}`, true, "INVALID_RECORD"},
 		{"invalid expiry", 400, `{"error":"lc_error_code:INVALID_EXPIRY_TIME","retry":false}`, true, "INVALID_EXPIRY_TIME"},
+		{"wrapped invalid expiry", 400, `{"error":"lc_error_code:INVALID - lc_error_code:INVALID_EXPIRY_TIME","retry":false}`, true, "INVALID_EXPIRY_TIME"},
 		{"gateway message without a code", 400, `{"error":"site not found"}`, false, ""},
 		{"not found route", 404, `{"error":"lc_error_code:INVALID - x"}`, false, ""},
 		{"retriable", 400, `{"error":"lc_error_code:INVALID - x","retry":true}`, false, ""},
@@ -621,9 +622,12 @@ func TestRecordRefusal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := RESTError{s: "x", status: tc.status, body: tc.body}
-			code, _, refused := recordRefusal(err)
+			code, msg, refused := recordRefusal(err)
 			require.Equal(t, tc.refused, refused)
 			require.Equal(t, tc.code, code)
+			if code == "INVALID_EXPIRY_TIME" {
+				require.Equal(t, hivePastExpiry, msg)
+			}
 		})
 	}
 	_, _, refused := recordRefusal(errors.New("api error: 400"))

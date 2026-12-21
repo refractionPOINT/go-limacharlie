@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -65,6 +67,32 @@ func TestWorkflowPolicyParity(t *testing.T) {
 	require.NoError(t, ValidateWorkflowSharedConnection(c))
 	c.TestSecret = c.Secret
 	require.Error(t, ValidateWorkflowSharedConnection(c))
+}
+
+// Reading a connection record and writing it back keeps every field of it.
+func TestWorkflowSharedConnectionRoundTrip(t *testing.T) {
+	stored := Dict{"host": "example.test", "kind": "oauth2", "secret": "hive://secret/key",
+		"token_url": "https://example.test/token", "test_secret": "hive://secret/test-key"}
+	var written url.Values
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return workflowResponse(200, Dict{"data": stored, "sys_mtd": readSysMtd("etag-1", ""), "usr_mtd": Dict{"enabled": true}})
+		}
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		written, err = url.ParseQuery(string(raw))
+		require.NoError(t, err)
+		return workflowResponse(200, Dict{"guid": testOID, "name": "conn", "hive": Dict{"name": WorkflowConnectionHive, "partition": testOID}})
+	})
+	record, err := org.WorkflowGetSharedConnection("conn")
+	require.NoError(t, err)
+	record.Data.Secret = "hive://secret/new-key"
+	require.NoError(t, org.WorkflowPutSharedConnection("conn", record.Data, record.ETag, nil))
+	stored["secret"] = "hive://secret/new-key"
+	want, err := json.Marshal(stored)
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), written.Get("data"))
+	require.Equal(t, "etag-1", written.Get("etag"))
 }
 
 func TestWorkflowSharedParity(t *testing.T) {
@@ -256,21 +284,65 @@ func TestWorkflowExchangeCancellation(t *testing.T) {
 }
 
 func TestWorkflowLocalOriginAndInventory(t *testing.T) {
-	t.Setenv("WORKFLOWS_UPLOAD_ORIGIN", "https://storage.example.test")
-	t.Setenv("WORKFLOWS_UPLOAD_BUCKET", "approved")
+	t.Setenv("WORKFLOWS_UPLOAD_ORIGIN", "")
+	t.Setenv("WORKFLOWS_UPLOAD_BUCKET", "")
 	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", "http://storage-emulator:8080")
 	_, ok := workflowObjectURL("http://storage-emulator:8080/slot")
 	require.True(t, ok)
-	for _, url := range []string{"http://storage-emulator:8081/slot", "http://other:8080/slot", "https://storage.example.test/approved/object"} {
+	for _, url := range []string{"http://storage-emulator:8081/slot", "http://other:8080/slot", "https://storage.googleapis.com/bucket/object"} {
 		_, ok := workflowObjectURL(url)
 		require.False(t, ok)
 	}
+	// Without a local origin only the storage service is trusted. It needs no
+	// setting, and the settings can only narrow it.
 	t.Setenv("WORKFLOWS_LOCAL_UPLOAD_ORIGIN", "")
-	_, ok = workflowObjectURL("https://storage.example.test/approved/object")
+	const object = "https://storage.googleapis.com/bucket/quarantine/1/file?X-Goog-Signature=private"
+	path, ok := workflowObjectURL(object)
 	require.True(t, ok)
-	for _, url := range []string{"http://storage.example.test/approved/object", "https://storage.example.test/approved-other/object", "http://storage-emulator:8080/slot"} {
+	require.Equal(t, "/bucket/quarantine/1/file", path)
+	for _, url := range []string{
+		"https://bad.invalid/bucket/file",
+		"https://storage.googleapis.com.bad.invalid/bucket/file",
+		"https://bucket.storage.googleapis.com/file/x",
+		"https://storage.googleapis.com@bad.invalid/bucket/file",
+		`https://bad.invalid\@storage.googleapis.com/bucket/file`,
+		"https://user@storage.googleapis.com/bucket/file",
+		"https://storage.googleapis.com:444/bucket/file",
+		"https://storage.googleapis.com./bucket/file",
+		"https://STORAGE.googleapis.com/bucket/file",
+		"http://storage.googleapis.com/bucket/file",
+		"//storage.googleapis.com/bucket/file",
+		"https://storage.googleapis.com/bucket",
+		"https://storage.googleapis.com/bucket/",
+		"https://storage.googleapis.com//bucket/file",
+		"https://storage.googleapis.com/-bucket/file",
+		"https://storage.googleapis.com/Bucket/file",
+		"https://storage.googleapis.com/bucket/../file",
+		"https://storage.googleapis.com/bucket/%2e%2e/file",
+		"https://storage.googleapis.com/bucket/file#",
+		"https://storage.googleapis.com/bucket/file\r\nX-Injected: 1",
+		"http://storage-emulator:8080/slot",
+		"http://169.254.169.254/bucket/file",
+	} {
 		_, ok := workflowObjectURL(url)
-		require.False(t, ok)
+		require.False(t, ok, url)
+	}
+	for _, tc := range []struct {
+		origin, bucket string
+		ok             bool
+	}{
+		{"https://storage.googleapis.com", "bucket", true},
+		{"", "bucket", true},
+		{"", "buck", false},
+		{"", "other-bucket", false},
+		{"https://store.invalid", "bucket", false},
+	} {
+		t.Setenv("WORKFLOWS_UPLOAD_ORIGIN", tc.origin)
+		t.Setenv("WORKFLOWS_UPLOAD_BUCKET", tc.bucket)
+		_, ok := workflowObjectURL(object)
+		require.Equal(t, tc.ok, ok, tc)
+		_, ok = workflowObjectURL("https://store.invalid/bucket/file")
+		require.False(t, ok, tc)
 	}
 	for _, kind := range []string{"other", "project", "lock", "tree", "suite"} {
 		size := uint64(16<<20) + 1

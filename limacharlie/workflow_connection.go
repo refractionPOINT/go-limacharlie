@@ -38,7 +38,10 @@ var (
 )
 
 // WorkflowConnection is a named credential a policy lets the workflow use
-// for one host. Its secret's value never appears in the source.
+// for one host. Its secret's value never appears in the source. It is the form
+// that a policy declares inline. Read and write a workflow_connection record as
+// a WorkflowSharedConnection: it also holds the record's test_secret, which a
+// policy does not accept.
 type WorkflowConnection struct {
 	// Host is the public host name the connection is for. The policy's
 	// http_hosts must list it.

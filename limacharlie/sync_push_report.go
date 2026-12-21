@@ -63,7 +63,8 @@ type SyncRefusedRecord struct {
 	// validation envelope names one (`policy_enum`), else the API error code
 	// (`INVALID`).
 	Code string `json:"code"`
-	// Error is the API's message.
+	// Error is the API's message. A record whose expiry is in the past has a
+	// sentence here, since the API sends only the code INVALID_EXPIRY_TIME.
 	Error string `json:"error"`
 }
 
@@ -323,6 +324,12 @@ var verdictCodes = map[string]bool{
 	"INVALID_EXPIRY_TIME": true,
 }
 
+// hivePastExpiryRe matches the refusal of a record whose expiry is in the past.
+// The hive wraps its code in the code INVALID, without a sentence.
+var hivePastExpiryRe = regexp.MustCompile(`^lc_error_code:(?:INVALID - lc_error_code:)?INVALID_EXPIRY_TIME\b`)
+
+const hivePastExpiry = "the expiry of the record is in the past: it must be a later time, in milliseconds since 1970, or 0 for no expiry"
+
 // apiErrorCode returns the lc_error_code an API error carries, or "".
 func apiErrorCode(err error) string {
 	var restErr RESTError
@@ -377,6 +384,9 @@ func recordRefusal(err error) (code string, msg string, ok bool) {
 	if body.ErrorCode != "" {
 		// The hive's validation envelope: {"error_code", "error", "path"}.
 		return body.ErrorCode, msg, true
+	}
+	if hivePastExpiryRe.MatchString(msg) {
+		return "INVALID_EXPIRY_TIME", hivePastExpiry, true
 	}
 	m := lcErrorCodeRe.FindStringSubmatch(msg)
 	if m == nil || !verdictCodes[m[1]] {
