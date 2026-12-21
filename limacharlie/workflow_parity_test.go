@@ -174,7 +174,7 @@ func TestWorkflowHiveAck(t *testing.T) {
 func TestWorkflowVersionedCreateConflict(t *testing.T) {
 	for _, code := range []string{"ETAG_MISMATCH", "WRITE_VERSION_MISMATCH"} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-			return workflowResponse(409, Dict{"error": code})
+			return workflowResponse(409, Dict{"error": code, "error_code": code})
 		})
 		for _, creating := range []bool{true, false} {
 			etag, version, want := "e1", "v1", ErrWorkflowRecordChanged

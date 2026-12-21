@@ -59,20 +59,29 @@ type WorkflowFleetActivation struct {
 // more of the same org. A page may hold no items and still carry a Cursor:
 // only a page without one is the last.
 //
-// When the rest of an org a page ended inside cannot be read now, the page
-// holds only that org, as "unknown", and repeats the request's Cursor (see
-// Repeats): send the same request again later.
+// When the region of an org a page ended inside does not answer, the next page
+// holds only that org, as "unknown", and its Cursor asks for the rest of that
+// org again. WorkflowFleetActivationsPages handles that.
 type WorkflowFleetPage struct {
 	Items  []WorkflowFleetActivation `json:"items"`
 	Cursor string                    `json:"cursor,omitempty"`
 }
 
-// Repeats reports whether the page answers a request for cursor without
-// moving on: the next request must wait and repeat the same cursor.
-func (p WorkflowFleetPage) Repeats(cursor string) bool { return cursor != "" && p.Cursor == cursor }
+// retries returns the org whose policies the page's cursor asks for again, or
+// "". The page then holds only that org, as unknown. With a workflow filter an
+// org has one item, so a page never ends inside one. A page that lists one
+// unreachable org and moves on looks the same: following its cursor tells
+// them apart.
+func (p WorkflowFleetPage) retries(in WorkflowFleetRequest) string {
+	if in.Workflow != "" || in.Cursor == "" || p.Cursor == "" || len(p.Items) != 1 ||
+		p.Items[0].State != "unknown" || p.Items[0].Reason != "SITE_UNAVAILABLE" {
+		return ""
+	}
+	return p.Items[0].OID
+}
 
 // workflowFleetRetryWaits is how long WorkflowFleetActivationsPages waits
-// before each new try of a page that repeated its cursor.
+// before each new try of an org that did not answer.
 var workflowFleetRetryWaits = []time.Duration{time.Second, 2 * time.Second}
 
 // workflowFleetCursorRe is an opaque fleet cursor: unpadded base64url of at
@@ -102,7 +111,9 @@ func (in WorkflowFleetRequest) valid() bool {
 // WorkflowFleetActivations sends POST /workflows-fleet/activations once:
 // the activation status of Workflows policies across the caller's orgs.
 // Requires workflow_policy.get in each org listed. The organization only
-// supplies the credentials; the page spans every selected org.
+// supplies the credentials: with a user API key (ClientOptions.UID) the page
+// spans every org of that user, and with an organization API key or a JWT only
+// the orgs the key or JWT names.
 func (org *Organization) WorkflowFleetActivations(ctx context.Context, in WorkflowFleetRequest) (*WorkflowFleetPage, error) {
 	if !in.valid() {
 		return nil, ErrWorkflowRequest
@@ -123,14 +134,13 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 }
 
 // valid binds a page to its request: sorted unique items of valid orgs in
-// the requested orgs, workflow and package, and a cursor that moves unless
-// the page is only the unknown org to retry.
+// the requested orgs, workflow and package, and a cursor that moves.
 func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 	requested := map[string]bool{}
 	for _, oid := range in.OIDs {
 		requested[oid] = true
 	}
-	if p.Cursor != "" && !validFleetCursor(p.Cursor) || p.Repeats(in.Cursor) && (len(p.Items) != 1 || p.Items[0].State != "unknown") {
+	if p.Cursor != "" && !validFleetCursor(p.Cursor) || p.Cursor != "" && p.Cursor == in.Cursor {
 		return false
 	}
 	for i, item := range p.Items {
@@ -160,40 +170,90 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 }
 
 // WorkflowFleetActivationsPages follows the cursor until the last page or
-// until maxPages pages were read (ErrWorkflowIncomplete). A page that repeats
-// its cursor is asked for again after a short wait, up to three times in all.
-// If the org's region still does not answer, visit gets that page and the
+// until maxPages pages were read (ErrWorkflowIncomplete).
+//
+// When the region of an org a page ended inside does not answer, the rest of
+// that org is asked for up to three times in all, after a short wait each
+// time. If it answers, visit never sees the org as unknown for this. If it
+// still does not, visit gets a last page with that org as unknown, and the
 // call returns a retryable WorkflowError (code "unavailable", reason
-// "SITE_UNAVAILABLE"): resume later with the page's Cursor.
+// "SITE_UNAVAILABLE"): resume later with that page's Cursor.
 func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in WorkflowFleetRequest, maxPages int, visit func(*WorkflowFleetPage) error) error {
-	if visit == nil {
+	if visit == nil || maxPages < 1 || maxPages > 10000 {
 		return ErrWorkflowRequest
 	}
-	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
-		in.Cursor = cursor
-		page, err := org.WorkflowFleetActivations(ctx, in)
-		for _, wait := range workflowFleetRetryWaits {
-			if err != nil || !page.Repeats(cursor) {
-				break
-			}
-			select {
-			case <-ctx.Done():
-				return "", ctx.Err()
-			case <-time.After(wait):
-			}
-			page, err = org.WorkflowFleetActivations(ctx, in)
+	seen := map[string]bool{}
+	// held is an unknown org that visit has not seen, with the cursor that
+	// asks for it from the start.
+	var held *WorkflowFleetPage
+	tries, pages := 0, 0 // a page that is asked for again is not counted
+	release := func(cursor string) error {
+		page := held
+		held = nil
+		if page == nil {
+			return nil
 		}
+		pages++
+		page.Cursor = cursor
+		return visit(page)
+	}
+	for pages < maxPages {
+		if seen[in.Cursor] {
+			return ErrWorkflowIncomplete
+		}
+		seen[in.Cursor] = true
+		page, err := org.WorkflowFleetActivations(ctx, in)
 		if err != nil {
-			return "", err
+			return err
+		}
+		next := page.Cursor
+		if oid := page.retries(in); oid != "" {
+			if held == nil || held.Items[0].OID != oid {
+				if err := release(in.Cursor); err != nil {
+					return err
+				}
+				held, tries = &WorkflowFleetPage{Items: page.Items, Cursor: in.Cursor}, 0
+			}
+			if tries == len(workflowFleetRetryWaits) {
+				if err := release(held.Cursor); err != nil {
+					return err
+				}
+				return &WorkflowError{Code: "unavailable", Reason: "SITE_UNAVAILABLE", Status: 200, Retryable: true}
+			}
+			if err := waitForRetry(ctx, workflowFleetRetryWaits[tries]); err != nil {
+				return err
+			}
+			tries++
+			in.Cursor = next
+			continue
+		}
+		pages++
+		if held != nil {
+			if len(page.Items) == 0 && next != "" {
+				// The rest of the held org may still follow.
+				in.Cursor = next
+				continue
+			}
+			if len(page.Items) > 0 && page.Items[0].OID == held.Items[0].OID {
+				held = nil // it answered, or this page says it did not
+			} else if err := release(in.Cursor); err != nil {
+				return err
+			}
 		}
 		if err := visit(page); err != nil {
-			return "", err
+			return err
 		}
-		if page.Repeats(cursor) {
-			return "", &WorkflowError{Code: "unavailable", Reason: "SITE_UNAVAILABLE", Status: 200, Retryable: true}
+		if next == "" {
+			return nil
 		}
-		return page.Cursor, nil
-	})
+		in.Cursor = next
+	}
+	if held != nil {
+		if err := release(held.Cursor); err != nil {
+			return err
+		}
+	}
+	return ErrWorkflowIncomplete
 }
 
 // WorkflowListReviewQueuePages lists the releases awaiting review, newest

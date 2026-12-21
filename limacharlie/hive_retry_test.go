@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -261,26 +260,27 @@ func TestHiveBatchRetriesOnlyWithoutConditions(t *testing.T) {
 		name      string
 		batch     func(b *HiveBatch)
 		wantPosts int32
-		wantErr   bool
+		wantErr   string
 	}{
 		{"plain", func(b *HiveBatch) {
 			b.SetRecord(record, ConfigRecordMutation{Data: Dict{"v": "1"}, UsrMtd: &UsrMtd{}})
-		}, 2, false},
+		}, 2, ""},
 		{"etag", func(b *HiveBatch) {
 			b.SetRecord(record, ConfigRecordMutation{Data: Dict{"v": "1"}, UsrMtd: &UsrMtd{}, SysMtd: &SysMtd{Etag: "e1"}})
-		}, 1, true},
+		}, 1, "504"},
+		// A batch cannot be conditional on a write version: never sent.
 		{"mtd write version", func(b *HiveBatch) {
 			b.SetRecordMtd(record, UsrMtd{}, SysMtd{WriteVersion: "v1"})
-		}, 1, true},
+		}, 0, "not on a write version"},
 		{"mtd etag", func(b *HiveBatch) {
 			b.SetRecordMtd(record, UsrMtd{}, SysMtd{Etag: "e1"})
-		}, 1, true},
+		}, 1, "504"},
 		{"write version", func(b *HiveBatch) {
 			b.SetRecord(record, ConfigRecordMutation{Data: Dict{"v": "1"}, UsrMtd: &UsrMtd{}, SysMtd: &SysMtd{WriteVersion: "v1"}})
-		}, 1, true},
+		}, 0, "not on a write version"},
 		{"plain mtd", func(b *HiveBatch) {
 			b.SetRecordMtd(record, UsrMtd{}, SysMtd{})
-		}, 2, false},
+		}, 2, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,9 +290,8 @@ func TestHiveBatchRetriesOnlyWithoutConditions(t *testing.T) {
 			b := NewHiveClient(org).NewBatchOperations()
 			tc.batch(b)
 			_, err := b.Execute()
-			if tc.wantErr {
-				require.Error(t, err)
-				require.True(t, strings.Contains(err.Error(), "504"), err.Error())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
 			} else {
 				require.NoError(t, err)
 			}

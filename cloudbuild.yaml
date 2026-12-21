@@ -4,7 +4,7 @@ steps:
   # An explicit -timeout, inside the build timeout set below. The Search
   # end-to-end tests end their contexts before this deadline so their
   # server-side cancels still run (see limacharlie/search_e2e_test.go).
-  args: ['go', 'test', '.', '-v', '-timeout', '30m']
+  args: ['go', 'test', '.', './workflow', '-v', '-timeout', '30m']
   env:
     - '_OID=${_OID}'
     - 'LC_CURRENT_ENV=test_env'

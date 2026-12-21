@@ -321,6 +321,12 @@ func (c *Client) RefreshJWT(expiry time.Duration) (string, error) {
 
 // exchangeJWT only reads immutable configuration. The caller owns caching.
 func (c *Client) exchangeJWT(parent context.Context, expiry time.Duration, client *http.Client) (string, error) {
+	return c.exchangeJWTFor(parent, c.options.OID, expiry, client)
+}
+
+// exchangeJWTFor is exchangeJWT for the org scope oid: an org, "-" for a user
+// token that names no org, or empty for every org the user can access.
+func (c *Client) exchangeJWTFor(parent context.Context, oid string, expiry time.Duration, client *http.Client) (string, error) {
 	if c.options.APIKey == "" {
 		return "", ErrorNoAPIKeyConfigured
 	}
@@ -329,8 +335,8 @@ func (c *Client) exchangeJWT(parent context.Context, expiry time.Duration, clien
 	if c.options.UID != "" {
 		authData.Set("uid", c.options.UID)
 	}
-	if c.options.OID != "" {
-		authData.Set("oid", c.options.OID)
+	if oid != "" {
+		authData.Set("oid", oid)
 	}
 	if expiry != 0 {
 		authData.Set("expiry", fmt.Sprintf("%d", int64(expiry.Seconds())))

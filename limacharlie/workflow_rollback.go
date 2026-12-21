@@ -15,6 +15,16 @@ type WorkflowRollbackTarget struct {
 	Back          int
 }
 
+// WorkflowRollbackResult is what a rollback chose and wrote.
+type WorkflowRollbackResult struct {
+	// Release is the retained release the rollback selected.
+	Release wf.ReleaseHistoryEntry
+	// Policy is the policy record written, or that the write was tried with.
+	Policy wf.Object
+	// Write is the receipt, nil when the write did not succeed.
+	Write *WorkflowWriteReceipt
+}
+
 // WorkflowRollbackPolicy builds the policy record a rollback writes: the
 // history entry's executable fields (package, profile, grants, review) with
 // the current record's live controls (wf.LiveControls: pause, limits, queue,
@@ -52,37 +62,39 @@ func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid
 // not retained: the engine then refuses the write with PACKAGE_MISMATCH and
 // the package must be published again. Requires workflow_policy.get and
 // workflow_policy.set, plus whatever the release's grants need.
-func (org *Organization) WorkflowRollback(ctx context.Context, workflow string, to WorkflowRollbackTarget) (*WorkflowWriteReceipt, wf.Object, error) {
+//
+// When the write fails, the result still names the chosen release. To try
+// again, for example after IsWorkflowOutcomeUnknown, pass its ReleaseSHA256 as
+// the target, never the same Back: if the first write did land, Back would
+// count from the release it made live and select a different one.
+func (org *Organization) WorkflowRollback(ctx context.Context, workflow string, to WorkflowRollbackTarget) (*WorkflowRollbackResult, error) {
 	if !ValidWorkflowName(workflow) || (to.ReleaseSHA256 == "") == (to.Back == 0) || to.Back < 0 || to.Back > 100 ||
 		to.ReleaseSHA256 != "" && !workflowSHA256Re.MatchString(to.ReleaseSHA256) {
-		return nil, nil, ErrWorkflowRequest
+		return nil, ErrWorkflowRequest
 	}
 	record, err := org.workflowRead(ctx, WorkflowPolicyHive, workflow)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	raw, err := json.Marshal(record.Data)
 	if err != nil {
-		return nil, nil, ErrWorkflowIncomplete
+		return nil, ErrWorkflowIncomplete
 	}
 	current, err := wf.Parse(raw)
 	currentPolicy, ok := current.(wf.Object)
 	if err != nil || !ok {
-		return nil, nil, ErrWorkflowIncomplete
+		return nil, ErrWorkflowIncomplete
 	}
 	entry, err := org.workflowHistoryEntry(ctx, workflow, to)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	policy, err := WorkflowRollbackPolicy(*entry, currentPolicy, org.GetOID())
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	receipt, err := org.workflowVersionedCAS(ctx, WorkflowPolicyHive, workflow, policy, record.SysMtd.Etag, record.SysMtd.WriteVersion, record.UsrMtd)
-	if err != nil {
-		return nil, nil, err
-	}
-	return receipt, policy, nil
+	return &WorkflowRollbackResult{Release: *entry, Policy: policy, Write: receipt}, err
 }
 
 // workflowHistoryEntry finds the target in the newest-first release history.
