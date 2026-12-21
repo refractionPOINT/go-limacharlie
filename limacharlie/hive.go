@@ -28,7 +28,10 @@ type HiveArgs struct {
 	Tags         []string
 	ETag         *string
 	Comment      *string
-	ARL          string
+	// UIActions are the record's console buttons. Update keeps the stored
+	// ones when it is nil and removes them when it is an empty list.
+	UIActions []UIAction
+	ARL       string
 }
 
 type HiveConfigData map[string]HiveData
@@ -498,6 +501,7 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 	if args.Comment != nil {
 		userMtd.Comment = *args.Comment
 	}
+	userMtd.UIActions = args.UIActions
 
 	compressed, err := compressedHiveData(args.Data)
 	if err != nil {
@@ -604,6 +608,16 @@ func isEtagMismatch(err error) bool {
 	return errors.As(err, &rest) && strings.Contains(rest.Error(), "ETAG_MISMATCH")
 }
 
+// keptUIActions returns the ui_actions a write must carry: a write replaces the
+// whole usr_mtd, so a caller that doesn't mention them (nil) sends the stored
+// ones back. An empty list removes them.
+func keptUIActions(desired, stored []UIAction) []UIAction {
+	if desired == nil {
+		return stored
+	}
+	return desired
+}
+
 func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 	if args.Key == "" {
 		return nil, errors.New("key required")
@@ -640,6 +654,7 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 	if args.Comment != nil {
 		usrMtd.Comment = *args.Comment
 	}
+	usrMtd.UIActions = keptUIActions(args.UIActions, existing.UsrMtd.UIActions)
 
 	// Of the system metadata, only the etag is ever sent back.
 	reqData := Dict{"usr_mtd": usrMtd, "etag": existing.SysMtd.Etag}
@@ -695,6 +710,7 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 			Tags:         newRec.UsrMtd.Tags,
 			ETag:         &eTag,
 			Comment:      &newRec.UsrMtd.Comment,
+			UIActions:    newRec.UsrMtd.UIActions,
 		})
 		if err != nil {
 			// A write whose outcome is unknown may have applied this tx:
