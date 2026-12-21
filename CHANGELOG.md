@@ -13,6 +13,8 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `WorkflowError` has a `Message`, and its text ends with it: `workflow: invalid (HTTP 400): queue.ttl_seconds must be a whole number from 300 to 604800`. Before, only the code was shown. It never holds a value that was sent: the text of an older service that may hold one is dropped.
 - A refused start, signal, decision, review, revocation, run control or read says why too: `workflow: budget_exceeded LIMIT_REACHED (HTTP 429): max_starts_per_hour is reached: the policy allows 100 runs an hour`. The service may send reasons that the contract of this version does not list, so do not treat `Reason` as a closed list. A missing permission is named in `Message`.
 - A record refused by the record store's own rules now has the code `invalid`. Before, it was `invalid_response`.
+- A record refused because its expiry is in the past says so. Before, the message was the bare code `INVALID_EXPIRY_TIME`.
+- The `workflow` package follows the current contract: `wf.Error` has a `Message`, and there are models for a connection, a library and the metadata of a record (`WorkflowConnection`, `WorkflowLibrary`, `SuiteReference`, `RecordAction`, `RecordMetadata`).
 - A sync push already reports the same text and field: see `SyncRefusedRecord`. It relays the service's text as it is, and an older service may repeat a value of the record there.
 
 ### Sync push and Hive updates keep `ui_actions`

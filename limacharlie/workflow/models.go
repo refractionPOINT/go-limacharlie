@@ -520,6 +520,7 @@ type Error struct {
 	ErrorCode    string `json:"error_code"`
 	ReasonCode   string `json:"reason_code,omitempty"`
 	Field        string `json:"field,omitempty"`
+	Message      string `json:"message,omitempty"`
 	Retryable    bool   `json:"retryable"`
 	RetryAfterMS uint64 `json:"retry_after_ms,omitempty"`
 }
@@ -804,6 +805,35 @@ type WorkflowTable struct {
 	TtlSeconds *uint64           `json:"ttl_seconds,omitempty"`
 	TtlFrom    string            `json:"ttl_from,omitempty"`
 	MaxRecords uint64            `json:"max_records,omitempty"`
+}
+type WorkflowConnection struct {
+	Host       string `json:"host"`
+	Secret     string `json:"secret"`
+	Kind       string `json:"kind"`
+	Header     string `json:"header,omitempty"`
+	TokenURL   string `json:"token_url,omitempty"`
+	TestSecret string `json:"test_secret,omitempty"`
+}
+type WorkflowLibrary struct {
+	Kind     string `json:"kind"`
+	Content  string `json:"content"`
+	Workflow string `json:"workflow,omitempty"`
+}
+type SuiteReference struct {
+	Version        int    `json:"version"`
+	ArtifactSHA256 string `json:"artifact_sha256"`
+	SuiteSHA256    string `json:"suite_sha256"`
+}
+type RecordAction struct {
+	Label    string `json:"label"`
+	Location string `json:"location"`
+}
+type RecordMetadata struct {
+	Comment   string         `json:"comment,omitempty"`
+	Enabled   bool           `json:"enabled,omitempty"`
+	Expiry    uint64         `json:"expiry,omitempty"`
+	Tags      []string       `json:"tags,omitempty"`
+	UiActions []RecordAction `json:"ui_actions,omitempty"`
 }
 type SourceEntry struct {
 	Path   string `json:"path"`

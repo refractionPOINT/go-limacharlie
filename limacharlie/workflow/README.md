@@ -1,11 +1,13 @@
-The portable Workflows engine contract is pinned at `4aa74ff`.
+The portable Workflows engine contract is pinned at `51c66db`.
 Copy contract.go, models.go, digests.go, webhook.go, the corresponding
 contract, entity, digest, table vector and wave-2 tests, schema.json,
 routes.json, catalog.json, vectors.json and table_vectors.json together (both
 vector files under testdata/). Rename the Go package to workflow, update the
 package comment, adjust both vector embed paths and remove the engine
-generator directive. Run gofmt and refresh the checksums here with
-`sha256sum contract.go contract_test.go digests.go digests_test.go entity_test.go models.go table_vectors_test.go wave2_test.go webhook.go *.json testdata/vectors.json testdata/table_vectors.json > SHA256SUMS`.
+generator directive. library.go holds validLibrary from the engine's
+explain.go, whose explanations the SDK does not have. Run gofmt and refresh
+the checksums here with
+`sha256sum contract.go contract_test.go digests.go digests_test.go entity_test.go library.go models.go table_vectors_test.go wave2_test.go webhook.go *.json testdata/vectors.json testdata/table_vectors.json > SHA256SUMS`.
 Run `go generate` and `go test ./workflow` from the SDK module.
 
 SDK-local change on top of the pinned contract: `Limits` refuses a limit
