@@ -328,7 +328,7 @@ func (s *rollbackServer) org() *Organization {
 		hivePath := "/v1/hive/" + WorkflowPolicyHive + "/" + testOID + "/triage/data"
 		switch r.Method + " " + r.URL.Path {
 		case "GET " + hivePath:
-			return workflowResponse(200, Dict{"data": s.current, "sys_mtd": Dict{"etag": "etag-1", "write_version": "wv-1"}, "usr_mtd": Dict{"enabled": true, "tags": []string{"prod"}, "comment": "c"}})
+			return workflowResponse(200, Dict{"data": s.current, "sys_mtd": readSysMtd("etag-1", "wv-1"), "usr_mtd": Dict{"enabled": true, "tags": []string{"prod"}, "comment": "c"}})
 		case "POST /v1/workflows/" + testOID + "/releases/history":
 			var in wf.ListReleaseHistoryRequest
 			require.NoError(s.t, json.NewDecoder(r.Body).Decode(&in))
@@ -348,6 +348,7 @@ func (s *rollbackServer) org() *Organization {
 			raw, _ := io.ReadAll(r.Body)
 			form, err := url.ParseQuery(string(raw))
 			require.NoError(s.t, err)
+			requireOnlyPreconditions(s.t, string(raw))
 			s.written = form
 			return workflowResponse(200, WorkflowWriteReceipt{RecordID: RecordID{GUID: GlobalID(workflowTestOID(1)), Hive: HiveID{Name: WorkflowPolicyHive, Partition: PartitionID(testOID)}, Name: "triage"}, ETag: "etag-2", WriteVersion: "wv-2"})
 		}
@@ -642,4 +643,77 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 	}
 	require.Positive(t, accepted)
 	require.GreaterOrEqual(t, refused, 3)
+}
+
+// readSysMtd is the system metadata of a record as the service returns it,
+// with a key this SDK does not know.
+func readSysMtd(etag, version string) Dict {
+	return Dict{
+		"etag": etag, "write_version": version, "guid": workflowTestOID(1), "created_by": "read-creator", "created_at": 111222333,
+		"last_author": "read-author", "last_mod": 444555666, "last_content_author_person": "read-person",
+	}
+}
+
+// requireOnlyPreconditions checks that a write returns none of readSysMtd to
+// the service but the etag and write version.
+func requireOnlyPreconditions(t *testing.T, body string) {
+	t.Helper()
+	sent, err := url.QueryUnescape(body)
+	require.NoError(t, err)
+	for _, read := range []string{"read-creator", "read-author", "read-person", "last_content_author_person", "111222333", "444555666"} {
+		require.NotContains(t, sent, read)
+	}
+}
+
+func TestHiveReadModifyWriteSendsOnlyTheEtag(t *testing.T) {
+	var written []string
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			record := Dict{"data": Dict{"v": "1"}, "sys_mtd": readSysMtd("etag-1", "wv-1"), "usr_mtd": Dict{"enabled": true}}
+			return workflowResponse(200, record)
+		}
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		requireOnlyPreconditions(t, string(raw))
+		written = append(written, string(raw))
+		return workflowResponse(200, Dict{"guid": workflowTestOID(1), "name": "r", "hive": Dict{"name": WorkflowPolicyHive, "partition": testOID}})
+	})
+	hc := NewHiveClient(org)
+	args := HiveArgs{HiveName: WorkflowPolicyHive, PartitionKey: testOID, Key: "r"}
+	enabled := true
+
+	withData := args
+	withData.Data, withData.Enabled = Dict{"v": "2"}, &enabled
+	_, err := hc.Update(withData)
+	require.NoError(t, err)
+	onlyMtd := args
+	onlyMtd.Enabled = &enabled
+	_, err = hc.Update(onlyMtd)
+	require.NoError(t, err)
+	_, err = hc.UpdateTx(args, func(rec *HiveData) (*HiveData, error) {
+		rec.Data["v"] = "2"
+		return rec, nil
+	})
+	require.NoError(t, err)
+
+	rec, err := hc.Get(args)
+	require.NoError(t, err)
+	id := RecordID{Hive: HiveID{Name: WorkflowPolicyHive, Partition: PartitionID(testOID)}, Name: "r"}
+	batch := hc.NewBatchOperations()
+	batch.SetRecord(id, ConfigRecordMutation{Data: rec.Data, UsrMtd: &rec.UsrMtd, SysMtd: &rec.SysMtd})
+	batch.SetRecordMtd(id, rec.UsrMtd, rec.SysMtd)
+	_, err = batch.Execute()
+	require.NoError(t, err)
+	require.Equal(t, "read-author", rec.SysMtd.LastAuthor, "the caller's record is not changed")
+
+	require.Len(t, written, 4)
+	for i, body := range written[:3] {
+		form, err := url.ParseQuery(body)
+		require.NoError(t, err)
+		require.Contains(t, form.Get("etag"), "etag-1", "write %d", i)
+		require.False(t, form.Has("sys_mtd"), "write %d", i)
+	}
+	sent, err := url.QueryUnescape(written[3])
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(sent, `"etag":"etag-1"`))
 }
