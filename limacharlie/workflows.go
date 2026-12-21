@@ -362,7 +362,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	if b, ok := m["consent"]; ok && b != true {
 		return false
 	}
-	if !workflowFits(m["inputs"], wf.DefaultCatalog().Limits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
+	if !workflowFits(m["inputs"], workflowLimits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
 		return false
 	}
 	switch v := in.(type) {

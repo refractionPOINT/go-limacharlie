@@ -584,3 +584,62 @@ func TestWorkflowReviewQueue(t *testing.T) {
 	require.NoError(t, org.WorkflowListReviewQueuePages(t.Context(), "triage", 1, func(*wf.ReleasePage) error { return nil }))
 	require.Equal(t, 1, calls)
 }
+
+// Every row of the shared table vectors goes through the validator callers
+// use, so it cannot drift from the rules the service applies.
+func TestWorkflowTableRowVectors(t *testing.T) {
+	type record struct {
+		Value map[string]any `json:"value"`
+	}
+	var vectors struct {
+		Tables map[string]WorkflowTable `json:"tables"`
+		Cases  []struct {
+			ID      string                       `json:"id"`
+			Initial map[string]map[string]record `json:"initial"`
+			Steps   []struct {
+				Error string `json:"error"`
+				Ops   []struct {
+					Table string         `json:"table"`
+					Op    string         `json:"op"`
+					Value map[string]any `json:"value"`
+				} `json:"ops"`
+			} `json:"steps"`
+			Final struct {
+				Records map[string]map[string]record `json:"records"`
+			} `json:"final"`
+		} `json:"cases"`
+	}
+	require.NoError(t, json.Unmarshal(wf.TableVectorsJSON(), &vectors))
+	accepted, refused := 0, 0
+	for _, tc := range vectors.Cases {
+		for _, tables := range []map[string]map[string]record{tc.Initial, tc.Final.Records} {
+			for alias, rows := range tables {
+				for key, r := range rows {
+					require.NoError(t, ValidateWorkflowTableRow(vectors.Tables[alias], r.Value), "%s %s/%s", tc.ID, alias, key)
+				}
+			}
+		}
+		for i, step := range tc.Steps {
+			rows, bad := 0, 0
+			for _, op := range step.Ops {
+				if op.Op != "put" && op.Op != "merge" {
+					continue
+				}
+				rows++
+				if ValidateWorkflowTableRow(vectors.Tables[op.Table], op.Value) != nil {
+					bad++
+				}
+			}
+			// The other refused steps have valid rows and break another rule.
+			if tc.ID == "schema_errors" && rows > 0 {
+				require.Equal(t, 1, bad, "%s/%d", tc.ID, i)
+				refused++
+			} else {
+				require.Zero(t, bad, "%s/%d", tc.ID, i)
+				accepted += rows
+			}
+		}
+	}
+	require.Positive(t, accepted)
+	require.GreaterOrEqual(t, refused, 3)
+}
