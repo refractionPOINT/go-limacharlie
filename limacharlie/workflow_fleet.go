@@ -238,6 +238,9 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 				if err := show(held); err != nil {
 					return err
 				}
+				if pages == maxPages {
+					return ErrWorkflowIncomplete
+				}
 			}
 			held = nil
 		}
@@ -266,6 +269,12 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 			return nil
 		}
 		in.Cursor = page.Cursor
+	}
+	if held != nil {
+		// Only empty pages followed: the walk resumes at this org.
+		if err := visit(held); err != nil {
+			return err
+		}
 	}
 	return ErrWorkflowIncomplete
 }

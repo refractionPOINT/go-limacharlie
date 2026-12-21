@@ -667,7 +667,7 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 		},
 		"budget_ends_on_a_held_org": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(1)), page("c2")},
-			visited:  []WorkflowFleetPage{first},
+			visited:  []WorkflowFleetPage{first, page("c0", unknown(1))},
 			maxPages: 2, fails: "incomplete",
 		},
 		"same_cursor": {
@@ -718,15 +718,17 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 		})
 	}
 	// A service that never moves on does not hold the caller for ever.
-	requests := 0
+	requests, visits := 0, 0
 	endless := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		requests++
 		return workflowResponse(200, page(fmt.Sprint("e", requests), unknown(requests)))
 	})
-	e := endless.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Cursor: "c0"}, 2, func(*WorkflowFleetPage) error {
-		t.Error("visited a page")
+	e := endless.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{Cursor: "c0"}, 2, func(p *WorkflowFleetPage) error {
+		visits++
+		require.NotEmpty(t, p.Cursor, "the last page resumes the walk")
 		return nil
 	})
+	require.Equal(t, 1, visits)
 	require.ErrorIs(t, e, ErrWorkflowIncomplete)
 	require.LessOrEqual(t, requests, 60)
 	// A cancelled context ends the wait.
