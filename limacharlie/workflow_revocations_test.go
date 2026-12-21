@@ -1,0 +1,115 @@
+package limacharlie
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/require"
+)
+
+func TestWorkflowPreviewRevocation(t *testing.T) {
+	const guid = "33333333-3333-3333-3333-333333333333"
+	good := wf.RevocationPreview{
+		Selector: "workflow", Value: "triage", Generation: "0", AffectedWorkflows: 1, AffectedReleases: 1, ActiveRuns: 2,
+		Items: []wf.RevocationMatch{{Workflow: "parent", ReleaseSHA256: oldArtifact, ViaChild: "triage", ActiveRuns: 2}},
+	}
+	impact := wf.RevocationPreview{Selector: "connection", Value: guid, Items: []wf.RevocationMatch{}, Cursor: "next", Incomplete: true}
+	for name, tc := range map[string]struct {
+		selector, value string
+		change          func(*wf.RevocationPreview)
+		ok              bool
+	}{
+		"scope":                   {"workflow", "triage", nil, true},
+		"connection":              {"connection", guid, nil, true},
+		"another value":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Value = "other" }, false},
+		"another selector":        {"workflow", "triage", func(v *wf.RevocationPreview) { v.Selector = "org" }, false},
+		"no generation":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Generation = "" }, false},
+		"more than the limit":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items = append(v.Items, v.Items[0]) }, false},
+		"generation of a record":  {"connection", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
+		"not the name of a child": {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].Workflow = "a b" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := good
+			if tc.selector == "connection" {
+				reply = impact
+			}
+			reply.Items = append([]wf.RevocationMatch{}, reply.Items...)
+			if tc.change != nil {
+				tc.change(&reply)
+			}
+			org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, reply) })
+			got, err := org.WorkflowPreviewRevocation(t.Context(), wf.PreviewRevocationRequest{Selector: tc.selector, Value: tc.value, Limit: 1})
+			if !tc.ok {
+				require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, reply, *got)
+		})
+	}
+}
+
+func TestWorkflowListRevocations(t *testing.T) {
+	item := func(reason string) wf.Revocation {
+		return wf.Revocation{RevocationID: oldArtifact, Selector: "workflow", Value: "triage", Generation: "3", Actor: "user:u", Reason: reason, ChangedMS: 1}
+	}
+	list := func(in wf.ListRevocationsRequest, page wf.RevocationPage) error {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+		got, err := org.WorkflowListRevocations(t.Context(), in)
+		if err == nil {
+			require.Equal(t, page, *got)
+		}
+		return err
+	}
+	// The reason is what a person wrote, up to the service's 256 bytes.
+	for _, reason := range []string{"Token leaked, rotating", "Jeton divulgué…", "on hold 👩‍💻", "one\ntwo", strings.Repeat("é", 128)} {
+		require.NoError(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{item(reason)}}), reason)
+	}
+	for _, reason := range []string{"", strings.Repeat("é", 129)} {
+		require.Error(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{item(reason)}}))
+	}
+	// Everywhere else a reason is a code.
+	require.False(t, workflowEcho(nil, wf.Object{"reason": "Token leaked, rotating"}))
+
+	page := wf.RevocationPage{Items: []wf.Revocation{item("why not")}, Cursor: "next"}
+	require.NoError(t, list(wf.ListRevocationsRequest{Selector: "workflow", Value: "triage", Limit: 1}, page))
+	require.NoError(t, list(wf.ListRevocationsRequest{Cursor: "before"}, wf.RevocationPage{Items: []wf.Revocation{}, Cursor: "next"}))
+	require.NoError(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{}}))
+	require.Error(t, list(wf.ListRevocationsRequest{Selector: "workflow", Value: "other"}, page))
+	require.Error(t, list(wf.ListRevocationsRequest{Selector: "org"}, page))
+}
+
+func TestWorkflowListReplays(t *testing.T) {
+	const never = 9007199254740991
+	item := func(id string, expires uint64) wf.ReplaySummary {
+		return wf.ReplaySummary{ReplayID: id, RunID: oldArtifact, Workflow: "triage", State: "matched", CreatedMS: 1, ExpiresAtMS: expires}
+	}
+	pages := map[string]wf.ReplayPage{
+		"": {Items: []wf.ReplaySummary{item(oldArtifact, never)}, Cursor: "a"},
+		// One that expired on its way here is gone, the rest of the page is not.
+		"a": {Items: []wf.ReplaySummary{item(oldArtifact, 2)}, Cursor: "b"},
+		"b": {Items: []wf.ReplaySummary{item(oldArtifact, 2), item(newArtifact, never)}},
+	}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		in, err := wf.Decode[wf.ListReplaysRequest](body)
+		require.NoError(t, err)
+		return workflowResponse(200, pages[in.Cursor])
+	})
+	var got []string
+	require.NoError(t, org.WorkflowListReplaysPages(t.Context(), wf.ListReplaysRequest{Workflow: "triage", Limit: 2}, 5, func(p *wf.ReplayPage) error {
+		for _, r := range p.Items {
+			got = append(got, r.ReplayID)
+		}
+		return nil
+	}))
+	require.Equal(t, []string{oldArtifact, newArtifact}, got)
+	for _, in := range []wf.ListReplaysRequest{{Workflow: "other"}, {RunID: newArtifact}} {
+		_, err := org.WorkflowListReplays(t.Context(), in)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	}
+}

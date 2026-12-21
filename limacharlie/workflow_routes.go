@@ -473,6 +473,52 @@ func (org *Organization) WorkflowListReleasesPages(ctx context.Context, in wf.Li
 	})
 }
 
+// WorkflowListReplays sends POST /replays/search once. Requires workflow.get, workflow.evidence.get.
+func (org *Organization) WorkflowListReplays(ctx context.Context, in wf.ListReplaysRequest) (*wf.ReplayPage, error) {
+	return workflowCall[wf.ReplayPage](ctx, org, "list_replays", in)
+}
+
+// WorkflowListReplaysPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListReplaysPages(ctx context.Context, in wf.ListReplaysRequest, maxPages int, visit func(*wf.ReplayPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListReplays(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
+// WorkflowListRevocations sends POST /revocations/search once. Requires workflow.revoke.
+func (org *Organization) WorkflowListRevocations(ctx context.Context, in wf.ListRevocationsRequest) (*wf.RevocationPage, error) {
+	return workflowCall[wf.RevocationPage](ctx, org, "list_revocations", in)
+}
+
+// WorkflowListRevocationsPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListRevocationsPages(ctx context.Context, in wf.ListRevocationsRequest, maxPages int, visit func(*wf.RevocationPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListRevocations(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowListRuns sends POST /runs/search once. Requires workflow.run.get.
 func (org *Organization) WorkflowListRuns(ctx context.Context, in wf.ListRunsRequest) (*wf.RunPage, error) {
 	return workflowCall[wf.RunPage](ctx, org, "list_runs", in)
@@ -532,6 +578,29 @@ func (org *Organization) WorkflowOperations(ctx context.Context, in wf.Operation
 // WorkflowPreviewRead sends POST /reads/preview once. Requires workflow.get, workflow_policy.get, workflow.exec, workflow.evidence.get.
 func (org *Organization) WorkflowPreviewRead(ctx context.Context, in wf.PreviewReadRequest) (*wf.Sample, error) {
 	return workflowCall[wf.Sample](ctx, org, "preview_read", in)
+}
+
+// WorkflowPreviewRevocation sends POST /revocations/preview once. Requires workflow.revoke.
+func (org *Organization) WorkflowPreviewRevocation(ctx context.Context, in wf.PreviewRevocationRequest) (*wf.RevocationPreview, error) {
+	return workflowCall[wf.RevocationPreview](ctx, org, "preview_revocation", in)
+}
+
+// WorkflowPreviewRevocationPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowPreviewRevocationPages(ctx context.Context, in wf.PreviewRevocationRequest, maxPages int, visit func(*wf.RevocationPreview) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowPreviewRevocation(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
 }
 
 // WorkflowReadExport sends POST /evidence/exports/{export_id}/read once. Requires workflow.evidence.export, workflow.evidence.get.
