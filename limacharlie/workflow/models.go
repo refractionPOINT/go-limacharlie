@@ -251,6 +251,7 @@ type Report struct {
 	Steps   []Trace         `json:"steps"`
 	Output  json.RawMessage `json:"output,omitempty"`
 	Issues  []string        `json:"issues"`
+	Detail  string          `json:"detail,omitempty"`
 }
 type Evidence struct {
 	Version        int    `json:"version"`
@@ -968,6 +969,7 @@ type Event struct {
 	At          Occurrence `json:"at"`
 	State       string     `json:"state"`
 	Reason      string     `json:"reason,omitempty"`
+	Detail      string     `json:"detail,omitempty"`
 	CommittedAt string     `json:"committed_at"`
 }
 type Obligation struct {
