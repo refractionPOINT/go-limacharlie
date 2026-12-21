@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,15 +54,15 @@ func workflowRequestError(format string, args ...any) error {
 type WorkflowError struct {
 	// BuildRequest contains no signed URLs. On a lost publish reply,
 	// persist it to retry the exact keyed command even after slot expiry.
-	BuildRequest   *wf.CreateBuildRequest
-	Operation      string
-	IdempotencyKey string
-	Status         int
-	Code, Reason   string
-	Retryable      bool
-	RetryAfterMS   uint64
-	Unknown        bool
-	cause          error
+	BuildRequest        *wf.CompileProjectRequest
+	Operation           string
+	IdempotencyKey      string
+	Status              int
+	Code, Reason, Field string
+	Retryable           bool
+	RetryAfterMS        uint64
+	Unknown             bool
+	cause               error
 }
 
 func (e *WorkflowError) Error() string {
@@ -105,9 +106,9 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			}
 		}
 	} else if x, err := wf.Decode[wf.Error](body); err == nil {
-		want := map[string]int{"invalid": 400, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
+		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
 		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") {
-			e.Code = x.ErrorCode
+			e.Code, e.Reason, e.Field = x.ErrorCode, x.ReasonCode, x.Field
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Unknown = e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete")
@@ -226,7 +227,7 @@ func workflowLimit(response string) int64 {
 		return 384 << 10
 	case "Inspection", "ApprovalDetail", "Sample":
 		return 128 << 10
-	case "Receipt", "Delivery", "Budget", "Transfer", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
+	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
 		return 16 << 10
 	case "Hive":
 		return 5 << 20
@@ -348,11 +349,6 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	if b, ok := m["consent"]; ok && b != true {
 		return false
 	}
-	for _, k := range []string{"target_oid", "source_oid"} {
-		if s, ok := m[k].(string); ok && (s == oid || !ValidWorkflowOID(s)) {
-			return false
-		}
-	}
 	for _, k := range []string{"inputs", "value"} {
 		if v, ok := m[k]; ok {
 			b, _ := wf.Canonical(v)
@@ -377,6 +373,11 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 			}
 		}
 	case wf.CreateUploadRequest:
+		for _, id := range v.Targets {
+			if !ValidWorkflowOID(id) {
+				return false
+			}
+		}
 		_, err := workflowInventory(v.Files)
 		return err == nil
 	case wf.ChangeRecordRequest:
@@ -387,11 +388,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 			return v.Etag != "" && m["value"] == nil
 		}
 		return workflowScalars(m["value"], true)
-	case wf.PrepareReleaseRequest:
-		proposal := m["proposed_policy"].(wf.Object)
-		b, err := wf.Canonical(proposal)
-		var p wf.Policy
-		return err == nil && json.Unmarshal(b, &p) == nil && workflowValidGrants(p, proposal, oid)
+
 	}
 	return true
 }
@@ -496,7 +493,7 @@ func workflowScalars(x any, table bool) bool {
 }
 
 func workflowEcho(m, out wf.Object) bool {
-	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "transfer_id", "source_oid", "target_oid", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
+	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
 		want, has := m[k]
 		got, ok := out[k]
 		if has && ok && !reflect.DeepEqual(want, got) {
@@ -541,17 +538,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return false
 	}
 	if expires, ok := out["expires_at_ms"].(float64); ok && op != "delete_evidence" && op != "close_read_session" && int64(expires) <= time.Now().UnixMilli() {
-		// A destination can observe the status of a previously accepted
-		// import even when the local clock has passed the offer deadline.
-		// Never accept an expired offer or use it to authorize a new import.
-		if op != "get_transfer" || out["target_oid"] != oid {
-			return false
-		}
-		switch out["state"] {
-		case "queued", "building", "completed", "failed":
-		default:
-			return false
-		}
+		return false
 	}
 	if rows, ok := out["items"].([]any); ok {
 		limit, _ := m["limit"].(float64)
@@ -591,14 +578,11 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.ReleaseDetails:
 		return workflowReleaseDetails(m, v)
 	case *wf.Release:
-		if v.BindingsSHA256 != v.Policy.BindingsSHA256 || v.ArtifactSHA256 != v.Policy.ApprovedArtifactSHA256 || !workflowValidGrants(v.Policy, out["policy"].(wf.Object), oid) {
-			return false
-		}
-		if proposed, ok := m["proposed_policy"]; ok {
-			return reflect.DeepEqual(proposed, workflowGrants(out["policy"].(wf.Object)))
-		}
+		return v.PackageSHA256 == v.Policy.PackageSHA256 && v.Profile == v.Policy.Profile && workflowValidGrants(v.Policy, out["policy"].(wf.Object), oid)
+	case *wf.ReviewTarget:
 		if op == "add_review" {
-			return v.State == m["decision"] && workflowSuccessor(m["expected_revision"], v.Revision)
+			verdict := map[string]string{"approve": "approved", "deny": "denied", "revoke": "revoked"}
+			return v.Review == verdict[m["decision"].(string)] && workflowSuccessor(m["expected_revision"], v.Revision)
 		}
 	case *wf.Budget:
 		if m["workflow"] != out["workflow"] {
@@ -613,13 +597,15 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.Artifact:
 		d, e := wf.Digest(out["manifest"])
 		return e == nil && d == v.ArtifactSHA256
-	case *wf.Transfer:
-		return ValidWorkflowOID(v.SourceOID) && ValidWorkflowOID(v.TargetOID) && v.SourceOID != v.TargetOID &&
-			(op == "export_package" && oid == v.SourceOID || op == "import_package" && oid == v.TargetOID || op == "get_transfer" && (oid == v.SourceOID || oid == v.TargetOID))
 	case *wf.Build:
 		return workflowID(v.BuildID)
 	case *wf.Upload:
-		return workflowSlots(in.(wf.CreateUploadRequest).Files, *v) == nil
+		req := in.(wf.CreateUploadRequest)
+		// The engine canonicalizes the recipient order. Both arrays have
+		// already passed the uniqueItems check. Preserve the caller's slice.
+		want := slices.Sorted(slices.Values(req.Targets))
+		got := slices.Sorted(slices.Values(v.Targets))
+		return slices.Equal(want, got) && workflowSlots(req.Files, *v) == nil
 	case *wf.PackageChunk:
 		return workflowChunk(v.Offset, v.Size, v.Data, v.Eof, v.SHA256)
 	case *wf.ExportChunk:

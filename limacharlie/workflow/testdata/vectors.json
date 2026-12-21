@@ -1,0 +1,636 @@
+{
+  "canonical": [
+    {
+      "input": "1e0",
+      "canonical": "1",
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    {
+      "input": "1.0",
+      "canonical": "1",
+      "sha256": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    },
+    {
+      "input": "-0.0",
+      "canonical": "0",
+      "sha256": "5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"
+    },
+    {
+      "input": "0.000001",
+      "canonical": "0.000001",
+      "sha256": "159fb29a827ad04b260aa6c8ab6d8637f8f2b38af5c4f3cb49d6a21205e040f8"
+    },
+    {
+      "input": "5e-324",
+      "canonical": "5e-324",
+      "sha256": "c46e7ca1be4c8734f373a56530787288fa2058d73d07855e9247e949f811a42a"
+    },
+    {
+      "input": "333333333.33333329",
+      "canonical": "333333333.3333333",
+      "sha256": "6bd9be1c141028789cc35db62f1b43e80d5d4ee24d6d542e775deb16799ff4c7"
+    },
+    {
+      "input": "{\"z\": -0, \"é\":1.0,\"a\":\"<&>\"}",
+      "canonical": "{\"a\":\"<&>\",\"z\":0,\"é\":1}",
+      "sha256": "4efe69fd684b1c34a5f5c0cdb0b23fa2caac146f7ba53e55d5af04516bdb9b62"
+    },
+    {
+      "input": "{\"\":0,\"😀\":1}",
+      "canonical": "{\"😀\":1,\"\":0}",
+      "sha256": "f800f7747f2c9d5673d4f9327392e02ca892ff1ac2f0f2c5b609b752b85418ee"
+    },
+    {
+      "input": "1.20e-7",
+      "canonical": "1.2e-7",
+      "sha256": "7944316ca5bf5a5ef6d7df222716b04b42380361f87d79c913b9fbb41b5d62cb"
+    },
+    {
+      "input": "{\"entry\":\"choose\",\"nodes\":[{\"id\":\"choose\",\"use\":\"value\",\"with\":{\"value\":{\"pointer\":\"/choice\",\"ref\":\"input\"}}}],\"returns\":{\"pointer\":\"\",\"ref\":\"choose\"},\"version\":2}",
+      "canonical": "{\"entry\":\"choose\",\"nodes\":[{\"id\":\"choose\",\"use\":\"value\",\"with\":{\"value\":{\"pointer\":\"/choice\",\"ref\":\"input\"}}}],\"returns\":{\"pointer\":\"\",\"ref\":\"choose\"},\"version\":2}",
+      "sha256": "f2c026d343ea6f4cf31752a1c57b23ff9ead4e31aff9a450741f7ec1f1371edc"
+    },
+    {
+      "input": "{\"format\":\"limacharlie.workflow-tests\",\"suites\":[{\"cases\":[{\"baseline\":{\"state\":\"completed\",\"steps\":[{\"at\":{\"attempt\":1,\"path\":[],\"step_id\":\"choose\"},\"state\":\"completed\"}]},\"clock_ms\":10,\"config\":{},\"expect\":{\"assertions\":[{\"equals\":true,\"kind\":\"output\"},{\"at\":{\"attempt\":1,\"path\":[],\"step_id\":\"choose\"},\"equals\":\"completed\",\"kind\":\"step_state\"}],\"state\":\"completed\"},\"id\":\"yes\",\"inputs\":{\"choice\":true},\"name\":\"Accepted\",\"observations\":[],\"seed\":1}],\"id\":\"decisions\",\"name\":\"Decisions\"}],\"version\":2}",
+      "canonical": "{\"format\":\"limacharlie.workflow-tests\",\"suites\":[{\"cases\":[{\"baseline\":{\"state\":\"completed\",\"steps\":[{\"at\":{\"attempt\":1,\"path\":[],\"step_id\":\"choose\"},\"state\":\"completed\"}]},\"clock_ms\":10,\"config\":{},\"expect\":{\"assertions\":[{\"equals\":true,\"kind\":\"output\"},{\"at\":{\"attempt\":1,\"path\":[],\"step_id\":\"choose\"},\"equals\":\"completed\",\"kind\":\"step_state\"}],\"state\":\"completed\"},\"id\":\"yes\",\"inputs\":{\"choice\":true},\"name\":\"Accepted\",\"observations\":[],\"seed\":1}],\"id\":\"decisions\",\"name\":\"Decisions\"}],\"version\":2}",
+      "sha256": "69550c3ed530938cb3c986bdc5513a1dbac514559e5ec6a325f422e4014cfdd2"
+    },
+    {
+      "input": "[\"lc.release.v1\",\"tenant\",\"sample\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"]",
+      "canonical": "[\"lc.release.v1\",\"tenant\",\"sample\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"]",
+      "sha256": "caef084b400cc804d4321cd7374b3b3349589029a242a8f677a13dfd1e1e82d3"
+    },
+    {
+      "input": "[\"job/v2\",\"tenant\",\"run\",\"root\",\"choose\",[],\"\"]",
+      "canonical": "[\"job/v2\",\"tenant\",\"run\",\"root\",\"choose\",[],\"\"]",
+      "sha256": "ef6477e9c99da7a7cb036071fa95ad599a098bf3b0903aea0029cd5561669f66"
+    }
+  ],
+  "invalid_json": [
+    "{\"x\":1,\"\\u0078\":2}",
+    "9007199254740992",
+    "1e1000",
+    "\"\\udfff\"",
+    "1 2"
+  ],
+  "plan": {
+    "version": 2,
+    "entry": "choose",
+    "nodes": [
+      {
+        "id": "choose",
+        "use": "value",
+        "with": {
+          "value": {
+            "ref": "input",
+            "pointer": "/choice"
+          }
+        }
+      }
+    ],
+    "returns": {
+      "ref": "choose",
+      "pointer": ""
+    }
+  },
+  "suite": {
+    "format": "limacharlie.workflow-tests",
+    "version": 2,
+    "suites": [
+      {
+        "id": "decisions",
+        "name": "Decisions",
+        "cases": [
+          {
+            "id": "yes",
+            "name": "Accepted",
+            "inputs": {
+              "choice": true
+            },
+            "config": {},
+            "clock_ms": 10,
+            "seed": 1,
+            "observations": [],
+            "expect": {
+              "state": "completed",
+              "assertions": [
+                {
+                  "kind": "output",
+                  "equals": true
+                },
+                {
+                  "kind": "step_state",
+                  "at": {
+                    "step_id": "choose",
+                    "attempt": 1,
+                    "path": []
+                  },
+                  "equals": "completed"
+                }
+              ]
+            },
+            "baseline": {
+              "state": "completed",
+              "steps": [
+                {
+                  "at": {
+                    "step_id": "choose",
+                    "attempt": 1,
+                    "path": []
+                  },
+                  "state": "completed"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "invalid_plan": [
+    {
+      "version": 1,
+      "entry": "choose",
+      "nodes": [
+        {
+          "id": "choose",
+          "use": "value",
+          "with": {
+            "value": {
+              "ref": "input",
+              "pointer": "/choice"
+            }
+          }
+        }
+      ],
+      "returns": {
+        "ref": "choose",
+        "pointer": ""
+      }
+    },
+    {
+      "version": 2,
+      "entry": "choose",
+      "nodes": [
+        {
+          "id": "choose",
+          "use": "value",
+          "with": {
+            "value": {
+              "ref": "input",
+              "pointer": "/choice"
+            }
+          },
+          "kind": "python"
+        }
+      ],
+      "returns": {
+        "ref": "choose",
+        "pointer": ""
+      }
+    },
+    {
+      "version": 2,
+      "entry": "choose",
+      "nodes": [
+        {
+          "id": "choose",
+          "use": "value",
+          "with": {
+            "value": {
+              "ref": "input",
+              "pointer": "/choice"
+            }
+          }
+        }
+      ],
+      "returns": {
+        "literal": {},
+        "ref": "choose",
+        "pointer": ""
+      }
+    }
+  ],
+  "source": [
+    {
+      "bytes": "# café\n",
+      "sha256": "e669cd745bedfeb5690602f1738d57792f29630bc33bee571000e8199fe668d6"
+    },
+    {
+      "bytes": "# café\r\n",
+      "sha256": "4d1a1b2d2b5cbb1c7fe1b4bdd8b787524395872ae74604f056061a2626839091"
+    },
+    {
+      "bytes": "# café",
+      "sha256": "9d9a873d6f91b608a579687465437c46202338a17f7db87a6ac1079b818191fd"
+    }
+  ],
+  "package": {
+    "entries": [
+      {
+        "path": "workflow.toml",
+        "role": "source",
+        "size": 120,
+        "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+      },
+      {
+        "path": "flow.py",
+        "role": "source",
+        "size": 900,
+        "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+      },
+      {
+        "path": "lib/util.py",
+        "role": "source",
+        "size": 0,
+        "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+      },
+      {
+        "path": "",
+        "role": "project",
+        "size": 120,
+        "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+      },
+      {
+        "path": "",
+        "role": "lock",
+        "size": 800,
+        "sha256": "0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f"
+      },
+      {
+        "path": "",
+        "role": "pylock",
+        "size": 300,
+        "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+      },
+      {
+        "path": "",
+        "role": "suite",
+        "size": 2000,
+        "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+      },
+      {
+        "path": "",
+        "role": "wheel",
+        "size": 4096,
+        "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+      }
+    ],
+    "package_sha256": "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969",
+    "shuffled": [
+      {
+        "path": "",
+        "role": "wheel",
+        "size": 4096,
+        "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+      },
+      {
+        "path": "",
+        "role": "suite",
+        "size": 2000,
+        "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+      },
+      {
+        "path": "",
+        "role": "pylock",
+        "size": 300,
+        "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+      },
+      {
+        "path": "",
+        "role": "lock",
+        "size": 800,
+        "sha256": "0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f"
+      },
+      {
+        "path": "",
+        "role": "project",
+        "size": 120,
+        "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+      },
+      {
+        "path": "lib/util.py",
+        "role": "source",
+        "size": 0,
+        "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+      },
+      {
+        "path": "flow.py",
+        "role": "source",
+        "size": 900,
+        "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+      },
+      {
+        "path": "workflow.toml",
+        "role": "source",
+        "size": 120,
+        "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+      }
+    ],
+    "invalid": [
+      [
+        {
+          "path": "workflow.toml",
+          "role": "source",
+          "size": 120,
+          "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+        },
+        {
+          "path": "flow.py",
+          "role": "source",
+          "size": 900,
+          "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+        },
+        {
+          "path": "lib/util.py",
+          "role": "source",
+          "size": 0,
+          "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+        },
+        {
+          "path": "",
+          "role": "project",
+          "size": 120,
+          "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+        },
+        {
+          "path": "",
+          "role": "pylock",
+          "size": 300,
+          "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+        },
+        {
+          "path": "",
+          "role": "suite",
+          "size": 2000,
+          "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+        },
+        {
+          "path": "",
+          "role": "wheel",
+          "size": 4096,
+          "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+        }
+      ],
+      [
+        {
+          "path": "workflow.toml",
+          "role": "source",
+          "size": 120,
+          "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+        },
+        {
+          "path": "flow.py",
+          "role": "source",
+          "size": 900,
+          "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+        },
+        {
+          "path": "lib/util.py",
+          "role": "source",
+          "size": 0,
+          "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+        },
+        {
+          "path": "",
+          "role": "project",
+          "size": 120,
+          "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+        },
+        {
+          "path": "",
+          "role": "lock",
+          "size": 800,
+          "sha256": "0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f"
+        },
+        {
+          "path": "",
+          "role": "pylock",
+          "size": 300,
+          "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+        },
+        {
+          "path": "",
+          "role": "suite",
+          "size": 2000,
+          "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+        },
+        {
+          "path": "",
+          "role": "wheel",
+          "size": 4096,
+          "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+        },
+        {
+          "path": "workflow.toml",
+          "role": "source",
+          "size": 120,
+          "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+        }
+      ],
+      [
+        {
+          "path": "../x",
+          "role": "source",
+          "size": 120,
+          "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+        },
+        {
+          "path": "flow.py",
+          "role": "source",
+          "size": 900,
+          "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+        },
+        {
+          "path": "lib/util.py",
+          "role": "source",
+          "size": 0,
+          "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+        },
+        {
+          "path": "",
+          "role": "project",
+          "size": 120,
+          "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+        },
+        {
+          "path": "",
+          "role": "lock",
+          "size": 800,
+          "sha256": "0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f"
+        },
+        {
+          "path": "",
+          "role": "pylock",
+          "size": 300,
+          "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+        },
+        {
+          "path": "",
+          "role": "suite",
+          "size": 2000,
+          "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+        },
+        {
+          "path": "",
+          "role": "wheel",
+          "size": 4096,
+          "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+        }
+      ],
+      [
+        {
+          "path": "workflow.toml",
+          "role": "project",
+          "size": 120,
+          "sha256": "244210e48437b6556980a70249a99369934a352429034cef9d7bd253b3bf2c01"
+        },
+        {
+          "path": "workflow.toml",
+          "role": "source",
+          "size": 120,
+          "sha256": "3b2a9aa3443143895a29f5dc0a40be84e9fd43424aa5bfa8b489a8ff1a86766e"
+        },
+        {
+          "path": "flow.py",
+          "role": "source",
+          "size": 900,
+          "sha256": "790d534e11930688af0a03b7702cb82a633d98e2404bd550ab0f464239293bcd"
+        },
+        {
+          "path": "lib/util.py",
+          "role": "source",
+          "size": 0,
+          "sha256": "e52563d0a4fb7f518f2070f1e0e4b07651ceadaa96d16408c933ae41b76432a2"
+        },
+        {
+          "path": "",
+          "role": "lock",
+          "size": 800,
+          "sha256": "0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f"
+        },
+        {
+          "path": "",
+          "role": "pylock",
+          "size": 300,
+          "sha256": "34628186b313cb529cd8f9e5af3bcf4712fa551feac1b7cc6bfe4ddc878a0e55"
+        },
+        {
+          "path": "",
+          "role": "suite",
+          "size": 2000,
+          "sha256": "f8ebd43dbef1f029bf4930c65c9b7c5cc76af476927cee861ff18fcc73bfc4ab"
+        },
+        {
+          "path": "",
+          "role": "wheel",
+          "size": 4096,
+          "sha256": "ba59926159d2aa256eb8739b8da7e2b574b960e1202c6d624cbe981cef996c91"
+        }
+      ]
+    ]
+  },
+  "profile": [
+    {
+      "profile": {
+        "config": {
+          "severity": "high",
+          "enabled": false,
+          "count": 0
+        }
+      },
+      "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae"
+    },
+    {
+      "profile": {
+        "config": {
+          "severity": "high",
+          "enabled": false,
+          "count": 0
+        },
+        "connections": {},
+        "tables": {}
+      },
+      "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae"
+    },
+    {
+      "profile": {
+        "config": {},
+        "connections": {
+          "okta": "okta-prod"
+        },
+        "targets": {
+          "peer": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "profile_sha256": "eca4f0ae9323fa7febce66ac72013789986eb4f559c7c77a53fe5d554b0c4ed8"
+    }
+  ],
+  "policy_intent": [
+    {
+      "policy": {
+        "version": 3,
+        "package_sha256": "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969",
+        "profile": "standard",
+        "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae",
+        "allow_manual": true,
+        "activity_classes": [
+          "small"
+        ]
+      },
+      "intent_sha256": "28cec63edfc9d6ae9b16a892d41a233341b7074e681b859f0bebae19d640fe49"
+    },
+    {
+      "policy": {
+        "version": 3,
+        "package_sha256": "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969",
+        "profile": "standard",
+        "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae",
+        "allow_manual": true,
+        "activity_classes": [
+          "small"
+        ],
+        "require_review": false,
+        "dr_rules": [],
+        "paused": true,
+        "max_active": 3,
+        "owner": "team",
+        "monitor": {
+          "failures": true
+        }
+      },
+      "intent_sha256": "28cec63edfc9d6ae9b16a892d41a233341b7074e681b859f0bebae19d640fe49"
+    },
+    {
+      "policy": {
+        "version": 3,
+        "package_sha256": "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969",
+        "profile": "standard",
+        "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae",
+        "allow_manual": true,
+        "activity_classes": [
+          "small"
+        ],
+        "require_review": true
+      },
+      "intent_sha256": "eaa201099c794b32f4ec695d32397118bda8af9d0c83eed5d6f8b437afc10470"
+    },
+    {
+      "policy": {
+        "version": 3,
+        "package_sha256": "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969",
+        "profile": "standard",
+        "profile_sha256": "be8300af44dbab2d00683c6e11dc4db9d6264eaf0effd60d7d1987907177a8ae",
+        "allow_manual": true,
+        "activity_classes": [
+          "small"
+        ],
+        "limits": {
+          "run_seconds": 60,
+          "max_parallel_jobs": 1
+        }
+      },
+      "intent_sha256": "98ffe771af7ad63c1db81f686a35b835116e51102aea43b7c915d36baf4e5f36"
+    }
+  ]
+}

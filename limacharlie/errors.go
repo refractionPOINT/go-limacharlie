@@ -45,8 +45,17 @@ func (e InvalidClientOptionsError) Error() string {
 // ErrorNoAPIKeyConfigured is returned when no api key is given to a client
 var ErrorNoAPIKeyConfigured = errors.New("no api key configured")
 
+// APIErrorDetails contains structured gateway diagnostics when present.
+type APIErrorDetails struct {
+	ErrorCode  string `json:"error_code,omitempty"`
+	ReasonCode string `json:"reason_code,omitempty"`
+	Field      string `json:"field,omitempty"`
+	Retryable  bool   `json:"retryable,omitempty"`
+}
+
 // RESTError is a generic rest error
 type RESTError struct {
+	APIErrorDetails
 	s string
 	// status is the HTTP status code of the response, or 0 when the error was
 	// not built from an HTTP response.

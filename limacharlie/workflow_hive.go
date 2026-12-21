@@ -5,18 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"net/http"
 	"net/url"
-	"sort"
 	"strconv"
-	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
 const (
-	// WorkflowHive holds one record per workflow: a v2 candidate and profiles.
+	// WorkflowHive holds one record per workflow: a v3 candidate and profiles.
 	// Reading needs workflow.get and workflow.get.mtd; writing needs
 	// workflow.set and workflow.set.mtd; removing needs workflow.del.
 	WorkflowHive = "workflow"
@@ -42,64 +39,12 @@ var OptInSyncHives = []string{
 	WorkflowPolicyHive,
 }
 
-// WithWorkflowSync returns a copy of opts that also syncs workflow sources
-// (source) and, independently, workflow policies (policy). Selecting only
-// sources lets a repository carry drafts while policies are approved
-// elsewhere. Only use it for orgs in a region where Workflows are enabled: a
-// fetch elsewhere skips the hives (unknown_hive), and a push that holds
-// workflow records fails there.
-func WithWorkflowSync(opts SyncOptions, source, policy bool) SyncOptions {
-	hives := make(map[string]bool, len(opts.SyncHives)+2)
-	for k, v := range opts.SyncHives {
-		hives[k] = v
-	}
-	delete(hives, WorkflowHive)
-	if source {
-		hives[WorkflowHive] = true
-	}
-	delete(hives, WorkflowPolicyHive)
-	if policy {
-		hives[WorkflowPolicyHive] = true
-	}
-	opts.SyncHives = hives
-	return opts
-}
-
 var ErrWorkflowRecordChanged = errors.New("workflow record changed (ETAG_MISMATCH)")
 var ErrWorkflowRecordExists = errors.New("workflow record already exists (ETAG_MISMATCH)")
 
 type WorkflowPolicy = wf.Policy
-type WorkflowCandidate struct {
-	Version                 int                        `json:"version"`
-	CandidateArtifactSHA256 string                     `json:"candidate_artifact_sha256"`
-	Profiles                map[string]WorkflowProfile `json:"profiles"`
-}
-
-type WorkflowProfile struct {
-	Connections map[string]string `json:"connections,omitzero"`
-	Tables      map[string]string `json:"tables,omitzero"`
-	Targets     map[string]string `json:"targets,omitzero"`
-	Config      map[string]any    `json:"config,omitzero"`
-	Children    map[string]string `json:"children,omitzero"`
-}
-
-type WorkflowApproval struct {
-	// Supply these only for an explicit retry of the same request.
-	PrepareKey      string `json:"prepare_key,omitempty"`
-	ReconcileKey    string `json:"reconcile_key,omitempty"`
-	Profile         string `json:"profile"`
-	ReleaseSHA256   string `json:"release_sha256"`
-	ProofSHA256     string `json:"proof_sha256"`
-	Revision        string `json:"revision"`
-	PolicyETag      string `json:"policy_etag"`
-	ExpectedVersion string `json:"expected_version"`
-}
-
-type WorkflowIssue struct {
-	Path    string `json:"path"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+type WorkflowCandidate = wf.WorkflowRecord
+type WorkflowProfile = wf.Profile
 
 func workflowObject(raw []byte) bool {
 	v, e := wf.Parse(raw)
@@ -113,25 +58,17 @@ func workflowEqual(a, b any) bool {
 	return e == nil && f == nil && bytes.Equal(x, y)
 }
 
-func workflowGrants(data wf.Object) wf.Object {
-	out := maps.Clone(data)
-	delete(out, "version")
-	delete(out, "approved_artifact_sha256")
-	delete(out, "bindings_sha256")
-	return out
-}
-
 // ParseWorkflowCandidate rejects ambiguous fields before converting to Go maps.
 func ParseWorkflowCandidate(raw []byte, oid string) (WorkflowCandidate, error) {
 	var c WorkflowCandidate
 	fail := func() (WorkflowCandidate, error) { return WorkflowCandidate{}, ErrWorkflowRequest }
-	if len(raw) > 3<<20 || !workflowObject(raw) || json.Unmarshal(raw, &c) != nil || c.Version != 2 || len(c.Profiles) > 32 || c.Profiles == nil || !workflowSHA256Re.MatchString(c.CandidateArtifactSHA256) {
+	if len(raw) > 3<<20 || !workflowObject(raw) || json.Unmarshal(raw, &c) != nil || wf.Validate("WorkflowRecord", raw) != nil {
 		return fail()
 	}
 	v, _ := wf.Parse(raw)
 	m := v.(wf.Object)
 	profiles, ok := m["profiles"].(wf.Object)
-	if !ok || len(m) != 3 || m["version"] != float64(2) || m["candidate_artifact_sha256"] != c.CandidateArtifactSHA256 {
+	if !ok {
 		return fail()
 	}
 	for name, p := range c.Profiles {
@@ -219,8 +156,7 @@ func ParseWorkflowPolicy(raw []byte, oid string) (wf.Policy, error) {
 	return p, nil
 }
 
-// Validate proposals and complete policies using the same Hive constraints.
-// Grant validation never invents or adjusts release pins.
+// Validate a complete policy using the Hive constraints.
 func workflowValidGrants(p wf.Policy, obj wf.Object, oid string) bool {
 	if !workflowPolicyRefs(obj, oid) {
 		return false
@@ -327,18 +263,11 @@ func (org *Organization) WorkflowGetPolicy(name string) (*WorkflowSharedRecord[w
 	return &WorkflowSharedRecord[wf.Policy]{Name: name, Data: p, ETag: h.SysMtd.Etag, WriteVersion: h.SysMtd.WriteVersion, GUID: h.SysMtd.GUID, UsrMtd: h.UsrMtd}, nil
 }
 
-func workflowEnabled(h *HiveData) bool {
-	return h != nil && h.UsrMtd.Enabled && (h.UsrMtd.Expiry == 0 || h.UsrMtd.Expiry > time.Now().UnixMilli())
-}
-
 func workflowMetadata(m UsrMtd) UsrMtd {
 	if len(m.Tags) == 0 {
 		m.Tags = []string{}
 	}
 	return m
-}
-func workflowMetadataEqual(a, b UsrMtd) bool {
-	return workflowEqual(workflowMetadata(a), workflowMetadata(b))
 }
 
 // The direct Hive endpoint accepts a form with JSON data and metadata. The
@@ -423,140 +352,4 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 	}
 	_, e = org.workflowVersionedCAS(ctx, WorkflowHive, name, c, etag, expectedVersion, meta)
 	return e
-}
-
-func (a WorkflowApproval) matches(r *wf.Release) bool {
-	return r != nil && ValidWorkflowName(a.Profile) && r.ReleaseSHA256 == a.ReleaseSHA256 && r.ProofSHA256 == a.ProofSHA256 && r.Revision == a.Revision && a.PolicyETag != ""
-}
-
-func CheckWorkflowSyncConfig(conf OrgConfig) []WorkflowIssue {
-	return CheckWorkflowSyncConfigFor("", conf)
-}
-
-func CheckWorkflowSyncConfigFor(oid string, conf OrgConfig) []WorkflowIssue {
-	var issues []WorkflowIssue
-	add := func(path, code, msg string) { issues = append(issues, WorkflowIssue{path, code, msg}) }
-	checkWorkflowSharedSyncConfig(conf, add)
-	for _, hive := range []string{WorkflowHive, WorkflowPolicyHive} {
-		for name, rec := range conf.Hives[hive] {
-			path := "hives." + hive + "." + name
-			if !ValidWorkflowName(name) {
-				add(path, "invalid_name", "invalid workflow name")
-			}
-			if hive == WorkflowHive {
-				raw, e := json.Marshal(rec.Data)
-				_, err := ParseWorkflowCandidate(raw, oid)
-				if e != nil || err != nil {
-					add(path, "invalid_candidate", "invalid candidate or profile")
-				}
-			} else {
-				p, e := workflowPolicy(rec.Data, oid)
-				if e != nil {
-					add(path, "invalid_policy", "invalid policy or release pins")
-					continue
-				}
-				if src, ok := conf.Hives[WorkflowHive][name]; ok && src.Data["candidate_artifact_sha256"] != p.ApprovedArtifactSHA256 {
-					add(path, "digest_mismatch", "policy does not match the selected candidate")
-				}
-			}
-		}
-	}
-	sort.Slice(issues, func(i, j int) bool {
-		if issues[i].Path == issues[j].Path {
-			return issues[i].Code < issues[j].Code
-		}
-		return issues[i].Path < issues[j].Path
-	})
-	return issues
-}
-
-func (org *Organization) workflowCheckPush(conf OrgConfig, opts SyncOptions) error {
-	selected := OrgConfig{Hives: orgSyncHives{}}
-	for _, h := range OptInSyncHives {
-		if !opts.SyncHives[h] {
-			continue
-		}
-		if opts.IsForce || opts.IsIgnoreInaccessible || opts.ContinuePastRefusedRecords || opts.SkipUnauthorizedHives {
-			return workflowRequestError("workflow sync requires complete, non-pruning writes")
-		}
-		if records, ok := conf.Hives[h]; ok {
-			selected.Hives[h] = records
-		}
-	}
-	if len(selected.Hives) == 0 {
-		return nil
-	}
-	if issues := CheckWorkflowSyncConfigFor(org.GetOID(), selected); len(issues) > 0 {
-		return workflowRequestError("workflow sync: %s", issues[0].Code)
-	}
-	for name, rec := range selected.Hives[WorkflowPolicyHive] {
-		a, ok := opts.WorkflowApprovals[name]
-		if !ok || a.PolicyETag == "" || !ValidWorkflowName(a.Profile) {
-			return workflowRequestError("explicit workflow approval required")
-		}
-		p, e := workflowPolicy(rec.Data, org.GetOID())
-		if e != nil {
-			return e
-		}
-		gate, e := org.workflowGate(context.Background(), name, a.ReleaseSHA256)
-		if e != nil {
-			return e
-		}
-		if p.Paused || !workflowEnabled(&HiveData{UsrMtd: rec.UsrMtd}) || !a.matches(gate) || gate.ArtifactSHA256 != p.ApprovedArtifactSHA256 || gate.BindingsSHA256 != p.BindingsSHA256 {
-			return ErrWorkflowRecordChanged
-		}
-		if a.PolicyETag != "0" {
-			h, e := org.workflowRead(context.Background(), WorkflowPolicyHive, name)
-			if e != nil {
-				return e
-			}
-			if h.SysMtd.Etag != a.PolicyETag || h.SysMtd.WriteVersion != a.ExpectedVersion || !validWorkflowWriteVersion(a.ExpectedVersion) || !workflowEnabled(h) {
-				return ErrWorkflowRecordChanged
-			}
-			current, e := org.workflowCurrent(context.Background(), name, h)
-			if e != nil {
-				return e
-			}
-			if !workflowReady(current) || workflowEqual(h.Data, p) && workflowPin(current) != workflowPin(gate) {
-				return ErrWorkflowRecordChanged
-			}
-		}
-		if rec, included := selected.Hives[WorkflowHive][name]; included {
-			raw, _ := json.Marshal(rec.Data)
-			c, e := ParseWorkflowCandidate(raw, org.GetOID())
-			if e != nil {
-				return e
-			}
-			if _, ok := c.Profiles[a.Profile]; !ok || !workflowEnabled(&HiveData{UsrMtd: rec.UsrMtd}) {
-				return ErrWorkflowRecordChanged
-			}
-		} else {
-			c, e := org.WorkflowGetCandidate(context.Background(), name)
-			if e != nil {
-				return e
-			}
-			if _, ok := c.Data.Profiles[a.Profile]; !ok || !workflowEnabled(&HiveData{UsrMtd: c.UsrMtd}) || c.Data.CandidateArtifactSHA256 != p.ApprovedArtifactSHA256 {
-				return ErrWorkflowRecordChanged
-			}
-		}
-	}
-	return nil
-}
-
-func (org *Organization) workflowSyncWrite(opts SyncOptions, ha HiveArgs, hd SyncHiveData, etag string) error {
-	if ha.HiveName != WorkflowPolicyHive {
-		return org.writeCASHive(ha, hd, etag)
-	}
-	if etag == "" {
-		etag = "0"
-	}
-	a := opts.WorkflowApprovals[ha.Key]
-	if a.PolicyETag != etag || a.ExpectedVersion != hd.writeVersion {
-		return ErrWorkflowRecordChanged
-	}
-	p, e := workflowPolicy(hd.Data, org.GetOID())
-	if e != nil {
-		return e
-	}
-	return org.WorkflowPinPolicy(context.Background(), ha.Key, p, a, &hd.UsrMtd)
 }

@@ -1179,10 +1179,9 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal([]byte(smStr), &sysMtd)
 		}
 
-		// Match native Hive CAS semantics only for the hives sync writes with a
-		// version (workflow fixtures). Missing records
+		// Match native Hive CAS semantics. Missing records
 		// accept any etag; existing records check nonempty ones.
-		if isCASSyncHive(hiveName) {
+		{
 			presented := form.Get("etag")
 			if presented == "" {
 				presented = sysMtd.Etag
@@ -1193,7 +1192,7 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		versioned := form.Has("expected_version") && (hiveName == WorkflowHive || hiveName == WorkflowPolicyHive)
+		versioned := form.Has("expected_version")
 		if versioned {
 			existing, exists := ms.HiveStore[storeKey][key]
 			if (exists && (existing.SysMtd.WriteVersion == "" || existing.SysMtd.WriteVersion != form.Get("expected_version"))) || (!exists && form.Get("expected_version") != "") {
@@ -1238,7 +1237,7 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 		guid := uuid.New().String()
 		etag := uuid.New().String()
 		writeVersion := ""
-		if hiveName == WorkflowHive || hiveName == WorkflowPolicyHive {
+		if versioned || hiveName == WorkflowHive || hiveName == WorkflowPolicyHive {
 			writeVersion = uuid.New().String()
 		}
 		if prior, exists := ms.HiveStore[storeKey][key]; exists && prior.SysMtd.GUID != "" {
@@ -1277,7 +1276,7 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 }
 
 // mockStampServerTags mirrors the tags Hive writes onto a record itself
-// (legion_config_hive PreIngestMailSecProvider): a mailsec_provider record is
+// (the Hive service's mailsec provider pre-ingest step): a mailsec_provider record is
 // tagged "mailsec:provider:<provider>", replacing any tag with that prefix the
 // writer sent, on data and metadata writes alike.
 func mockStampServerTags(hiveName string, data map[string]interface{}, tags []string) []string {

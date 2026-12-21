@@ -69,7 +69,7 @@ func workflowAuthoringCatalog(c *wf.AuthoringCatalog) bool {
 }
 
 func workflowReleaseDetails(m wf.Object, details *wf.ReleaseDetails) bool {
-	if m["expected_revision"] != details.Revision || details.Tested != (details.TestBuildID != "") {
+	if m["expected_revision"] != details.Revision {
 		return false
 	}
 	limit, _ := m["limit"].(float64)

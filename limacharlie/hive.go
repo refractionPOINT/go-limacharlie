@@ -45,9 +45,12 @@ type HiveInfo struct {
 }
 
 type HiveResp struct {
-	Guid string   `json:"guid"`
-	Hive HiveInfo `json:"hive"`
-	Name string   `json:"name"`
+	RecordID     *RecordID `json:"record_id,omitempty"`
+	ETag         string    `json:"etag,omitempty"`
+	WriteVersion string    `json:"write_version,omitempty"`
+	Guid         string    `json:"guid"`
+	Hive         HiveInfo  `json:"hive"`
+	Name         string    `json:"name"`
 }
 
 type SysMtd struct {
@@ -133,6 +136,7 @@ type hiveBatchResponses struct {
 	Responses []BatchResponse `json:"responses"`
 }
 type BatchResponse struct {
+	APIErrorDetails
 	Data  Dict   `json:"data"`
 	Error string `json:"error"`
 }
@@ -494,23 +498,12 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 		userMtd.Comment = *args.Comment
 	}
 
-	// Compress and encode the data since we're
-	// likely to handle large amounts of it.
-	zDat := &bytes.Buffer{}
-	b64 := base64.NewEncoder(base64.StdEncoding, zDat)
-	z := gzip.NewWriter(b64)
-	if err := json.NewEncoder(z).Encode(args.Data); err != nil {
+	compressed, err := compressedHiveData(args.Data)
+	if err != nil {
 		return nil, err
 	}
-	if err := z.Close(); err != nil {
-		return nil, err
-	}
-	if err := b64.Close(); err != nil {
-		return nil, err
-	}
-
 	reqDict := Dict{
-		"gzdata":  zDat.String(),
+		"gzdata":  compressed,
 		"usr_mtd": userMtd,
 	}
 
@@ -522,14 +515,91 @@ func (h *HiveClient) Add(args HiveArgs) (*HiveResp, error) {
 		reqDict["arl"] = args.ARL
 	}
 
-	var hiveResp HiveResp
-	req := makeDefaultRequest(&hiveResp).withFormData(reqDict).withTimeout(30 * time.Second)
-	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
-		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
-		return nil, err
+	return h.set(args, target, reqDict, false)
+}
+
+func compressedHiveData(data Dict) (string, error) {
+	// Compress and encode the data since we're
+	// likely to handle large amounts of it.
+	zDat := &bytes.Buffer{}
+	b64 := base64.NewEncoder(base64.StdEncoding, zDat)
+	z := gzip.NewWriter(b64)
+	if err := json.NewEncoder(z).Encode(data); err != nil {
+		return "", err
+	}
+	if err := z.Close(); err != nil {
+		return "", err
+	}
+	if err := b64.Close(); err != nil {
+		return "", err
 	}
 
-	return &hiveResp, nil
+	return zDat.String(), nil
+}
+
+// set posts one record write.
+//
+// Add and Update (single false) keep the client's usual retries, and return
+// the acknowledgement as the API gave it. Both can carry an etag (Update
+// always sends the one it read; Add sends HiveArgs.ETag, as UpdateTx does).
+// When such a write was sent again after an attempt whose outcome is unknown
+// (a transport error or a 5xx) and the API answers ETAG_MISMATCH, the earlier
+// attempt may be the one that changed the etag: the error is then
+// ErrHiveWriteOutcomeUnknown, wrapping the API's answer.
+//
+// Sync's conditional writes (single true) are sent once (only a 401 or 429 is
+// retried), and their acknowledgement must be a complete receipt for this
+// record, else the error is ErrHiveWriteOutcomeUnknown.
+func (h *HiveClient) set(args HiveArgs, target string, form Dict, single bool) (*HiveResp, error) {
+	var resp HiveResp
+	retried := false
+	req := makeDefaultRequest(&resp).withFormData(form).withTimeout(30 * time.Second)
+	if single {
+		req = req.withoutAmbiguousRetry()
+	} else {
+		req.ambiguousRetry = &retried
+	}
+	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
+		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
+		if retried && isEtagMismatch(err) {
+			return nil, fmt.Errorf("%w: a write sent again after an unanswered attempt got: %w", ErrHiveWriteOutcomeUnknown, err)
+		}
+		return nil, err
+	}
+	if !single {
+		if id := resp.RecordID; id != nil && resp.Guid == "" {
+			resp.Guid = string(id.GUID)
+			resp.Name = string(id.Name)
+			resp.Hive = HiveInfo{Name: id.Hive.Name, Partition: string(id.Hive.Partition)}
+		}
+		return &resp, nil
+	}
+	if id := resp.RecordID; id != nil {
+		if resp.ETag == "" || resp.WriteVersion == "" || resp.WriteVersion == form["expected_version"] {
+			return nil, ErrHiveWriteOutcomeUnknown
+		}
+		resp.Guid = string(id.GUID)
+		resp.Name = string(id.Name)
+		resp.Hive = HiveInfo{Name: id.Hive.Name, Partition: string(id.Hive.Partition)}
+	} else if form["expected_version"] != nil {
+		return nil, ErrHiveWriteOutcomeUnknown
+	}
+	if resp.Hive.Name != args.HiveName || resp.Hive.Partition != args.PartitionKey || resp.Name != args.Key || resp.Guid == "" {
+		return nil, ErrHiveWriteOutcomeUnknown
+	}
+	return &resp, nil
+}
+
+// ErrHiveWriteOutcomeUnknown means a write may or may not have been applied:
+// a conditional write's acknowledgement was not a complete receipt, or a
+// write sent again after an unanswered attempt was refused for its etag.
+// Read the record before deciding what to do.
+var ErrHiveWriteOutcomeUnknown = errors.New("hive write outcome unknown")
+
+// isEtagMismatch reports whether err is the API refusing a write for its etag.
+func isEtagMismatch(err error) bool {
+	var rest RESTError
+	return errors.As(err, &rest) && strings.Contains(rest.Error(), "ETAG_MISMATCH")
 }
 
 func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
@@ -580,15 +650,12 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 		reqData["etag"] = existing.SysMtd.Etag
 	}
 
-	var updateResp HiveResp
-	req := makeDefaultRequest(&updateResp).withFormData(reqData)
-	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
-		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
-		return nil, err
-	}
-
-	return &updateResp, nil
+	return h.set(args, target, reqData, false)
 }
+
+// updateTxMaxAttempts bounds how many times UpdateTx runs tx and writes
+// when the record keeps changing between its read and its write.
+const updateTxMaxAttempts = 16
 
 func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveData, error)) (*HiveResp, error) {
 	// Perform a transactional update of the record
@@ -606,7 +673,7 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 	if err != nil && !strings.Contains(err.Error(), "RECORD_NOT_FOUND") {
 		return nil, err
 	}
-	for {
+	for attempt := 1; ; attempt++ {
 		eTag := ""
 		if rec != nil {
 			eTag = rec.SysMtd.Etag
@@ -633,7 +700,14 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 			Comment:      &newRec.UsrMtd.Comment,
 		})
 		if err != nil {
-			if !strings.Contains(err.Error(), "ETAG_MISMATCH") {
+			// A write whose outcome is unknown may have applied this tx:
+			// running tx again could apply it twice.
+			if errors.Is(err, ErrHiveWriteOutcomeUnknown) || !strings.Contains(err.Error(), "ETAG_MISMATCH") {
+				return nil, err
+			}
+			// The record keeps changing under us: give up rather than
+			// loop for as long as another writer does.
+			if attempt >= updateTxMaxAttempts {
 				return nil, err
 			}
 			updResp = nil
@@ -766,6 +840,21 @@ func (b *HiveBatch) DelRecord(record RecordID) {
 	})
 }
 
+// conditional reports whether a mutation of the batch is conditional: it
+// carries an etag or a write version in its sys_mtd.
+func (b *HiveBatch) conditional() bool {
+	for _, req := range b.requests {
+		if m, ok := req["set_record"].(MutationRequest); ok && m.Config.SysMtd != nil &&
+			(m.Config.SysMtd.Etag != "" || m.Config.SysMtd.WriteVersion != "") {
+			return true
+		}
+		if m, ok := req["set_record_mtd"].(MtdMutationRequest); ok && (m.SysMtd.Etag != "" || m.SysMtd.WriteVersion != "") {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 	// An empty batch is already successfully applied. Avoid sending a request
 	// without any "request" form values, which the Hive endpoint rejects.
@@ -783,6 +872,11 @@ func (b *HiveBatch) Execute() ([]BatchResponse, error) {
 	}
 	resp := hiveBatchResponses{}
 	req := makeDefaultRequest(&resp).withURLValues(reqs).withTimeout(5 * time.Minute)
+	if b.conditional() {
+		// A replayed conditional mutation that already landed would answer
+		// ETAG_MISMATCH, hiding that it was applied.
+		req = req.withoutAmbiguousRetry()
+	}
 	if err := b.h.Organization.client.reliableRequest(context.Background(), http.MethodPost, "hive", req); err != nil {
 		return nil, err
 	}

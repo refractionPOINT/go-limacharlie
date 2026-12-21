@@ -290,6 +290,7 @@ type shape struct {
 	Pattern                                                    string
 	Minimum, Maximum, MinLength, MaxLength, MinItems, MaxItems int64
 	MinProperties, MaxProperties                               int64
+	UniqueItems                                                bool
 	pattern                                                    *regexp.Regexp
 	extra                                                      *shape
 }
@@ -388,9 +389,17 @@ func (d *shape) check(v any, p string) error {
 		if !ok || int64(len(a)) < d.MinItems || d.MaxItems > 0 && int64(len(a)) > d.MaxItems {
 			return bad()
 		}
+		seen := map[string]bool{}
 		for i, x := range a {
 			if e := d.Items.check(x, p+"/"+strconv.Itoa(i)); e != nil {
 				return e
+			}
+			if d.UniqueItems {
+				k := string(appendJCS(nil, x))
+				if seen[k] {
+					return bad()
+				}
+				seen[k] = true
 			}
 		}
 	case "string":
@@ -503,7 +512,7 @@ func encodeFields(v any, present map[string]bool) ([]byte, error) {
 	return json.Marshal(raw)
 }
 
-//go:embed vectors.json
+//go:embed testdata/vectors.json
 var vectors []byte
 
 func SchemaJSON() []byte  { return bytes.Clone(schema) }
