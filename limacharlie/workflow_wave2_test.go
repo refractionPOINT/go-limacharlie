@@ -1090,8 +1090,26 @@ func TestWorkflowPublicationTimeout(t *testing.T) {
 
 type cutBody struct{}
 
-func (cutBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
-func (cutBody) Close() error             { return nil }
+func (cutBody) Read([]byte) (int, error) {
+	return 0, errors.New("read tcp 10.0.0.1:443: connection reset by peer")
+}
+func (cutBody) Close() error { return nil }
+
+// stalledBody sends nothing until the request ends.
+type stalledBody struct{ ctx context.Context }
+
+func (b stalledBody) Read([]byte) (int, error) { <-b.ctx.Done(); return 0, b.ctx.Err() }
+func (stalledBody) Close() error               { return nil }
+
+// The error of a cut answer never holds the transport's own.
+func TestWorkflowCutAnswer(t *testing.T) {
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: cutBody{}}, nil
+	})
+	_, err := org.WorkflowGetBuild(t.Context(), wf.GetBuildRequest{BuildID: "job"})
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	require.Equal(t, io.ErrUnexpectedEOF, errors.Unwrap(err))
+}
 
 // A poll without an answer says nothing about the build: it is repeated until
 // the deadline. A refusal ends the wait. The time is the bubble's own.
@@ -1107,6 +1125,7 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 		return nil, r.Context().Err()
 	}
 	busy := wf.Error{ErrorCode: "unavailable", Retryable: true, RetryAfterMS: 60_000}
+	limit := 10 * time.Minute
 	var prepare func(*Organization, context.CancelFunc)
 	wait := func(replies []reply, last reply) (build *wf.Build, err error, polls int, took time.Duration) {
 		synctest.Test(t, func(t *testing.T) {
@@ -1118,7 +1137,7 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 				}
 				return last(r)
 			})
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			ctx, cancel := context.WithTimeout(t.Context(), limit)
 			defer cancel()
 			if prepare != nil {
 				prepare(org, cancel)
@@ -1169,17 +1188,37 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 		require.Equal(t, 1, polls, code)
 	}
 	// The status of a refusal settles it, also when its body is cut.
-	_, err, polls, _ = wait(nil, func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: 403, Header: http.Header{}, Body: cutBody{}}, nil
-	})
-	require.ErrorContains(t, err, "HTTP 403")
-	require.Equal(t, 1, polls)
+	for name, body := range map[string]func(*http.Request) io.ReadCloser{
+		"cut":     func(*http.Request) io.ReadCloser { return cutBody{} },
+		"stalled": func(r *http.Request) io.ReadCloser { return stalledBody{r.Context()} },
+	} {
+		_, err, polls, _ = wait(nil, func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 403, Header: http.Header{}, Body: body(r)}, nil
+		})
+		require.Equal(t, "denied", WorkflowErrorCode(err), name)
+		require.Equal(t, 1, polls, name)
+	}
 
-	// The service cannot hold a wait for longer than an hour, nor past the deadline.
-	_, err, polls, took = wait(nil, status(503, wf.Error{ErrorCode: "unavailable", Retryable: true, RetryAfterMS: 1<<53 - 1}))
+	// The service cannot hold a wait past the deadline, nor a poll back for more
+	// than an hour.
+	asks := status(503, wf.Error{ErrorCode: "unavailable", Retryable: true, RetryAfterMS: 1<<53 - 1})
+	_, err, polls, took = wait(nil, asks)
 	require.Equal(t, "unavailable", WorkflowErrorCode(err))
 	require.Equal(t, 1, polls)
 	require.Equal(t, 10*time.Minute, took)
+	limit = 2 * time.Hour
+	_, err, _, took = wait([]reply{asks}, status(200, completed))
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, took)
+
+	// A poll that the deadline cuts short says nothing about the service.
+	limit = 10 * time.Second
+	build, err, polls, took = wait(nil, hangs)
+	require.Equal(t, building, build)
+	require.Equal(t, context.DeadlineExceeded, err)
+	require.Equal(t, 1, polls)
+	require.Equal(t, limit, took)
+	limit = 10 * time.Minute
 
 	// Cancelling ends the wait with the caller's own error, also after a lost poll.
 	prepare = func(_ *Organization, cancel context.CancelFunc) { time.AfterFunc(20*time.Second, cancel) }
@@ -1225,6 +1264,17 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, completed, build)
 	require.Equal(t, []int{1, 2}, []int{polls, tokens})
+
+	// A hook that is only slow, or an answer that is wrong, ends the wait.
+	prepare = func(org *Organization, _ context.CancelFunc) {
+		org.client.options.BeforeDecode = func(context.Context, int) (func(), error) {
+			time.Sleep(20 * time.Second)
+			return nil, nil
+		}
+	}
+	_, err, polls, _ = wait(nil, status(200, "{}"))
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	require.Equal(t, 1, polls)
 }
 
 // Without an answer from the token service nothing is known about the credentials.

@@ -475,6 +475,9 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit {
+		if !write && !isSuccessStatus(resp.StatusCode) {
+			return nil, workflowFailure(op, resp.StatusCode, nil, write) // the status is the answer
+		}
 		cause := ctx.Err()
 		if cause == nil && err != nil {
 			cause = io.ErrUnexpectedEOF
