@@ -297,7 +297,7 @@ func (org *Organization) workflowCAS(ctx context.Context, hive, name string, dat
 		return e
 	}
 	var ack RecordID
-	if workflowStrictDecode(raw, &ack) != nil || ack.Hive.Name != hive || string(ack.Hive.Partition) != org.GetOID() || string(ack.Name) != name || !ValidWorkflowOID(string(ack.GUID)) {
+	if workflowReplyDecode(raw, &ack) != nil || ack.Hive.Name != hive || string(ack.Hive.Partition) != org.GetOID() || string(ack.Name) != name || !ValidWorkflowOID(string(ack.GUID)) {
 		return &WorkflowError{Code: "invalid_response", Status: http.StatusOK, Unknown: true}
 	}
 	return nil
