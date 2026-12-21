@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"maps"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +40,11 @@ type tableVectorFile struct {
 	Format  string                     `json:"format"`
 	Version int                        `json:"version"`
 	Tables  map[string]json.RawMessage `json:"tables"`
-	Cases   []struct {
+	Columns struct {
+		Accept []string `json:"accept"`
+		Refuse []string `json:"refuse"`
+	} `json:"columns"`
+	Cases []struct {
 		ID          string                                  `json:"id"`
 		Description string                                  `json:"description"`
 		Initial     map[string]map[string]tableVectorRecord `json:"initial"`
@@ -74,6 +79,16 @@ func TestTableVectors(t *testing.T) {
 			t.Fatal(alias, e)
 		}
 		schemas[alias] = table
+	}
+	if len(v.Columns.Accept) == 0 || len(v.Columns.Refuse) == 0 {
+		t.Fatal("column names")
+	}
+	for i, name := range append(append([]string{}, v.Columns.Accept...), v.Columns.Refuse...) {
+		want := i < len(v.Columns.Accept)
+		b, _ := json.Marshal(Object{"columns": Object{name: "string"}})
+		if got := Validate("WorkflowTable", b) == nil; got != want || refColumn.MatchString(name) && !refSecret.MatchString(name) != want {
+			t.Fatal("column", name, got)
+		}
 	}
 	covered := map[string]bool{}
 	ids := map[string]bool{}
@@ -115,7 +130,22 @@ func TestTableVectors(t *testing.T) {
 			batch, _ := json.Marshal(Object{"ops": wire, "idempotency_key": "vector"})
 			req, e := Decode[ChangeRecordsRequest](batch)
 			if e != nil {
-				t.Fatal(where, e)
+				// Only a key the wire refuses may stop an op here.
+				bad := false
+				for _, b := range wire {
+					var o struct{ Key string }
+					mustJSON(b, &o)
+					bad = bad || !refKey(o.Key)
+				}
+				if step.Error == "" || !bad {
+					t.Fatal(where, e)
+				}
+				continue
+			}
+			for _, op := range req.Ops {
+				if !refKey(op.Key) {
+					t.Fatal(where, "the wire accepts key", op.Key)
+				}
 			}
 			copy(ops, req.Ops)
 			got, err := m.apply(step.NowMS, ops)
@@ -176,7 +206,7 @@ func TestTableVectors(t *testing.T) {
 			t.Fatal("vectors do not cover", k)
 		}
 	}
-	for _, alias := range []string{"items", "events", "counters", "flags"} {
+	for _, alias := range []string{"items", "events", "counters", "flags", "hosts"} {
 		if _, ok := schemas[alias]; !ok {
 			t.Fatal("missing table", alias)
 		}
@@ -193,6 +223,16 @@ func equalJSON(a, b any) bool {
 	cy, e2 := CanonicalJSON(y)
 	return e1 == nil && e2 == nil && string(cx) == string(cy)
 }
+
+// The text rules of table_vectors.py, written as an SDK would copy them.
+var (
+	refColumn    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
+	refSecret    = regexp.MustCompile(`(^|[_-])(passwords?|passwd|secrets?|tokens?|cookies?|credentials?|api[_-]?keys?|private[_-]?keys?|session[_-]?ids?)([_-]|$)`)
+	refReference = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+	refControl   = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+)
+
+func refKey(k string) bool { return len(k) >= 1 && len(k) <= 256 && !refControl.MatchString(k) }
 
 // refTables is the reference model of the rules documented in table_vectors.py.
 type refTables struct {
@@ -235,6 +275,16 @@ func (m *refTables) accepts(alias string, v Object) bool {
 			_, ok = x.(bool)
 		case "string":
 			_, ok = x.(string)
+		case "timestamp":
+			s, _ := x.(string)
+			_, e := time.Parse(time.RFC3339Nano, s)
+			ok = e == nil
+		case "run":
+			s, _ := x.(string)
+			ok = hexDigest(s)
+		case "detection", "case":
+			s, _ := x.(string)
+			ok = refReference.MatchString(s)
 		}
 		if !ok {
 			return false

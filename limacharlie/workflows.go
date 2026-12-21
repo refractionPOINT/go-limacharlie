@@ -210,7 +210,8 @@ func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, 
 	if op != "workflows_fleet" || c.options.UID == "" {
 		return &org.workflowAuth, c.options.OID, nil
 	}
-	if p := c.options.Permissions; p != nil && !slices.Contains(p, "workflow_policy.get") {
+	// An empty list is no limit, as in the token exchange of every other call.
+	if p := c.options.Permissions; len(p) > 0 && !slices.Contains(p, "workflow_policy.get") {
 		return nil, "", &WorkflowError{Code: "denied", Status: http.StatusForbidden}
 	}
 	return &org.workflowFleetAuth, "-", nil
@@ -291,7 +292,10 @@ func workflowLimit(response string) int64 {
 		return 8 << 20
 	case "PackageChunk", "ExportChunk":
 		return 384 << 10
-	case "Inspection", "ApprovalDetail", "Sample":
+	case "Inspection", "ApprovalDetail":
+		// Up to 64 fields of 2 KiB of text, which JSON escaping can double.
+		return 512 << 10
+	case "Sample":
 		return 128 << 10
 	case "PlanView":
 		// A plan view is one JSON of at most 4 MiB.

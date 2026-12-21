@@ -634,6 +634,22 @@ func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
 			again:    3,
 			maxPages: 2,
 		},
+		// The first page ended inside org 1, which had nothing more. Asked
+		// again from there, org 1 is the one that does not answer, so nothing
+		// says that org 2 did.
+		"an_earlier_org_stops_answering": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(1))},
+			visited: []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a"))},
+			again:   3, maxPages: 3,
+		},
+		// The answer leads through the cursors that the walk already used.
+		"recovers_through_the_same_cursors": {
+			replies: []WorkflowFleetPage{first, page("c1", unknown(2)), page("c2"), page("", ready(3, "a")),
+				page("c1", ready(2, "a")), page("c2"), page("", ready(3, "a"))},
+			visited:  []WorkflowFleetPage{first, page("c1", ready(2, "a")), page("c2"), page("", ready(3, "a"))},
+			again:    4,
+			maxPages: 9,
+		},
 		"budget_ends_on_the_org_that_did_not_answer": {
 			replies:  []WorkflowFleetPage{first, page("c1", unknown(2)), page("", ready(3, "a")), page("d1", unknown(2))},
 			visited:  []WorkflowFleetPage{first, page("c1", unknown(2))},
@@ -711,9 +727,11 @@ func TestWorkflowFleetToken(t *testing.T) {
 		perms []string
 		scope url.Values
 	}{
-		"user_key":         {uid: "user", scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
-		"user_key_limited": {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {"workflow_policy.get"}}},
-		"org_key":          {scope: url.Values{"oid": {testOID}}},
+		"user_key": {uid: "user", scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
+		// An empty list is no limit, for the fleet as for every other call.
+		"user_key_empty_perms": {uid: "user", perms: []string{}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {""}}},
+		"user_key_limited":     {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {"workflow_policy.get"}}},
+		"org_key":              {scope: url.Values{"oid": {testOID}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var exchanged []url.Values
@@ -764,15 +782,13 @@ func TestWorkflowFleetToken(t *testing.T) {
 // The permission limit cannot travel in a fleet token, so a client without the
 // permission is refused before it gets one.
 func TestWorkflowFleetTokenKeepsPermissionLimit(t *testing.T) {
-	for _, perms := range [][]string{{}, {"workflow.get"}} {
-		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
-			t.Errorf("unexpected request to %s", r.URL)
-			return workflowResponse(500, "{}")
-		})
-		org.client.options.APIKey, org.client.options.UID, org.client.options.Permissions = "key", "user", perms
-		_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
-		require.Equal(t, "denied", WorkflowErrorCode(e), perms)
-	}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request to %s", r.URL)
+		return workflowResponse(500, "{}")
+	})
+	org.client.options.APIKey, org.client.options.UID, org.client.options.Permissions = "key", "user", []string{"workflow.get"}
+	_, e := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+	require.Equal(t, "denied", WorkflowErrorCode(e))
 }
 
 // The generic client replaces its JWT while Workflows calls run. The race
@@ -869,8 +885,12 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		Value map[string]any `json:"value"`
 	}
 	var vectors struct {
-		Tables map[string]WorkflowTable `json:"tables"`
-		Cases  []struct {
+		Tables  map[string]WorkflowTable `json:"tables"`
+		Columns struct {
+			Accept []string `json:"accept"`
+			Refuse []string `json:"refuse"`
+		} `json:"columns"`
+		Cases []struct {
 			ID      string                       `json:"id"`
 			Initial map[string]map[string]record `json:"initial"`
 			Steps   []struct {
@@ -887,6 +907,14 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		} `json:"cases"`
 	}
 	require.NoError(t, json.Unmarshal(wf.TableVectorsJSON(), &vectors))
+	require.NotEmpty(t, vectors.Columns.Accept)
+	require.NotEmpty(t, vectors.Columns.Refuse)
+	for _, name := range vectors.Columns.Accept {
+		require.NoError(t, ValidateWorkflowTable(WorkflowTable{Columns: map[string]string{name: "string"}}), name)
+	}
+	for _, name := range vectors.Columns.Refuse {
+		require.Error(t, ValidateWorkflowTable(WorkflowTable{Columns: map[string]string{name: "string"}}), name)
+	}
 	accepted, refused := 0, 0
 	for _, tc := range vectors.Cases {
 		for _, tables := range []map[string]map[string]record{tc.Initial, tc.Final.Records} {
@@ -908,7 +936,8 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 				}
 			}
 			// The other refused steps have valid rows and break another rule.
-			if tc.ID == "schema_errors" && rows > 0 {
+			badRow := slices.Contains([]string{"schema_errors", "real_text_values", "typed_columns"}, tc.ID)
+			if badRow && step.Error != "" && rows > 0 {
 				require.Equal(t, 1, bad, "%s/%d", tc.ID, i)
 				refused++
 			} else {
@@ -918,7 +947,7 @@ func TestWorkflowTableRowVectors(t *testing.T) {
 		}
 	}
 	require.Positive(t, accepted)
-	require.GreaterOrEqual(t, refused, 3)
+	require.GreaterOrEqual(t, refused, 14)
 }
 
 // readSysMtd is the system metadata of a record as the service returns it,

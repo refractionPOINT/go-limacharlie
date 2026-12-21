@@ -180,13 +180,16 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 // call returns a retryable WorkflowError (code "unavailable", reason
 // "SITE_UNAVAILABLE"): resume later with that page's Cursor. When the service
 // moves on to other orgs before that, the org is asked for once more from
-// where it stopped, and visit sees it as unknown only if it still does not
-// answer.
+// where it stopped, and visit sees it as unknown unless that request shows
+// that it answered.
+//
+// Each unreachable org can cost a wait and extra requests. For a walk of many
+// orgs leave in.Limit at its default: a small limit spreads the unreachable
+// orgs over many pages, which is slow and uses up the API's request quota.
 func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in WorkflowFleetRequest, maxPages int, visit func(*WorkflowFleetPage) error) error {
 	if visit == nil || maxPages < 1 || maxPages > 10000 {
 		return ErrWorkflowRequest
 	}
-	seen := map[string]bool{}
 	pages := 0 // the pages of the walk, without those that are asked for again
 	show := func(page *WorkflowFleetPage) error {
 		if pages == maxPages {
@@ -200,10 +203,6 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 	var held *WorkflowFleetPage
 	tries := 0
 	for pages < maxPages {
-		if seen[in.Cursor] {
-			return ErrWorkflowIncomplete
-		}
-		seen[in.Cursor] = true
 		page, err := org.WorkflowFleetActivations(ctx, in)
 		if err != nil {
 			return err
@@ -223,17 +222,18 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 			if err != nil {
 				return err
 			}
-			switch answer.retries(again) {
-			case held.Items[0].OID:
+			switch oid := answer.retries(again); {
+			case oid == "":
+				// The answer covers everything after the held org's cursor, so
+				// it replaces the page. It may lead to a cursor used before.
+				page = answer
+			case oid <= held.Items[0].OID:
+				// The org itself, or one before it when the cursor points
+				// there: nothing says that the held org has answered.
 				held.Cursor = in.Cursor
 				if err := show(held); err != nil {
 					return err
 				}
-			case "":
-				// The answer covers everything after the held org's cursor, so
-				// it replaces the page. It may lead to a cursor seen before.
-				page = answer
-				delete(seen, page.Cursor)
 			}
 			held = nil
 		}
