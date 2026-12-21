@@ -86,7 +86,7 @@ func readRuns(ctx context.Context, org *lc.Organization, release string) error {
 The page helpers follow opaque cursors through short or empty pages. They
 return an error on cycles, incomplete results or exhaustion of the caller's
 page budget. Each request has a deadline and one attempt, including 401,
-429 and 5xx responses. API-key clients keep a separate Workflows token
+429 and 5xx responses. Only `Publish` repeats a request: its polls of the build. API-key clients keep a separate Workflows token
 cache. A 401 invalidates the matching token for the next explicit call.
 JWT-only clients must supply a fresh credential when it expires.
 Use `errors.As` with `*lc.WorkflowError` for status and retry information.
@@ -121,6 +121,8 @@ An inconsistent create response leaves the outcome unknown.
    key and bytes. Server verification is required even for existing slots.
    On a lost compile reply, `WorkflowError.BuildRequest` holds the exact
    request for an explicit `WorkflowCompileProject` retry.
+   When the wait ends with `unavailable` or `context.DeadlineExceeded`, the
+   build goes on: call `WorkflowGetBuild` with the returned `BuildID`.
 3. To render records offline, `lc.PackageSHA256(entries)` takes
    `[]wf.SourceEntry` with the size and SHA-256 of every input. Include each
    source path, then separate entries with empty paths for project, lock,
