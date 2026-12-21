@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "36e4bca12ab986f62803b8bf067aa078fc500fd0028608bffabe6c4060f7ff27", "vectors": "be0ad49fc6fa149e6f862893f43d2df46b52ae4d81cc4b36531697e7e224e60f"}
+	hashes := map[string]string{"schema": "50431da2d68a62ee26f5d3e582650c8d9500f50d5c1a6133e76ec586f2f8d221", "vectors": "109c178bfed70bbfb7d417d8357424b223ed00abc10de3913eccc9c3ff99f5f4"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -42,7 +42,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 58, count)
+	require.Equal(t, 65, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)
@@ -64,7 +64,7 @@ func TestWorkflowRefusalsPathsAndErrors(t *testing.T) {
 	require.ErrorIs(t, e, ErrWorkflowRequest)
 	_, e = org.WorkflowCreateReadSession(ctx, wf.CreateReadSessionRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, IdempotencyKey: "k"})
 	require.ErrorIs(t, e, ErrWorkflowRequest)
-	_, e = org.WorkflowStartRun(ctx, wf.StartRunRequest{Workflow: "demo", Inputs: wf.Object{"a": strings.Repeat("a", 65536)}, IdempotencyKey: "k"})
+	_, e = org.WorkflowStartRun(ctx, wf.StartRunRequest{Workflow: "demo", Inputs: wf.Object{"a": strings.Repeat("a", int(wf.DefaultCatalog().Limits["input_bytes"]))}, IdempotencyKey: "k"})
 	require.ErrorIs(t, e, ErrWorkflowRequest)
 	require.Zero(t, calls)
 	start := wf.StartRunRequest{Workflow: "demo", Inputs: wf.Object{}, IdempotencyKey: "k"}
@@ -111,7 +111,7 @@ func TestWorkflowWebhookAndGraph(t *testing.T) {
 		require.Equal(t, "/v1/workflows/"+testOID+"/webhooks/triage", r.URL.Path)
 		raw, _ := io.ReadAll(r.Body)
 		require.Equal(t, body, raw)
-		require.Equal(t, WorkflowWebhookSignature(secret, 42, testOID, "triage", "delivery", body), r.Header.Get("X-Workflow-Signature"))
+		require.Equal(t, WorkflowWebhookSignature(secret, 42, testOID, "triage", "delivery", WorkflowWebhookKeyed{}, body), r.Header.Get("X-Workflow-Signature"))
 		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact})
 	})
 	_, e := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "delivery", Timestamp: time.Unix(42, 0), Secret: secret, Body: body, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
@@ -144,7 +144,7 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 	_, _, _, digest := testSourceInventory(t, b)
 	id, e := wf.Digest(b.Manifest)
 	require.NoError(t, e)
-	require.Equal(t, "6bdab4191a53662b86488747019c0ae1be1fe0df71332048889cc144da6dbfb4", id)
+	require.Equal(t, "6ef8ea4c204183d7d6516a223082bc17e1700ce86060ebbf7d24a32836fd816a", id)
 	var mu sync.Mutex
 	uploaded := map[string][]byte{}
 	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

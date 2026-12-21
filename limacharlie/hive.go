@@ -542,10 +542,10 @@ func compressedHiveData(data Dict) (string, error) {
 // Add and Update (single false) keep the client's usual retries, and return
 // the acknowledgement as the API gave it. Both can carry an etag (Update
 // always sends the one it read; Add sends HiveArgs.ETag, as UpdateTx does).
-// When such a write was sent again after an attempt whose outcome is unknown
-// (a transport error or a 5xx) and the API answers ETAG_MISMATCH, the earlier
-// attempt may be the one that changed the etag: the error is then
-// ErrHiveWriteOutcomeUnknown, wrapping the API's answer.
+// When such a write was sent again after an attempt whose answer was lost or
+// unreadable (any failure but a 401 or 429) and the API answers
+// ETAG_MISMATCH, the earlier attempt may be the one that changed the etag:
+// the error is then ErrHiveWriteOutcomeUnknown, wrapping the API's answer.
 //
 // Sync's conditional writes (single true) are sent once (only a 401 or 429 is
 // retried), and their acknowledgement must be a complete receipt for this
@@ -562,7 +562,7 @@ func (h *HiveClient) set(args HiveArgs, target string, form Dict, single bool) (
 	if err := h.Organization.client.reliableRequest(context.Background(), http.MethodPost,
 		fmt.Sprintf("hive/%s/%s/%s/%s", args.HiveName, args.PartitionKey, url.PathEscape(args.Key), target), req); err != nil {
 		if retried && isEtagMismatch(err) {
-			return nil, fmt.Errorf("%w: a write sent again after an unanswered attempt got: %w", ErrHiveWriteOutcomeUnknown, err)
+			return nil, fmt.Errorf("%w: a write sent again after an attempt with a lost or unreadable answer got: %w", ErrHiveWriteOutcomeUnknown, err)
 		}
 		return nil, err
 	}
@@ -592,7 +592,8 @@ func (h *HiveClient) set(args HiveArgs, target string, form Dict, single bool) (
 
 // ErrHiveWriteOutcomeUnknown means a write may or may not have been applied:
 // a conditional write's acknowledgement was not a complete receipt, or a
-// write sent again after an unanswered attempt was refused for its etag.
+// write sent again after an attempt with a lost or unreadable answer (any
+// failure but a 401 or 429) was refused for its etag.
 // Read the record before deciding what to do.
 var ErrHiveWriteOutcomeUnknown = errors.New("hive write outcome unknown")
 

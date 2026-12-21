@@ -13,7 +13,9 @@ const SourceFormat = "limacharlie.workflow-source"
 
 // LiveControls are policy fields checked live at admission. They never change
 // the frozen release, so they are outside the intent digest.
-var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "owner", "monitor"}
+// Hive's sameWorkflowIntent uses the same list.
+var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "max_events_per_hour",
+	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "owner", "monitor"}
 
 // PackageID returns P, the portable source package ID: SHA-256 of
 // ["wf.source.v1", SourceFormat, entries] with entries sorted by role, path and
@@ -187,4 +189,17 @@ func emptyIntent(v any) bool {
 		return len(t) == 0
 	}
 	return v == nil
+}
+
+// TableRequestDigest identifies a table step's request in recorded evidence:
+// SHA-256 of ["lc.observation.table.v1", op, request], where op is
+// table_read or table_write and request is the step's evaluated `keys` or
+// `ops` argument. A replayed step uses the recorded result only when its
+// own request has the same digest.
+func TableRequestDigest(op string, request any) string {
+	d, e := Digest([]any{"lc.observation.table.v1", op, request})
+	if e != nil {
+		return ""
+	}
+	return d
 }

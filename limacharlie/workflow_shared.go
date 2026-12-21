@@ -28,7 +28,8 @@ import (
 //     the workflow.* permissions. Its content is data, never run.
 //   - workflow_table: the schema of a shared typed table a policy grants
 //     through Tables. It takes the workflow_policy.* permissions. Rows are
-//     read and changed with WorkflowSearchRecords and WorkflowChangeRecord.
+//     read with WorkflowSearchRecords and changed atomically with
+//     WorkflowChangeRecords.
 const (
 	// WorkflowConnectionHive holds shared connections.
 	WorkflowConnectionHive = "workflow_connection"
@@ -70,9 +71,14 @@ const (
 	// WorkflowMaxTableColumns bounds a workflow_table's columns.
 	WorkflowMaxTableColumns = 32
 	// WorkflowMinTableTTL and WorkflowMaxTableTTL bound a table's
-	// ttl_seconds, the longest a row may be kept.
-	WorkflowMinTableTTL = 60
-	WorkflowMaxTableTTL = 2592000
+	// ttl_seconds, the longest a record is kept after its last write (or
+	// its creation). WorkflowDefaultTableTTL applies when it is absent.
+	WorkflowMinTableTTL     = wf.TableMinTTLSeconds
+	WorkflowMaxTableTTL     = wf.TableMaxTTLSeconds
+	WorkflowDefaultTableTTL = wf.TableDefaultTTLSeconds
+	// WorkflowMaxTableRecords bounds max_records, which a never-expiring
+	// table (ttl_seconds 0) requires.
+	WorkflowMaxTableRecords = wf.TableMaxRecords
 )
 
 // WorkflowSharedConnection is a workflow_connection record: a connection as
@@ -107,15 +113,16 @@ type WorkflowTests struct {
 	SuiteSHA256    string `json:"suite_sha256"`
 }
 
-// WorkflowTable is a workflow_table record: a shared typed table's schema.
-type WorkflowTable struct {
-	// Columns maps a column slug to one of the WorkflowColumn* types (1 to
-	// WorkflowMaxTableColumns).
-	Columns map[string]string `json:"columns"`
-	// TTLSeconds is how long a row may be kept (60 to 2592000). A put asks
-	// for at most this.
-	TTLSeconds int `json:"ttl_seconds"`
-}
+// WorkflowTable is a workflow_table record: a shared typed table's schema
+// and retention, the contract's type. Columns maps a column slug to one of
+// the WorkflowColumn* types (1 to WorkflowMaxTableColumns); a record may
+// leave any column out, and present columns are typed. TtlSeconds is how long
+// a record is kept: nil for the default (WorkflowDefaultTableTTL, 7 days), 0
+// to never expire (then MaxRecords, 1 to WorkflowMaxTableRecords, is
+// required) or WorkflowMinTableTTL to WorkflowMaxTableTTL; a write may ask
+// for less, never more. TtlFrom is "write" (the default: each write restarts
+// the TTL) or "create".
+type WorkflowTable = wf.WorkflowTable
 
 // WorkflowSharedRecord is a shared record as read, with its version.
 type WorkflowSharedRecord[T any] struct {
@@ -238,8 +245,22 @@ func ValidateWorkflowTable(t WorkflowTable) error {
 			return fmt.Errorf("columns.%s must be string, number, boolean, timestamp, detection, case or run", name)
 		}
 	}
-	if t.TTLSeconds < WorkflowMinTableTTL || t.TTLSeconds > WorkflowMaxTableTTL {
-		return fmt.Errorf("ttl_seconds must be %d to %d", WorkflowMinTableTTL, WorkflowMaxTableTTL)
+	if t.TtlSeconds != nil && *t.TtlSeconds != 0 && (*t.TtlSeconds < WorkflowMinTableTTL || *t.TtlSeconds > WorkflowMaxTableTTL) {
+		return fmt.Errorf("ttl_seconds must be 0 or %d to %d", WorkflowMinTableTTL, WorkflowMaxTableTTL)
+	}
+	never := t.TtlSeconds != nil && *t.TtlSeconds == 0
+	if never != (t.MaxRecords != 0) {
+		return fmt.Errorf("max_records is required when ttl_seconds is 0 and refused otherwise")
+	}
+	if t.MaxRecords > WorkflowMaxTableRecords {
+		return fmt.Errorf("max_records must be 1 to %d", WorkflowMaxTableRecords)
+	}
+	if t.TtlFrom != "" && t.TtlFrom != "write" && t.TtlFrom != "create" {
+		return fmt.Errorf("ttl_from must be write or create")
+	}
+	// The contract checks the same record, so the SDK and the service agree.
+	if raw, err := wf.Canonical(t); err != nil || wf.Validate("WorkflowTable", raw) != nil {
+		return fmt.Errorf("invalid workflow_table record")
 	}
 	return nil
 }
@@ -268,11 +289,12 @@ func workflowRowNumber(v any) bool {
 }
 
 // ValidateWorkflowTableRow checks a row's value against a table's schema:
-// all columns are required. Timestamps use RFC 3339, run IDs are SHA-256
-// digests, and detection and case references use the engine ID alphabet.
-// Errors name the column, never the value.
+// any column may be absent (even all of them), and every present column has
+// its type. Timestamps use RFC 3339, run IDs are SHA-256 digests, and
+// detection and case references use the engine ID alphabet. Errors name the
+// column, never the value.
 func ValidateWorkflowTableRow(t WorkflowTable, value map[string]any) error {
-	if b, e := wf.Canonical(value); e != nil || len(b) > 8192 || len(value) != len(t.Columns) || ValidateWorkflowTable(t) != nil {
+	if b, e := wf.Canonical(value); e != nil || value == nil || len(b) > 8192 || len(value) > len(t.Columns) || ValidateWorkflowTable(t) != nil {
 		return ErrWorkflowRequest
 	}
 	for col, v := range value {

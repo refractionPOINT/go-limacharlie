@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -49,5 +50,17 @@ func TestDigestVectors(t *testing.T) {
 	// A live control alone never changes intent; a grant does.
 	if v.PolicyIntent[0].IntentSHA256 != v.PolicyIntent[1].IntentSHA256 || v.PolicyIntent[0].IntentSHA256 == v.PolicyIntent[2].IntentSHA256 {
 		t.Fatal("intent normalization")
+	}
+	// inspect_step_values is a grant, not a live control.
+	if v.PolicyIntent[0].IntentSHA256 == v.PolicyIntent[4].IntentSHA256 {
+		t.Fatal("inspect_step_values dropped from intent")
+	}
+	// Every wave-2 live control is dropped from the intent digest.
+	var live map[string]any
+	mustJSON(v.PolicyIntent[1].Policy, &live)
+	for _, k := range []string{"max_events_per_hour", "max_events_per_source_hour", "queue", "source_orgs", "keep_releases"} {
+		if _, ok := live[k]; !ok || !slices.Contains(LiveControls, k) {
+			t.Fatal("live control vector", k)
+		}
 	}
 }

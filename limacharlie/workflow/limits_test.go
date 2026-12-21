@@ -44,6 +44,15 @@ func TestLimitsCanonicalRange(t *testing.T) {
 	if _, err := json.Marshal(Limits{CostMicros: "01", present: map[string]bool{"cost_micros": true}}); err == nil {
 		t.Fatal("01 encoded")
 	}
+	// A Limits built in code without a presence map is checked as well.
+	for _, l := range []Limits{{CostMicros: "01"}, {RunSeconds: 2592001}, {MaxActivityAttempts: 5}} {
+		if _, err := json.Marshal(l); err == nil {
+			t.Fatalf("%+v encoded", l)
+		}
+	}
+	if b, err := json.Marshal(Limits{RunSeconds: 60}); err != nil || string(b) != `{"run_seconds":60}` {
+		t.Fatal(string(b), err)
+	}
 	var l Limits
 	if err := json.Unmarshal([]byte(`{"run_seconds":60,"cost_micros":"5"}`), &l); err != nil || l.RunSeconds != 60 {
 		t.Fatal(l, err)

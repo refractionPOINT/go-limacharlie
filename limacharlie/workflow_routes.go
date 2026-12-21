@@ -31,9 +31,9 @@ func (org *Organization) WorkflowCatalog(ctx context.Context, in wf.CatalogReque
 	return workflowCall[wf.Catalog](ctx, org, "catalog", in)
 }
 
-// WorkflowChangeRecord sends POST /records/change once. Requires workflow_policy.get, workflow_policy.set.
-func (org *Organization) WorkflowChangeRecord(ctx context.Context, in wf.ChangeRecordRequest) (*wf.RecordChange, error) {
-	return workflowCall[wf.RecordChange](ctx, org, "change_record", in)
+// WorkflowChangeRecords sends POST /records/change once. Requires workflow_policy.get, workflow_policy.set.
+func (org *Organization) WorkflowChangeRecords(ctx context.Context, in wf.ChangeRecordsRequest) (*wf.RecordChanges, error) {
+	return workflowCall[wf.RecordChanges](ctx, org, "change_records", in)
 }
 
 // WorkflowCheckConnection sends POST /connections/check once. Requires workflow.get, workflow_policy.get, workflow.exec, workflow.evidence.get.
@@ -160,9 +160,19 @@ func (org *Organization) WorkflowGetExport(ctx context.Context, in wf.GetExportR
 	return workflowCall[wf.Export](ctx, org, "get_export", in)
 }
 
+// WorkflowGetHealth sends GET /health/{workflow} once. Requires workflow.run.get.
+func (org *Organization) WorkflowGetHealth(ctx context.Context, in wf.GetHealthRequest) (*wf.Health, error) {
+	return workflowCall[wf.Health](ctx, org, "get_health", in)
+}
+
 // WorkflowGetPackage sends GET /packages/{artifact_sha256} once. Requires workflow.get.
 func (org *Organization) WorkflowGetPackage(ctx context.Context, in wf.GetPackageRequest) (*wf.Artifact, error) {
 	return workflowCall[wf.Artifact](ctx, org, "get_package", in)
+}
+
+// WorkflowGetPlanView sends POST /packages/{artifact_sha256}/plan once. Requires workflow.get.
+func (org *Organization) WorkflowGetPlanView(ctx context.Context, in wf.GetPlanViewRequest) (*wf.PlanView, error) {
+	return workflowCall[wf.PlanView](ctx, org, "get_plan_view", in)
 }
 
 // WorkflowGetReadSession sends GET /reads/sessions/{session_id} once. Requires workflow.get, workflow_policy.get, workflow.exec, workflow.evidence.get.
@@ -218,9 +228,37 @@ func (org *Organization) WorkflowGetRunBudget(ctx context.Context, in wf.GetRunB
 	return workflowCall[wf.Budget](ctx, org, "get_run_budget", in)
 }
 
+// WorkflowGetRunGraph sends POST /runs/{run_id}/graph once. Requires workflow.run.get.
+func (org *Organization) WorkflowGetRunGraph(ctx context.Context, in wf.GetRunGraphRequest) (*wf.RunGraph, error) {
+	return workflowCall[wf.RunGraph](ctx, org, "get_run_graph", in)
+}
+
+// WorkflowGetRunGraphPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowGetRunGraphPages(ctx context.Context, in wf.GetRunGraphRequest, maxPages int, visit func(*wf.RunGraph) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowGetRunGraph(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowGetSchedule sends GET /schedules/{workflow} once. Requires workflow_policy.get.
 func (org *Organization) WorkflowGetSchedule(ctx context.Context, in wf.GetScheduleRequest) (*wf.ScheduleStatus, error) {
 	return workflowCall[wf.ScheduleStatus](ctx, org, "get_schedule", in)
+}
+
+// WorkflowGetStepIo sends POST /runs/{run_id}/jobs/{job_id}/io once. Requires workflow.run.get, workflow.evidence.get.
+func (org *Organization) WorkflowGetStepIo(ctx context.Context, in wf.GetStepIoRequest) (*wf.StepIO, error) {
+	return workflowCall[wf.StepIO](ctx, org, "get_step_io", in)
 }
 
 // WorkflowInspectRun sends POST /runs/{run_id}/inspect once. Requires workflow.run.get, workflow_policy.get, workflow.evidence.get.
@@ -265,6 +303,29 @@ func (org *Organization) WorkflowListEventsPages(ctx context.Context, in wf.List
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListEvents(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
+// WorkflowListHealth sends POST /health/search once. Requires workflow.run.get.
+func (org *Organization) WorkflowListHealth(ctx context.Context, in wf.ListHealthRequest) (*wf.HealthPage, error) {
+	return workflowCall[wf.HealthPage](ctx, org, "list_health", in)
+}
+
+// WorkflowListHealthPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListHealthPages(ctx context.Context, in wf.ListHealthRequest, maxPages int, visit func(*wf.HealthPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListHealth(ctx, in)
 		if err != nil {
 			return "", err
 		}
@@ -334,6 +395,52 @@ func (org *Organization) WorkflowListObligationsPages(ctx context.Context, in wf
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowListObligations(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
+// WorkflowListQueue sends POST /queues/search once. Requires workflow.run.get.
+func (org *Organization) WorkflowListQueue(ctx context.Context, in wf.ListQueueRequest) (*wf.QueuePage, error) {
+	return workflowCall[wf.QueuePage](ctx, org, "list_queue", in)
+}
+
+// WorkflowListQueuePages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListQueuePages(ctx context.Context, in wf.ListQueueRequest, maxPages int, visit func(*wf.QueuePage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListQueue(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
+// WorkflowListReleaseHistory sends POST /releases/history once. Requires workflow_policy.get.
+func (org *Organization) WorkflowListReleaseHistory(ctx context.Context, in wf.ListReleaseHistoryRequest) (*wf.ReleaseHistoryPage, error) {
+	return workflowCall[wf.ReleaseHistoryPage](ctx, org, "list_release_history", in)
+}
+
+// WorkflowListReleaseHistoryPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListReleaseHistoryPages(ctx context.Context, in wf.ListReleaseHistoryRequest, maxPages int, visit func(*wf.ReleaseHistoryPage) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListReleaseHistory(ctx, in)
 		if err != nil {
 			return "", err
 		}

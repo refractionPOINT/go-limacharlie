@@ -24,7 +24,17 @@ import (
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
-const WorkflowMaxRequestBytes = 1 << 20
+const (
+	WorkflowMaxRequestBytes = 1 << 20
+	// WorkflowMaxValueBytes bounds a signal's or a callback's value
+	// (canonical JSON).
+	WorkflowMaxValueBytes = 64 << 10
+	// WorkflowMaxKeyedInputBytes bounds the inputs of a keyed start
+	// (canonical JSON), so the event always fits the run's queue. An unkeyed
+	// start takes up to the catalog's input_bytes.
+	WorkflowMaxKeyedInputBytes = 16 << 10
+)
+
 const workflowTimeout = 40 * time.Second
 
 var (
@@ -227,6 +237,9 @@ func workflowLimit(response string) int64 {
 		return 384 << 10
 	case "Inspection", "ApprovalDetail", "Sample":
 		return 128 << 10
+	case "PlanView":
+		// A plan view is one JSON of at most 4 MiB.
+		return 4 << 20
 	case "Receipt", "Delivery", "Budget", "Fence", "Probe", "Usage", "Export", "Capture", "ScheduleStatus", "ReadSession", "Operations":
 		return 16 << 10
 	case "Hive":
@@ -349,13 +362,8 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	if b, ok := m["consent"]; ok && b != true {
 		return false
 	}
-	for _, k := range []string{"inputs", "value"} {
-		if v, ok := m[k]; ok {
-			b, _ := wf.Canonical(v)
-			if len(b) > 65536 {
-				return false
-			}
-		}
+	if !workflowFits(m["inputs"], workflowLimits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
+		return false
 	}
 	switch v := in.(type) {
 	case wf.TestPackageRequest:
@@ -380,17 +388,32 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		}
 		_, err := workflowInventory(v.Files)
 		return err == nil
-	case wf.ChangeRecordRequest:
-		if v.Etag != "" && !workflowSHA256Re.MatchString(v.Etag) {
-			return false
+	case wf.ChangeRecordsRequest:
+		// The contract checks the batch's cross-field rules. A value holds
+		// named, non-null scalar columns (or none), as a stored record does.
+		ops, _ := m["ops"].([]any)
+		for _, x := range ops {
+			op, _ := x.(wf.Object)
+			if value, ok := op["value"]; ok && !workflowScalars(value, true) {
+				return false
+			}
 		}
-		if v.Action == "delete" {
-			return v.Etag != "" && m["value"] == nil
+	case wf.StartWebhookRunRequest:
+		if v.Key == "" {
+			return true
 		}
-		return workflowScalars(m["value"], true)
-
+		inputs, err := wf.Parse([]byte(v.Body))
+		return err == nil && workflowWebhookKey(v.Key) && workflowFits(inputs, WorkflowMaxKeyedInputBytes)
+	case wf.StartRunRequest:
+		return v.Key == "" || workflowText(v.Key, 256) && workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
 	}
 	return true
+}
+
+// workflowFits reports whether v's canonical JSON is at most limit bytes.
+func workflowFits(v any, limit uint64) bool {
+	b, err := wf.Canonical(v)
+	return err == nil && uint64(len(b)) <= limit
 }
 
 func workflowCall[T any](ctx context.Context, org *Organization, op string, in any) (*T, error) {
@@ -434,6 +457,15 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		headers.Set("X-Workflow-Timestamp", h.Timestamp)
 		headers.Set("X-Workflow-Id", h.ID)
 		headers.Set("X-Workflow-Signature", h.Signature)
+		if h.Key != "" {
+			headers.Set("X-Workflow-Key", h.Key)
+		}
+		if h.DelaySeconds != 0 {
+			headers.Set("X-Workflow-Delay", strconv.FormatUint(h.DelaySeconds, 10))
+		}
+		if h.Flush {
+			headers.Set("X-Workflow-Flush", "1")
+		}
 	case r.Method == http.MethodGet:
 		raw = nil
 		if len(body) > 0 {
@@ -472,7 +504,7 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 
 func workflowScalars(x any, table bool) bool {
 	m, ok := x.(wf.Object)
-	if !ok || len(m) > 64 || table && (len(m) == 0 || len(m) > 32) {
+	if !ok || len(m) > 64 || table && len(m) > 32 {
 		return false
 	}
 	for k, v := range m {
@@ -542,7 +574,12 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	}
 	if rows, ok := out["items"].([]any); ok {
 		limit, _ := m["limit"].(float64)
-		if len(rows) > 100 || limit > 0 && len(rows) > int(limit) {
+		// A run graph page holds up to one plan's nodes (512); other pages 100.
+		maxRows := 100
+		if _, graph := result.(*wf.RunGraph); graph {
+			maxRows = 512
+		}
+		if len(rows) > maxRows || limit > 0 && len(rows) > int(limit) {
 			return false
 		}
 		for _, row := range rows {
@@ -627,6 +664,17 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return op == "get_read_session" || op == "close_read_session" && v.State == "closed" && workflowSuccessor(m["expected_revision"], v.Revision) || op == "create_read_session" && v.State == "open"
 	case *wf.Sample:
 		return wf.ValidSample(*v)
+	case *wf.StepIO:
+		// Values travel only when the engine says they are available.
+		return v.Available || len(v.Input) == 0 && len(v.Output) == 0 && !v.InputTruncated && !v.OutputTruncated
+	case *wf.ReleaseHistoryPage:
+		for i, item := range v.Items {
+			raw, _ := out["items"].([]any)[i].(wf.Object)
+			policy, _ := raw["policy"].(wf.Object)
+			if item.Policy["package_sha256"] != item.PackageSHA256 || item.Policy["profile"] != item.Profile || !workflowPolicyRefs(policy, oid) {
+				return false
+			}
+		}
 	case *wf.Inspection, *wf.ApprovalDetail:
 		return workflowScalars(out["fields"], false)
 	}

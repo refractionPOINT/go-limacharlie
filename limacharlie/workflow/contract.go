@@ -433,8 +433,23 @@ func (d *shape) check(v any, p string) error {
 // Full resolver results have relationships between fields that the scalar
 // schema cannot express. Recorded projections are validated separately.
 func validateModel(name string, v any) error {
-	if err := definitions[name].check(v, ""); err != nil || name != "EntityResult" {
+	if err := definitions[name].check(v, ""); err != nil {
 		return err
+	}
+	switch name {
+	case "StartRunRequest", "StartDrRunRequest":
+		obj := v.(Object)
+		if obj["delay_seconds"] != nil && obj["start_at_ms"] != nil {
+			return fmt.Errorf("%w at /start_at_ms", Invalid)
+		}
+		return nil
+	case "ChangeRecordsRequest":
+		return validRecordOps(v.(Object)["ops"].([]any))
+	case "WorkflowTable":
+		return validTable(v.(Object))
+	case "EntityResult":
+	default:
+		return nil
 	}
 	obj := v.(Object)
 	matches := obj["match_count"].(float64)
@@ -444,6 +459,71 @@ func validateModel(name string, v any) error {
 	resolved := obj["index_ready"] == true && matches == 1
 	if (obj["entity_id"] != "") != resolved || (obj["confidence"] != "none") != resolved || !resolved && obj["approximate"] == true {
 		return Invalid
+	}
+	return nil
+}
+
+// MaxRecordTables bounds the distinct tables of one atomic record batch.
+const MaxRecordTables = 4
+
+// validRecordOps applies the cross-field rules of an atomic record batch:
+// put and merge carry value; incr carries column and by; delete carries
+// neither and no TTL; if_etag and if_absent exclude each other; at most
+// MaxRecordTables tables; each (table, key) at most once.
+func validRecordOps(ops []any) error {
+	tables := map[any]bool{}
+	keys := map[[2]any]bool{}
+	for i, x := range ops {
+		op := x.(Object)
+		bad := fmt.Errorf("%w at /ops/%d", Invalid, i)
+		_, value := op["value"]
+		_, column := op["column"]
+		_, by := op["by"]
+		_, ttl := op["ttl_seconds"]
+		switch op["op"] {
+		case "put", "merge":
+			if !value || column || by {
+				return bad
+			}
+		case "incr":
+			if value || !column || !by {
+				return bad
+			}
+		case "delete":
+			if value || column || by || ttl {
+				return bad
+			}
+		}
+		if _, etag := op["if_etag"]; etag && op["if_absent"] != nil {
+			return bad
+		}
+		k := [2]any{op["table"], op["key"]}
+		if keys[k] {
+			return bad
+		}
+		keys[k], tables[op["table"]] = true, true
+	}
+	if len(tables) > MaxRecordTables {
+		return fmt.Errorf("%w at /ops", Invalid)
+	}
+	return nil
+}
+
+// Table TTL bounds shared by Hive and the engine (contract/README.md).
+const (
+	TableDefaultTTLSeconds = 604800
+	TableMinTTLSeconds     = 60
+	TableMaxTTLSeconds     = 31536000
+	TableMaxRecords        = 10000
+)
+
+// validTable: ttl_seconds is 0 or 60..31536000 (absent means the default);
+// 0 (never expires) requires max_records, which is refused otherwise.
+func validTable(t Object) error {
+	ttl, set := t["ttl_seconds"].(float64)
+	_, bounded := t["max_records"]
+	if set && ttl > 0 && ttl < TableMinTTLSeconds || (set && ttl == 0) != bounded {
+		return fmt.Errorf("%w at /ttl_seconds", Invalid)
 	}
 	return nil
 }
@@ -515,8 +595,15 @@ func encodeFields(v any, present map[string]bool) ([]byte, error) {
 //go:embed testdata/vectors.json
 var vectors []byte
 
+//go:embed testdata/table_vectors.json
+var tableVectors []byte
+
 func SchemaJSON() []byte  { return bytes.Clone(schema) }
 func VectorsJSON() []byte { return bytes.Clone(vectors) }
+
+// TableVectorsJSON returns the shared table conformance vectors (see
+// table_vectors.py for the format and the rules they pin).
+func TableVectorsJSON() []byte { return bytes.Clone(tableVectors) }
 
 var internalRoutes = Routes()
 

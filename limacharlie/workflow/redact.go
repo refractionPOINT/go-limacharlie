@@ -11,9 +11,11 @@ func (ApprovalDetail) Format(s fmt.State, _ rune)     { fmt.Fprint(s, "ApprovalD
 func (Sample) Format(s fmt.State, _ rune)             { fmt.Fprint(s, "Sample(redacted)") }
 func (PreviewReadRequest) Format(s fmt.State, _ rune) { fmt.Fprint(s, "PreviewReadRequest(redacted)") }
 func (DraftReadRequest) Format(s fmt.State, _ rune)   { fmt.Fprint(s, "DraftReadRequest(redacted)") }
-func (ChangeRecordRequest) Format(s fmt.State, _ rune) {
-	fmt.Fprint(s, "ChangeRecordRequest(redacted)")
+func (ChangeRecordsRequest) Format(s fmt.State, _ rune) {
+	fmt.Fprint(s, "ChangeRecordsRequest(redacted)")
 }
+func (RecordChanges) Format(s fmt.State, _ rune)   { fmt.Fprint(s, "RecordChanges(redacted)") }
+func (StepIO) Format(s fmt.State, _ rune)          { fmt.Fprint(s, "StepIO(redacted)") }
 func (StartRunRequest) Format(s fmt.State, _ rune) { fmt.Fprint(s, "StartRunRequest(redacted)") }
 func (StartWebhookRunRequest) Format(s fmt.State, _ rune) {
 	fmt.Fprint(s, "StartWebhookRunRequest(redacted)")

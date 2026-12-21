@@ -20,7 +20,7 @@ var limitMax = map[string]uint64{
 	"max_activity_attempts":  4,
 }
 
-// checkPresent refuses a present limit outside its range. Integer limits run
+// checkPresent refuses a present or nonzero limit outside its range. Integer limits run
 // from 1 to their maximum; decimal-string limits are canonical ("1", not "0"
 // or "01") and at most math.MaxInt64: the rule Hive and the Python SDK apply.
 // A zero would otherwise vanish on encoding (omitempty) and read as "no
@@ -34,10 +34,12 @@ func (v Limits) checkPresent() error {
 			continue
 		}
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if !v.present[name] {
+		field := rv.Field(i)
+		// A Limits built in code has no presence map: a nonzero field is set.
+		if !v.present[name] && field.IsZero() {
 			continue
 		}
-		switch field := rv.Field(i); field.Kind() {
+		switch field.Kind() {
 		case reflect.Uint64:
 			maximum, ok := limitMax[name]
 			if !ok {
