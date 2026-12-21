@@ -29,7 +29,8 @@ func TestWorkflowPreviewRevocation(t *testing.T) {
 		"no generation":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Generation = "" }, false},
 		"more than the limit":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items = append(v.Items, v.Items[0]) }, false},
 		"generation of a record":  {"connection", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
-		"not the name of a child": {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].Workflow = "a b" }, false},
+		"not a workflow name":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].Workflow = "a b" }, false},
+		"not the name of a child": {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].ViaChild = "a b" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reply := good
@@ -69,7 +70,7 @@ func TestWorkflowListRevocations(t *testing.T) {
 		require.NoError(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{item(reason)}}), reason)
 	}
 	for _, reason := range []string{"", strings.Repeat("é", 129)} {
-		require.Error(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{item(reason)}}))
+		require.Equal(t, "invalid_response", WorkflowErrorCode(list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{item(reason)}})))
 	}
 	// Everywhere else a reason is a code.
 	require.False(t, workflowEcho(nil, wf.Object{"reason": "Token leaked, rotating"}))
@@ -78,8 +79,29 @@ func TestWorkflowListRevocations(t *testing.T) {
 	require.NoError(t, list(wf.ListRevocationsRequest{Selector: "workflow", Value: "triage", Limit: 1}, page))
 	require.NoError(t, list(wf.ListRevocationsRequest{Cursor: "before"}, wf.RevocationPage{Items: []wf.Revocation{}, Cursor: "next"}))
 	require.NoError(t, list(wf.ListRevocationsRequest{}, wf.RevocationPage{Items: []wf.Revocation{}}))
-	require.Error(t, list(wf.ListRevocationsRequest{Selector: "workflow", Value: "other"}, page))
-	require.Error(t, list(wf.ListRevocationsRequest{Selector: "org"}, page))
+	require.Equal(t, "invalid_response", WorkflowErrorCode(list(wf.ListRevocationsRequest{Selector: "workflow", Value: "other"}, page)))
+	require.Equal(t, "invalid_response", WorkflowErrorCode(list(wf.ListRevocationsRequest{Selector: "org"}, page)))
+}
+
+func TestWorkflowRevocationReasonTooLongIsNotSent(t *testing.T) {
+	sent := 0
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		sent++
+		return workflowResponse(200, wf.Fence{RevocationID: strings.Repeat("a", 64), Generation: "1", Denied: sent == 1})
+	})
+	revoke := wf.RevokeRequest{Selector: "workflow", Value: "triage", Reason: strings.Repeat("é", 129), ExpectedGeneration: "0", IdempotencyKey: "one"}
+	_, err := org.WorkflowRevoke(t.Context(), revoke)
+	require.Error(t, err)
+	clear := wf.ClearRevocationRequest{RevocationID: strings.Repeat("a", 64), Reason: revoke.Reason, ExpectedGeneration: "0", IdempotencyKey: "one"}
+	_, err = org.WorkflowClearRevocation(t.Context(), clear)
+	require.Error(t, err)
+	require.Zero(t, sent)
+	revoke.Reason, clear.Reason = strings.Repeat("é", 128), strings.Repeat("é", 128)
+	_, err = org.WorkflowRevoke(t.Context(), revoke)
+	require.NoError(t, err)
+	_, err = org.WorkflowClearRevocation(t.Context(), clear)
+	require.NoError(t, err)
+	require.Equal(t, 2, sent)
 }
 
 func TestWorkflowListReplays(t *testing.T) {
@@ -112,4 +134,15 @@ func TestWorkflowListReplays(t *testing.T) {
 		_, err := org.WorkflowListReplays(t.Context(), in)
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}
+}
+
+func TestWorkflowHealthSaysSinceWhenItCounts(t *testing.T) {
+	health := wf.Health{
+		Workflow: "triage", Active: "0", Waiting: "0", PendingKeys: "0", QueuedEvents: "0", CountedSinceMS: 1797872400000,
+		StartsLastHour: "1", EventsLastHour: "1", FailuresLastHour: "0", RefusalsLastHour: map[string]string{}, State: "ok", Alerts: []string{},
+	}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, health) })
+	got, err := org.WorkflowGetHealth(t.Context(), wf.GetHealthRequest{Workflow: "triage"})
+	require.NoError(t, err)
+	require.Equal(t, health, *got)
 }

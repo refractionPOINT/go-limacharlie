@@ -528,11 +528,17 @@ func workflowText(s string, limit int) bool {
 
 func workflowID(s string) bool { return s != "." && s != ".." && workflowIDRe.MatchString(s) }
 
+// workflowRevocationReasonBytes is the service's bound on the reason of revoke and clear_revocation.
+const workflowRevocationReasonBytes = 256
+
 func workflowRequestOK(oid string, m wf.Object, in any) bool {
-	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "reason", "operation", "state"} {
+	for _, k := range []string{"workflow", "period", "idempotency_key", "delivery_id", "correlation", "build_id", "upload_id", "runtime_id", "policy_etag", "operation", "state"} {
 		if s, ok := m[k].(string); ok && !workflowText(s, 512) {
 			return false
 		}
+	}
+	if s, ok := m["reason"].(string); ok && !workflowText(s, workflowRevocationReasonBytes) {
+		return false
 	}
 	if s, ok := m["workflow"].(string); ok && !ValidWorkflowName(s) {
 		return false
@@ -810,8 +816,10 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 			if op == "list_revocations" {
-				// The reason is what a person wrote with the revocation, not a code.
-				if reason, _ := item["reason"].(string); reason == "" || len(reason) > 256 {
+				// The reason is what a person wrote with the revocation, not a code. The service
+				// checks only its length, so refusing its characters here would hide every other
+				// revocation on the page. Escape it before printing it to a terminal.
+				if reason, _ := item["reason"].(string); reason == "" || len(reason) > workflowRevocationReasonBytes {
 					return false
 				}
 				item = maps.Clone(item)
@@ -842,6 +850,11 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	}
 	switch v := result.(type) {
 	case *wf.RevocationPreview:
+		for _, item := range v.Items {
+			if item.ViaChild != "" && !ValidWorkflowName(item.ViaChild) {
+				return false
+			}
+		}
 		// Only a revocation has a generation, and a connection cannot have one.
 		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == (v.Selector == "connection")
 	case *wf.RunHealthPage:
