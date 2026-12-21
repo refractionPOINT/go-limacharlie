@@ -86,7 +86,9 @@ func (org *Organization) WorkflowRollback(ctx context.Context, workflow string, 
 }
 
 // workflowHistoryEntry finds the target in the newest-first release history.
-// Back counts from the live entry, which must be the newest one.
+// Back counts from the live entry. Without one (the policy is disabled, or its
+// selection is not live yet) there is nothing to count from, so only a
+// ReleaseSHA256 can be found.
 func (org *Organization) workflowHistoryEntry(ctx context.Context, workflow string, to WorkflowRollbackTarget) (*wf.ReleaseHistoryEntry, error) {
 	var found *wf.ReleaseHistoryEntry
 	index, live := 0, -1

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -283,5 +284,50 @@ func TestFleetRequestCursor(t *testing.T) {
 		if e := Validate("FleetActivationStatusRequest", []byte(b)); (e == nil) != ok {
 			t.Fatal(b, e)
 		}
+	}
+}
+
+// Recorded table observations: the request digest matches the independent
+// Python implementation, the observation validates, and the result is the
+// step's exact read items or RecordChanges.
+func TestTableObservationVectors(t *testing.T) {
+	var v struct {
+		TableObservation []struct {
+			Request     json.RawMessage
+			Observation json.RawMessage
+		} `json:"table_observation"`
+	}
+	mustJSON(VectorsJSON(), &v)
+	if len(v.TableObservation) != 3 {
+		t.Fatal("missing table observation vectors")
+	}
+	for _, x := range v.TableObservation {
+		if e := Validate("Observation", x.Observation); e != nil {
+			t.Fatal(e, string(x.Observation))
+		}
+		o, e := Decode[Observation](x.Observation)
+		if e != nil || o.Kind != "table" {
+			t.Fatal(e, o.Kind)
+		}
+		request, e := Parse(x.Request)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var bound struct {
+			Version       int    `json:"version"`
+			RequestSHA256 string `json:"request_sha256"`
+		}
+		mustJSON(o.Request, &bound)
+		if bound.Version != 1 || bound.RequestSHA256 != TableRequestDigest(o.Op, request) {
+			t.Fatal(o.Op, bound, TableRequestDigest(o.Op, request))
+		}
+		if o.Op == "table_write" {
+			if _, e := Decode[RecordChanges](o.Result.Value); e != nil {
+				t.Fatal(e)
+			}
+		}
+	}
+	if TableRequestDigest("table_read", []any{}) == TableRequestDigest("table_write", []any{}) {
+		t.Fatal("op is not part of the digest")
 	}
 }

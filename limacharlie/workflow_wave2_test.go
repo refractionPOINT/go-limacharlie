@@ -2,14 +2,17 @@ package limacharlie
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,7 +119,7 @@ func TestWorkflowWebhookKeyedDelivery(t *testing.T) {
 		t.Fatalf("refused delivery was sent: %v", r.Header)
 		return nil, nil
 	})
-	for _, keyed := range []WorkflowWebhookKeyed{{Key: "a\nb"}, {Key: strings.Repeat("k", 257)}, {Key: "k", DelaySeconds: 604801}, {Key: string([]byte{0xff})}} {
+	for _, keyed := range []WorkflowWebhookKeyed{{Key: "a\nb"}, {Key: strings.Repeat("k", 257)}, {Key: "k", DelaySeconds: 604801}, {Key: string([]byte{0xff})}, {Key: " k"}, {Key: "k\t"}} {
 		_, e := WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Timestamp: time.Now(), Secret: secret, Body: body, Keyed: keyed, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
 		require.ErrorIs(t, e, ErrWorkflowRequest, keyed)
 	}
@@ -147,6 +150,56 @@ func TestWorkflowStartRunKeyed(t *testing.T) {
 		require.ErrorIs(t, e, ErrWorkflowRequest, in)
 		require.Nil(t, got)
 	}
+}
+
+// Values are bounded as the service bounds them: a keyed start must fit one
+// queue message, a signal's value 64 KiB, an unkeyed start the catalog limit.
+func TestWorkflowValueLimits(t *testing.T) {
+	sent := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		sent++
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Key: r.Header.Get("X-Workflow-Key")})
+	})
+	// text returns a string whose canonical JSON, with overhead more bytes, is n long.
+	text := func(n, overhead int) string { return strings.Repeat("x", n-overhead-2) }
+	inputs := func(n int) wf.Object { return wf.Object{"a": text(n, len(`{"a":}`))} }
+	start := func(key string, n int) error {
+		_, e := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: inputs(n), Key: key, IdempotencyKey: "k1"})
+		return e
+	}
+	webhook := func(key string, n int) error {
+		body, e := wf.Canonical(inputs(n))
+		require.NoError(t, e)
+		require.Len(t, body, n)
+		_, e = WorkflowSendWebhook(t.Context(), WorkflowWebhookRequest{OID: testOID, Workflow: "triage", ID: "d1", Secret: bytes.Repeat([]byte("s"), 32), Body: body, Keyed: WorkflowWebhookKeyed{Key: key}, HTTPClient: org.client.httpClient, BaseURL: org.client.baseURL})
+		return e
+	}
+	signal := func(_ string, n int) error {
+		_, e := org.WorkflowSignalRun(t.Context(), wf.SignalRunRequest{RunID: oldArtifact, JobID: newArtifact, At: wf.Occurrence{StepID: "wait", Path: []wf.PathItem{}, Attempt: 1}, ExpectedRevision: "1",
+			Name: "go", Value: json.RawMessage(strconv.Quote(text(n, 0))), IdempotencyKey: "k1"})
+		return e
+	}
+	for name, tc := range map[string]struct {
+		send  func(string, int) error
+		key   string
+		limit int
+	}{
+		"start":         {start, "", 512 << 10},
+		"start_keyed":   {start, "host-1", WorkflowMaxKeyedInputBytes},
+		"webhook":       {webhook, "", WorkflowWebhookMaxBodyBytes},
+		"webhook_keyed": {webhook, "host-1", WorkflowMaxKeyedInputBytes},
+		"signal":        {signal, "", WorkflowMaxValueBytes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent = 0
+			err := tc.send(tc.key, tc.limit)
+			require.False(t, errors.Is(err, ErrWorkflowRequest), err)
+			require.Equal(t, 1, sent)
+			require.ErrorIs(t, tc.send(tc.key, tc.limit+1), ErrWorkflowRequest)
+			require.Equal(t, 1, sent)
+		})
+	}
+	require.EqualValues(t, WorkflowMaxKeyedInputBytes, wf.DefaultCatalog().Limits["queue_message_bytes"])
 }
 
 func TestWorkflowChangeRecordsBatch(t *testing.T) {
@@ -347,9 +400,12 @@ func TestWorkflowRollback(t *testing.T) {
 	}{
 		"not_retained": {WorkflowRollbackTarget{Back: 3}, "RELEASE_NOT_RETAINED"},
 		"unknown_sha":  {WorkflowRollbackTarget{ReleaseSHA256: oldArtifact}, "RELEASE_NOT_RETAINED"},
+		"no_live_back": {WorkflowRollbackTarget{Back: 1}, "RELEASE_NOT_RETAINED"},
 		"is_live":      {WorkflowRollbackTarget{ReleaseSHA256: history[0].ReleaseSHA256}, "RELEASE_IS_LIVE"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			history := slices.Clone(history)
+			history[0].Live = name != "no_live_back"
 			s := &rollbackServer{t: t, current: current, history: history, pageSize: 2}
 			_, _, e := s.org().WorkflowRollback(t.Context(), "triage", tc.to)
 			var we *WorkflowError
@@ -416,7 +472,9 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		"valid":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown"), testFleetItem(workflowTestOID(3), "a", "ready")}, Cursor: "c2"}, true},
 		"empty_with_next":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c2"}, true},
 		"last_page":        {WorkflowFleetPage{Items: []WorkflowFleetActivation{}}, true},
-		"cursor_repeats":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c1"}, false},
+		"retry":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "unknown")}, Cursor: "c1"}, true},
+		"repeats_empty":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c1"}, false},
+		"repeats_known":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "ready")}, Cursor: "c1"}, false},
 		"cursor_charset":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: "c.2"}, false},
 		"cursor_too_long":  {WorkflowFleetPage{Items: []WorkflowFleetActivation{}, Cursor: strings.Repeat("c", 4097)}, false},
 		"not_requested":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(4), "a", "ready")}}, false},
@@ -453,6 +511,64 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		_, e := org.WorkflowFleetActivations(t.Context(), bad)
 		require.ErrorIs(t, e, ErrWorkflowRequest)
 	}
+}
+
+// A page that repeats its cursor is asked for again. When the region answers
+// the walk goes on; when it never does, the caller gets the unknown org and a
+// retryable error.
+func TestWorkflowFleetActivationsPagesRetry(t *testing.T) {
+	defer func(w []time.Duration) { workflowFleetRetryWaits = w }(workflowFleetRetryWaits)
+	workflowFleetRetryWaits = []time.Duration{0, 0}
+	first := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "a", "ready")}, Cursor: "p1"}
+	repeat := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "", "unknown")}, Cursor: "p1"}
+	last := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(1), "b", "ready")}}
+	for name, tc := range map[string]struct {
+		replies []WorkflowFleetPage
+		visited []WorkflowFleetPage
+		fails   bool
+	}{
+		"recovers":     {[]WorkflowFleetPage{first, repeat, repeat, last}, []WorkflowFleetPage{first, last}, false},
+		"stays_down":   {[]WorkflowFleetPage{first, repeat, repeat, repeat}, []WorkflowFleetPage{first, repeat}, true},
+		"never_needed": {[]WorkflowFleetPage{first, last}, []WorkflowFleetPage{first, last}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var cursors []string
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				var in WorkflowFleetRequest
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+				cursors = append(cursors, in.Cursor)
+				return workflowResponse(200, tc.replies[len(cursors)-1])
+			})
+			var visited []WorkflowFleetPage
+			// Tries of one page do not use up the page budget.
+			e := org.WorkflowFleetActivationsPages(t.Context(), WorkflowFleetRequest{}, 2, func(p *WorkflowFleetPage) error {
+				visited = append(visited, *p)
+				return nil
+			})
+			require.Equal(t, tc.visited, visited)
+			require.Len(t, cursors, len(tc.replies))
+			for _, c := range cursors[1:] {
+				require.Equal(t, "p1", c)
+			}
+			if !tc.fails {
+				require.NoError(t, e)
+				return
+			}
+			var we *WorkflowError
+			require.ErrorAs(t, e, &we)
+			require.Equal(t, "SITE_UNAVAILABLE", we.Reason)
+			require.True(t, we.Retryable)
+		})
+	}
+	// A cancelled context ends the wait.
+	workflowFleetRetryWaits = []time.Duration{time.Hour}
+	ctx, cancel := context.WithCancel(t.Context())
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		defer cancel()
+		return workflowResponse(200, repeat)
+	})
+	e := org.WorkflowFleetActivationsPages(ctx, WorkflowFleetRequest{Cursor: "p1"}, 2, func(*WorkflowFleetPage) error { return nil })
+	require.Error(t, e)
 }
 
 func TestWorkflowReviewQueue(t *testing.T) {

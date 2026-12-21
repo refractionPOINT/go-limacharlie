@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -30,7 +31,8 @@ var workflowWebhookIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 // zero value is an unkeyed start.
 type WorkflowWebhookKeyed struct {
 	// Key groups events into one batch, such as a hostname (1 to 256 bytes,
-	// no control characters). Empty starts an unkeyed run.
+	// no control characters, no leading or trailing space or tab). Empty
+	// starts an unkeyed run.
 	Key string
 	// DelaySeconds holds a new run so more events can collect (0 to
 	// 604800). Zero is no delay.
@@ -69,7 +71,8 @@ type WorkflowWebhookRequest struct {
 	// Use at least 32 bytes. It is never sent.
 	Secret []byte
 	// Body is the run's inputs: one JSON object, at most
-	// WorkflowWebhookMaxBodyBytes, sent and signed byte for byte.
+	// WorkflowWebhookMaxBodyBytes (WorkflowMaxKeyedInputBytes in canonical form
+	// for a keyed start), sent and signed byte for byte.
 	Body []byte
 	// Keyed optionally makes this a keyed start: the inputs join the run
 	// that owns the key, or start it (after an optional delay).
@@ -88,7 +91,7 @@ type WorkflowWebhookRequest struct {
 // code, never the body or the secret.
 func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*wf.Receipt, error) {
 	if len(in.Secret) < 32 || in.Keyed.DelaySeconds > uint64(WorkflowWebhookMaxDelay/time.Second) ||
-		in.Keyed.Key != "" && (!utf8.ValidString(in.Keyed.Key) || !workflowText(in.Keyed.Key, 256)) {
+		in.Keyed.Key != "" && !workflowWebhookKey(in.Keyed.Key) {
 		return nil, ErrWorkflowRequest
 	}
 	if in.BaseURL != "" {
@@ -107,6 +110,12 @@ func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*wf.Re
 		Key: in.Keyed.Key, DelaySeconds: in.Keyed.DelaySeconds, Flush: in.Keyed.Flush,
 		Signature: WorkflowWebhookSignature(in.Secret, ts.Unix(), in.OID, in.Workflow, in.ID, in.Keyed, in.Body),
 	})
+}
+
+// workflowWebhookKey reports whether a key can travel in a header: a padded
+// one is trimmed on the way, so its signature would no longer match.
+func workflowWebhookKey(s string) bool {
+	return utf8.ValidString(s) && workflowText(s, 256) && strings.Trim(s, " \t") == s
 }
 
 var workflowTimeRe = regexp.MustCompile(`^(0|[1-9][0-9]{0,11})$`)

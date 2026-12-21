@@ -24,7 +24,17 @@ import (
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
-const WorkflowMaxRequestBytes = 1 << 20
+const (
+	WorkflowMaxRequestBytes = 1 << 20
+	// WorkflowMaxValueBytes bounds a signal's or a callback's value
+	// (canonical JSON).
+	WorkflowMaxValueBytes = 64 << 10
+	// WorkflowMaxKeyedInputBytes bounds the inputs of a keyed start
+	// (canonical JSON), so the event always fits the run's queue. An unkeyed
+	// start takes up to the catalog's input_bytes.
+	WorkflowMaxKeyedInputBytes = 16 << 10
+)
+
 const workflowTimeout = 40 * time.Second
 
 var (
@@ -352,13 +362,8 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 	if b, ok := m["consent"]; ok && b != true {
 		return false
 	}
-	for _, k := range []string{"inputs", "value"} {
-		if v, ok := m[k]; ok {
-			b, _ := wf.Canonical(v)
-			if uint64(len(b)) > wf.DefaultCatalog().Limits["input_bytes"] {
-				return false
-			}
-		}
+	if !workflowFits(m["inputs"], wf.DefaultCatalog().Limits["input_bytes"]) || !workflowFits(m["value"], WorkflowMaxValueBytes) {
+		return false
 	}
 	switch v := in.(type) {
 	case wf.TestPackageRequest:
@@ -385,7 +390,7 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		return err == nil
 	case wf.ChangeRecordsRequest:
 		// The contract checks the batch's cross-field rules. A value holds
-		// named, non-null scalar columns, as a stored record does.
+		// named, non-null scalar columns (or none), as a stored record does.
 		ops, _ := m["ops"].([]any)
 		for _, x := range ops {
 			op, _ := x.(wf.Object)
@@ -394,11 +399,21 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 			}
 		}
 	case wf.StartWebhookRunRequest:
-		return v.Key == "" || workflowText(v.Key, 256)
+		if v.Key == "" {
+			return true
+		}
+		inputs, err := wf.Parse([]byte(v.Body))
+		return err == nil && workflowWebhookKey(v.Key) && workflowFits(inputs, WorkflowMaxKeyedInputBytes)
 	case wf.StartRunRequest:
-		return v.Key == "" || workflowText(v.Key, 256)
+		return v.Key == "" || workflowText(v.Key, 256) && workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
 	}
 	return true
+}
+
+// workflowFits reports whether v's canonical JSON is at most limit bytes.
+func workflowFits(v any, limit uint64) bool {
+	b, err := wf.Canonical(v)
+	return err == nil && uint64(len(b)) <= limit
 }
 
 func workflowCall[T any](ctx context.Context, org *Organization, op string, in any) (*T, error) {
@@ -489,7 +504,7 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 
 func workflowScalars(x any, table bool) bool {
 	m, ok := x.(wf.Object)
-	if !ok || len(m) > 64 || table && (len(m) == 0 || len(m) > 32) {
+	if !ok || len(m) > 64 || table && len(m) > 32 {
 		return false
 	}
 	for k, v := range m {

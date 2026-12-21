@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -57,13 +58,25 @@ type WorkflowFleetActivation struct {
 // A page may end inside an org's policies, so the next page can start with
 // more of the same org. A page may hold no items and still carry a Cursor:
 // only a page without one is the last.
+//
+// When the rest of an org a page ended inside cannot be read now, the page
+// holds only that org, as "unknown", and repeats the request's Cursor (see
+// Repeats): send the same request again later.
 type WorkflowFleetPage struct {
 	Items  []WorkflowFleetActivation `json:"items"`
 	Cursor string                    `json:"cursor,omitempty"`
 }
 
-// workflowFleetCursorRe is the gateway's opaque fleet cursor: unpadded
-// base64url of at most 4096 bytes (validFleetCursor).
+// Repeats reports whether the page answers a request for cursor without
+// moving on: the next request must wait and repeat the same cursor.
+func (p WorkflowFleetPage) Repeats(cursor string) bool { return cursor != "" && p.Cursor == cursor }
+
+// workflowFleetRetryWaits is how long WorkflowFleetActivationsPages waits
+// before each new try of a page that repeated its cursor.
+var workflowFleetRetryWaits = []time.Duration{time.Second, 2 * time.Second}
+
+// workflowFleetCursorRe is an opaque fleet cursor: unpadded base64url of at
+// most 4096 bytes.
 var workflowFleetCursorRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func validFleetCursor(s string) bool { return len(s) <= 4096 && workflowFleetCursorRe.MatchString(s) }
@@ -110,13 +123,14 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 }
 
 // valid binds a page to its request: sorted unique items of valid orgs in
-// the requested orgs, workflow and package, and a cursor that moves.
+// the requested orgs, workflow and package, and a cursor that moves unless
+// the page is only the unknown org to retry.
 func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 	requested := map[string]bool{}
 	for _, oid := range in.OIDs {
 		requested[oid] = true
 	}
-	if p.Cursor != "" && (!validFleetCursor(p.Cursor) || p.Cursor == in.Cursor) {
+	if p.Cursor != "" && !validFleetCursor(p.Cursor) || p.Repeats(in.Cursor) && (len(p.Items) != 1 || p.Items[0].State != "unknown") {
 		return false
 	}
 	for i, item := range p.Items {
@@ -146,7 +160,11 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 }
 
 // WorkflowFleetActivationsPages follows the cursor until the last page or
-// until maxPages pages were read (ErrWorkflowIncomplete).
+// until maxPages pages were read (ErrWorkflowIncomplete). A page that repeats
+// its cursor is asked for again after a short wait, up to three times in all.
+// If the org's region still does not answer, visit gets that page and the
+// call returns a retryable WorkflowError (code "unavailable", reason
+// "SITE_UNAVAILABLE"): resume later with the page's Cursor.
 func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in WorkflowFleetRequest, maxPages int, visit func(*WorkflowFleetPage) error) error {
 	if visit == nil {
 		return ErrWorkflowRequest
@@ -154,10 +172,27 @@ func (org *Organization) WorkflowFleetActivationsPages(ctx context.Context, in W
 	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
 		in.Cursor = cursor
 		page, err := org.WorkflowFleetActivations(ctx, in)
+		for _, wait := range workflowFleetRetryWaits {
+			if err != nil || !page.Repeats(cursor) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(wait):
+			}
+			page, err = org.WorkflowFleetActivations(ctx, in)
+		}
 		if err != nil {
 			return "", err
 		}
-		return page.Cursor, visit(page)
+		if err := visit(page); err != nil {
+			return "", err
+		}
+		if page.Repeats(cursor) {
+			return "", &WorkflowError{Code: "unavailable", Reason: "SITE_UNAVAILABLE", Status: 200, Retryable: true}
+		}
+		return page.Cursor, nil
 	})
 }
 

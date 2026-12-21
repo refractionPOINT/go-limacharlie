@@ -190,3 +190,16 @@ func emptyIntent(v any) bool {
 	}
 	return v == nil
 }
+
+// TableRequestDigest identifies a table step's request in recorded evidence:
+// SHA-256 of ["lc.observation.table.v1", op, request], where op is
+// table_read or table_write and request is the step's evaluated `keys` or
+// `ops` argument. A replayed step uses the recorded result only when its
+// own request has the same digest.
+func TableRequestDigest(op string, request any) string {
+	d, e := Digest([]any{"lc.observation.table.v1", op, request})
+	if e != nil {
+		return ""
+	}
+	return d
+}
