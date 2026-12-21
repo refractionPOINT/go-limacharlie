@@ -8,6 +8,13 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: a refusal says why and which field is wrong
+
+- `WorkflowError` has a `Message`, and its text ends with it: `workflow: invalid (HTTP 400): queue.ttl_seconds must be a whole number from 300 to 604800`. Before, only the code was shown. It never holds a value that was sent.
+- A refused start, signal, decision, review, revocation, run control or read says why too: `workflow: budget_exceeded LIMIT_REACHED (HTTP 429): max_starts_per_hour is reached: the policy allows 100 runs an hour`. The service may send reasons that the contract of this version does not list, so do not treat `Reason` as a closed list. A missing permission is named in `Message`.
+- A record refused by the record store's own rules now has the code `invalid`. Before, it was `invalid_response`.
+- A sync push already reports the same text and field: see `SyncRefusedRecord`.
+
 ### Sync push and Hive updates keep `ui_actions`
 
 - A sync push whose configuration does not mention a record's `ui_actions` now leaves the stored ones alone. Since sync started comparing `ui_actions`, such a push removed them, for example from `ai_agent`, `ai_skill` and `playbook` records in a configuration exported by an older version. `ui_actions: []` removes them. An exported configuration leaves `ui_actions` out when a record has none, so pushing it back does not remove buttons added since; write `ui_actions: []` for that.

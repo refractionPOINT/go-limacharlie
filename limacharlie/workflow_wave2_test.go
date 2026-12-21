@@ -937,6 +937,85 @@ func TestWorkflowRefusedWriteIsNotUnknown(t *testing.T) {
 	}
 }
 
+// A refused record says which field is wrong, whichever part of the service
+// refused it.
+func TestWorkflowRefusalMessage(t *testing.T) {
+	long := strings.Repeat("x", 2000)
+	for name, tc := range map[string]struct {
+		op, body, want string
+		status         int
+		field, message string
+	}{
+		"the gateway": {"hive", `{"error_code":"invalid","field":"queue.ttl_seconds","retryable":false,"http_status":400,"error":"queue.ttl_seconds must be a whole number from 300 to 604800"}`,
+			"workflow: invalid (HTTP 400): queue.ttl_seconds must be a whole number from 300 to 604800", 400, "queue.ttl_seconds", "queue.ttl_seconds must be a whole number from 300 to 604800"},
+		"a list entry": {"hive", `{"error_code":"invalid","field":"dr_rules[1]","retryable":false,"http_status":400,"error":"dr_rules[1] must be a string"}`,
+			"workflow: invalid (HTTP 400): dr_rules[1] must be a string", 400, "dr_rules[1]", "dr_rules[1] must be a string"},
+		"no sentence":     {"hive", `{"error_code":"conflict","reason_code":"PACKAGE_PENDING","retryable":true,"http_status":409,"error":"PACKAGE_PENDING"}`, "workflow: conflict PACKAGE_PENDING (HTTP 409)", 409, "", ""},
+		"control bytes":   {"hive", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"a\u001b[31m\nb"}`, "workflow: invalid (HTTP 400): a [31m b", 400, "", "a [31m b"},
+		"too long":        {"hive", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"` + long + `"}`, "workflow: invalid (HTTP 400): " + long[:1024] + "...", 400, "", long[:1024] + "..."},
+		"not a refusal":   {"hive", `{"error":"proxy text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
+		"another request": {"start_run", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
+	} {
+		var we *WorkflowError
+		require.ErrorAs(t, workflowFailure(tc.op, tc.status, []byte(tc.body), true), &we, name)
+		require.Equal(t, tc.want, we.Error(), name)
+		require.Equal(t, tc.field, we.Field, name)
+		require.Equal(t, tc.message, we.Message, name)
+	}
+	// The record store has rules of its own and answers with its error code.
+	for body, want := range map[string]WorkflowError{
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: http_hosts[0] must not be an IP address","retry":false}`: {Code: "invalid", Status: 400, Message: "workflow_policy/triage: http_hosts[0] must not be an IP address"},
+		`{"error":"lc_error_code:QUOTA - private text"}`:                                                                    {Code: "invalid_response", Status: 400},
+	} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
+		err := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
+		var we *WorkflowError
+		require.ErrorAs(t, err, &we)
+		require.Equal(t, want, *we)
+	}
+}
+
+// Every refused operation says why, also with a reason that is newer than the
+// contract of this version.
+func TestWorkflowRefusalReason(t *testing.T) {
+	limit := WorkflowError{Status: 429, Code: "budget_exceeded", Reason: "LIMIT_REACHED", Field: "max_starts_per_hour", RetryAfterMS: 9,
+		Message: "max_starts_per_hour is reached: the policy allows 100 runs an hour"}
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   WorkflowError
+		text   string
+	}{
+		"a later reason": {429, `{"error_code":"budget_exceeded","reason_code":"LIMIT_REACHED","field":"max_starts_per_hour","message":"max_starts_per_hour is reached: the policy allows 100 runs an hour","retryable":false,"retry_after_ms":9}`,
+			limit, "workflow: budget_exceeded LIMIT_REACHED (HTTP 429): max_starts_per_hour is reached: the policy allows 100 runs an hour"},
+		"no sentence": {403, `{"error_code":"denied","reason_code":"POLICY_PAUSED","field":"paused","retryable":false}`,
+			WorkflowError{Status: 403, Code: "denied", Reason: "POLICY_PAUSED", Field: "paused"}, "workflow: denied POLICY_PAUSED (HTTP 403): field paused"},
+		"control bytes": {400, `{"error_code":"invalid","message":"a\u001b[31m\nb","retryable":false}`,
+			WorkflowError{Status: 400, Code: "invalid", Message: "a [31m b"}, "workflow: invalid (HTTP 400): a [31m b"},
+		"a missing permission": {401, `{"error":"unauthorized: missing permission workflow.exec"}`,
+			WorkflowError{Status: 401, Code: "denied", Message: "the caller needs the permission workflow.exec"}, "workflow: denied (HTTP 401): the caller needs the permission workflow.exec"},
+		// Not an error of the contract: the code of the status, none of the text.
+		"another 401":    {401, `{"error":"unauthorized: org proxy text"}`, WorkflowError{Status: 401, Code: "denied"}, "workflow: denied (HTTP 401)"},
+		"no reason":      {403, `{"error_code":"denied","reason_code":"proxy text!","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},
+		"unknown member": {403, `{"error_code":"denied","debug":"proxy text","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},
+		"another status": {409, `{"error_code":"denied","message":"proxy text","retryable":false}`, WorkflowError{Status: 409, Code: "conflict"}, "workflow: conflict (HTTP 409)"},
+	} {
+		var accept []string
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			accept = r.Header.Values("Accept")
+			return workflowResponse(tc.status, tc.body)
+		})
+		_, err := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, IdempotencyKey: "k"})
+		var we *WorkflowError
+		require.ErrorAs(t, err, &we, name)
+		got := *we
+		got.Operation, got.IdempotencyKey = "", ""
+		require.Equal(t, tc.want, got, name)
+		require.Equal(t, tc.text, err.Error(), name)
+		require.Equal(t, []string{"application/json; errors=detailed"}, accept)
+	}
+}
+
 // Without a deadline of its own, the wait for a build still ends.
 func TestWorkflowPublicationTimeout(t *testing.T) {
 	defer func(d time.Duration) { workflowPublicationTimeout = d }(workflowPublicationTimeout)
