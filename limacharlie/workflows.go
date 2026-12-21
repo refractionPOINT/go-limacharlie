@@ -108,6 +108,10 @@ var (
 	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
 )
 
+// workflowVerdictWords removes what a refusal may quote or refer to: the
+// characters of a name, and the form of a reference.
+var workflowVerdictWords = strings.NewReplacer(`"_" or "-"`, "", "hive://secret/<name>", "")
+
 // maxWorkflowMessage bounds WorkflowError.Message, in bytes.
 const maxWorkflowMessage = 1024
 
@@ -125,7 +129,7 @@ func workflowMessage(text string) string {
 // workflowHiveVerdict returns the text of the Hive's own refusal of a record,
 // such as "lc_error_code:INVALID - workflow_policy/triage: owner must be ...",
 // without the code. ok is false for any other answer. An earlier record store
-// named the kind of record twice and quoted values of the record, which can be
+// named the kind of record twice and showed values of the record, which can be
 // a credential in the wrong field: the text of such a refusal is dropped.
 func workflowHiveVerdict(text string) (string, bool) {
 	m := lcErrorCodeRe.FindStringSubmatch(text)
@@ -133,7 +137,8 @@ func workflowHiveVerdict(text string) (string, bool) {
 		return "", false
 	}
 	text = strings.TrimLeft(text[len(m[0]):], " -:")
-	if workflowOldVerdictRe.MatchString(text) || strings.Contains(strings.ReplaceAll(text, `"_" or "-"`, ""), `"`) {
+	rest := workflowVerdictWords.Replace(text)
+	if workflowOldVerdictRe.MatchString(text) || strings.Contains(rest, `"`) || strings.Contains(rest, "hive://") {
 		return "", true
 	}
 	return workflowMessage(text), true
@@ -183,9 +188,11 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			switch m["reason_code"] {
 			case "inspection_expired", "inspection_disabled", "authorization_revoked":
 				e.Reason = m["reason_code"].(string)
+				return e
 			}
 		}
-	} else if x, message, refused, err := workflowErrorBody(op, body); err == nil {
+	}
+	if x, message, refused, err := workflowErrorBody(op, status, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
 		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") ||
 			(status == http.StatusRequestEntityTooLarge || status == http.StatusUnsupportedMediaType) && x.ErrorCode == "invalid" {
@@ -202,7 +209,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 // contract of this version does not list. A refusal of a Hive write also
 // repeats the status and has its sentence in error: it is decided before
 // anything is written, so refused is true.
-func workflowErrorBody(op string, body []byte) (x wf.Error, message string, refused bool, err error) {
+func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message string, refused bool, err error) {
 	v, err := wf.Parse(body)
 	if err != nil {
 		return x, "", false, err
@@ -212,7 +219,7 @@ func workflowErrorBody(op string, body []byte) (x wf.Error, message string, refu
 		return x, "", false, errors.New("not an error of the service")
 	}
 	message, _ = m["message"].(string)
-	if op == "hive" && m["http_status"] != nil {
+	if op == "hive" && m["http_status"] == float64(status) {
 		message, _ = m["error"].(string)
 		delete(m, "http_status")
 		delete(m, "error")
@@ -486,7 +493,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 					return nil, &WorkflowError{Code: "outcome_unknown", Status: resp.StatusCode, Unknown: true}
 				}
 				if message, refused := workflowHiveVerdict(m.Error); refused && resp.StatusCode == http.StatusBadRequest {
-					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message}
+					return nil, &WorkflowError{Code: "invalid", Status: resp.StatusCode, Message: message, Retryable: m.Retry == true}
 				}
 			}
 		}

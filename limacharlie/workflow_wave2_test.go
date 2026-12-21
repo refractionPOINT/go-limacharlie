@@ -953,6 +953,7 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 		"no sentence":     {"hive", `{"error_code":"conflict","reason_code":"PACKAGE_PENDING","retryable":true,"http_status":409,"error":"PACKAGE_PENDING"}`, "workflow: conflict PACKAGE_PENDING (HTTP 409)", 409, "", ""},
 		"control bytes":   {"hive", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"a\u001b[31m\nb"}`, "workflow: invalid (HTTP 400): a [31m b", 400, "", "a [31m b"},
 		"too long":        {"hive", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"` + long + `"}`, "workflow: invalid (HTTP 400): " + long[:1024] + "...", 400, "", long[:1024] + "..."},
+		"another status":  {"hive", `{"error_code":"unavailable","retryable":true,"http_status":400,"error":"proxy text"}`, "workflow: invalid_response (HTTP 502)", 502, "", ""},
 		"not a refusal":   {"hive", `{"error":"proxy text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
 		"another request": {"start_run", `{"error_code":"invalid","retryable":false,"http_status":400,"error":"text"}`, "workflow: invalid_response (HTTP 400)", 400, "", ""},
 	} {
@@ -965,11 +966,14 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 	// The record store has rules of its own and answers with its error code.
 	for body, want := range map[string]WorkflowError{
 		`{"error":"lc_error_code:INVALID - workflow_policy/triage: http_hosts[0] must not be an IP address","retry":false}`: {Code: "invalid", Status: 400, Message: "workflow_policy/triage: http_hosts[0] must not be an IP address"},
-		// An earlier record store quoted values of the record.
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: workflow_policy: http_hosts[0]: host \"canary\" must be lowercase","retry":false}`: {Code: "invalid", Status: 400},
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: owner \"canary\" is wrong","retry":false}`:                                         {Code: "invalid", Status: 400},
-		`{"error":"lc_error_code:INVALID - workflow_policy/triage: letters, \"_\" or \"-\"","retry":false}`:                                           {Code: "invalid", Status: 400, Message: `workflow_policy/triage: letters, "_" or "-"`},
-		`{"error":"lc_error_code:QUOTA - private text"}`:                                                                                              {Code: "invalid_response", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: a table could not be read now","retry":true}`:            {Code: "invalid", Status: 400, Message: "workflow_policy/triage: a table could not be read now", Retryable: true},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: identity must be hive://secret/<name>","retry":false}`:   {Code: "invalid", Status: 400, Message: "workflow_policy/triage: identity must be hive://secret/<name>"},
+		// An earlier record store showed values of the record.
+		`{"error":"lc_error_code:INVALID - workflow_connection/slack: secret hive://secret/canary: this write binds the connection's secrets, so the workflow would use that secret","retry":false}`: {Code: "invalid", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: workflow_policy: http_hosts[0]: host \"canary\" must be lowercase","retry":false}`:                                                {Code: "invalid", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: owner \"canary\" is wrong","retry":false}`:                                                                                        {Code: "invalid", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: letters, \"_\" or \"-\"","retry":false}`:                                                                                          {Code: "invalid", Status: 400, Message: `workflow_policy/triage: letters, "_" or "-"`},
+		`{"error":"lc_error_code:QUOTA - private text"}`: {Code: "invalid_response", Status: 400},
 	} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
 		err := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
