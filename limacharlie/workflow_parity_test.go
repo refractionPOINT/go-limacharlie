@@ -321,6 +321,8 @@ func TestWorkflowLocalOriginAndInventory(t *testing.T) {
 		"https://storage.googleapis.com/bucket/%2e%2e/file",
 		"https://storage.googleapis.com/bucket/file#",
 		"https://storage.googleapis.com/bucket/file\r\nX-Injected: 1",
+		"https://storage.googleapis.com/bucket/file?a b",
+		"https://storage.googleapis.com/bucket/file?\u00e9",
 		"http://storage-emulator:8080/slot",
 		"http://169.254.169.254/bucket/file",
 	} {

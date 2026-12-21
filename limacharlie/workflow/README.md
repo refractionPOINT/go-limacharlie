@@ -1,4 +1,4 @@
-The portable Workflows engine contract is pinned at `51c66db`.
+The portable Workflows engine contract is pinned by the checksums in SHA256SUMS.
 Copy contract.go, models.go, digests.go, webhook.go, the corresponding
 contract, entity, digest, table vector and wave-2 tests, schema.json,
 routes.json, catalog.json, vectors.json and table_vectors.json together (both

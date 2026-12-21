@@ -982,6 +982,7 @@ type JobTiming struct {
 type Job struct {
 	JobID           string     `json:"job_id"`
 	ParentID        string     `json:"parent_id,omitempty"`
+	ChildRunID      string     `json:"child_run_id,omitempty"`
 	At              Occurrence `json:"at"`
 	State           string     `json:"state"`
 	Revision        string     `json:"revision"`
@@ -1235,6 +1236,7 @@ type GraphNode struct {
 	Branches        map[string]uint64 `json:"branches,omitempty"`
 	Timing          *JobTiming        `json:"timing,omitempty"`
 	JobIds          []string          `json:"job_ids"`
+	ChildRunIds     []string          `json:"child_run_ids,omitempty"`
 	ValuesAvailable bool              `json:"values_available"`
 }
 type RunGraph struct {
@@ -1533,6 +1535,7 @@ type ObserveRunsRequest struct {
 }
 type ListJobsRequest struct {
 	RunID  string `json:"run_id"`
+	State  string `json:"state,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
 	Limit  uint64 `json:"limit,omitempty"`
 }

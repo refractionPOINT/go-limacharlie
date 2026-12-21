@@ -263,7 +263,7 @@ func TestWorkflowRunGraphPageSize(t *testing.T) {
 		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 			items := make([]wf.GraphNode, n)
 			for i := range items {
-				items[i] = wf.GraphNode{StepID: fmt.Sprintf("s%d", i), Scope: []string{}, Use: "lc/http", States: map[string]uint64{"succeeded": 1}, Attempts: 1, JobIds: []string{}}
+				items[i] = wf.GraphNode{StepID: fmt.Sprintf("s%d", i), Scope: []string{}, Use: "lc/http", States: map[string]uint64{"succeeded": 1}, Attempts: 1, JobIds: []string{}, ChildRunIds: []string{newArtifact}}
 			}
 			return workflowResponse(200, wf.RunGraph{RunID: oldArtifact, Items: items})
 		})
@@ -271,10 +271,51 @@ func TestWorkflowRunGraphPageSize(t *testing.T) {
 		if n == 512 {
 			require.NoError(t, e)
 			require.Len(t, page.Items, n)
+			require.Equal(t, []string{newArtifact}, page.Items[0].ChildRunIds)
 		} else {
 			require.Equal(t, "invalid_response", WorkflowErrorCode(e))
 		}
 	}
+}
+
+func TestWorkflowListJobsState(t *testing.T) {
+	job := wf.Job{JobID: newArtifact, At: wf.Occurrence{StepID: "enrich", Path: []wf.PathItem{}, Attempt: 1}, State: "failed", Reason: "child_outcome", Revision: "3", ChildRunID: oldArtifact}
+	other := job
+	other.State = "completed"
+	pages := map[string]wf.JobPage{
+		"":   {Items: []wf.Job{job}, Cursor: "c1"},
+		"c1": {Items: []wf.Job{}, Cursor: "c2"},
+		"c2": {Items: []wf.Job{job}},
+		"c3": {Items: []wf.Job{other}},
+	}
+	calls := 0
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		calls++
+		var in wf.Object
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&in))
+		require.Equal(t, "failed", in["state"])
+		cursor, _ := in["cursor"].(string)
+		return workflowResponse(200, pages[cursor])
+	})
+	in := wf.ListJobsRequest{RunID: oldArtifact, State: "failed"}
+	var children []string
+	// An empty page with a cursor is not the end.
+	require.NoError(t, org.WorkflowListJobsPages(t.Context(), in, 10, func(page *wf.JobPage) error {
+		for _, j := range page.Items {
+			children = append(children, j.ChildRunID)
+		}
+		return nil
+	}))
+	require.Equal(t, []string{oldArtifact, oldArtifact}, children)
+	require.Equal(t, 3, calls)
+	// A service that ignores the filter is not an answer to it.
+	in.Cursor = "c3"
+	_, e := org.WorkflowListJobs(t.Context(), in)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(e))
+	in.State = "succeeded"
+	_, e = org.WorkflowListJobs(t.Context(), in)
+	require.ErrorIs(t, e, ErrWorkflowRequest)
+	require.Equal(t, 4, calls)
 }
 
 func testRollbackPolicy(pkg, profileSHA string, extra string) wf.Object {

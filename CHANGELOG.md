@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: find the step that failed
+
+- `WorkflowListJobs` and `WorkflowListJobsPages` accept a `State`, for example `failed`, and return only the jobs in that state, looked for in the whole run. A page can then be short or empty and still have a `Cursor`: only a page without one is the last. `WorkflowListJobsPages` follows them all.
+- `Job.ChildRunID` is the ID of the child run that the job's step started, and `GraphNode.ChildRunIds` has up to 5 of them.
+- An upload URL with a space or a character that is not ASCII is refused, also in its query.
+
 ### Workflows: publishing needs no upload settings
 
 - `Publish` and `UploadWorkflowBlobs` no longer need `WORKFLOWS_UPLOAD_ORIGIN` and `WORKFLOWS_UPLOAD_BUCKET`. The API answers with signed URLs, and only `https://storage.googleapis.com` is accepted. Before, every upload was refused when the variables were not set.

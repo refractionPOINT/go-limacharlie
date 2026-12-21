@@ -158,6 +158,11 @@ An inconsistent create response leaves the outcome unknown.
   `WorkflowGetHealth`, `WorkflowListHealthPages` and `WorkflowListQueuePages`
   read a run's graph, a step's input and output, the plan, policy health and
   the keyed-start queue.
+- To find the step that failed, call `WorkflowListJobsPages` with a `State`
+  (`failed`, `blocked`, `timed_out` or `needs_resolution`). If none has a job,
+  look in `subflow` (the step waits for a child run that needs resolution) and
+  `cancelled`. A job whose step started a child run has its ID in
+  `ChildRunID`: list the jobs of that run next.
 
 #### Infrastructure as code
 
