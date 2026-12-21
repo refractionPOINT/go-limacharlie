@@ -10,10 +10,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: see what a revocation stops, and list revocations and replays
 
-- `WorkflowPreviewRevocation` shows which releases and unfinished runs a revocation would stop, also through a pinned child workflow, and the `Generation` to send with it. It changes nothing. With the selector `connection` it shows what uses a `workflow_connection` record. It needs `workflow.revoke`, as `WorkflowRevoke` does.
+- `WorkflowPreviewRevocation` shows which releases and unfinished runs a revocation would stop, also through a pinned child workflow, and the `Generation` to send with it. It changes nothing. With the selector `connection` it shows what uses a `workflow_connection` record, and `Generation` is empty: no revocation names a connection. It needs `workflow.revoke`, as `WorkflowRevoke` does.
 - `WorkflowListRevocations` returns the revocations in force with who revoked, when and why. It needs `workflow.revoke`.
-- `WorkflowListReplays` returns your own replays, newest first. It needs `workflow.get` and `workflow.evidence.get`, as `WorkflowGetReplay` does. Each of the three has a `Pages` variant.
-- `Health` has `CountedSinceMS`: the start of the time that its numbers of the last hour cover, now the previous full clock hour and the current one.
+- `WorkflowListReplays` returns the replays that the same user or API key created, newest first, while `WorkflowGetReplay` would show them. It needs `workflow.get` and `workflow.evidence.get`, as `WorkflowGetReplay` does. Each of the three has a `Pages` variant.
+- `Health` has `CountedSinceMS`: the start of the time that its numbers of the last hour cover, now the previous full clock hour and the current one. Earlier versions of this SDK refuse an answer that has it with `invalid_response`, so upgrade.
 
 ### Workflows: a lost answer no longer ends the wait for a build
 
