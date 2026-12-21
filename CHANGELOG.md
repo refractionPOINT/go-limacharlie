@@ -8,10 +8,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
-### Hive writes keep `ui_actions`
+### Sync push and Hive updates keep `ui_actions`
 
-- A sync push whose configuration does not mention a record's `ui_actions` now leaves the stored ones alone. Since sync started comparing `ui_actions`, such a push removed them, for example from `ai_agent`, `ai_skill` and `playbook` records in a configuration exported by an older version. `ui_actions: []` removes them.
-- `HiveClient.Update` and `UpdateTx` keep the stored `ui_actions` instead of removing them. `HiveArgs.UIActions` sets them on `Add` and `Update`; an empty list removes them.
+- A sync push whose configuration does not mention a record's `ui_actions` now leaves the stored ones alone. Since sync started comparing `ui_actions`, such a push removed them, for example from `ai_agent`, `ai_skill` and `playbook` records in a configuration exported by an older version. `ui_actions: []` removes them. An exported configuration leaves `ui_actions` out when a record has none, so pushing it back does not remove buttons added since; write `ui_actions: []` for that.
+- `HiveClient.Update` keeps the stored `ui_actions` when `HiveArgs.UIActions` is nil, and removes them when it is an empty list. `UpdateTx` writes the ones of the record its function returns. Before, both removed them.
+- `Add` and the batch methods write exactly what they are given: without `ui_actions`, they remove the stored ones.
 
 ### Hive writes send back only the etag
 

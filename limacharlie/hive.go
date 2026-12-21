@@ -29,7 +29,9 @@ type HiveArgs struct {
 	ETag         *string
 	Comment      *string
 	// UIActions are the record's console buttons. Update keeps the stored
-	// ones when it is nil and removes them when it is an empty list.
+	// ones when it is nil and removes them when it is an empty list; it still
+	// resets the other user metadata fields left nil. Add writes exactly what
+	// it is given, so nil also removes the stored ones.
 	UIActions []UIAction
 	ARL       string
 }
