@@ -105,6 +105,7 @@ const workflowDetail = "application/json; errors=detailed"
 var (
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
 	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
+	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
 )
 
 // maxWorkflowMessage bounds WorkflowError.Message, in bytes.
@@ -113,7 +114,7 @@ const maxWorkflowMessage = 1024
 // workflowMessage bounds the sentence of a refusal and keeps it on one line.
 func workflowMessage(text string) string {
 	text = strings.Join(strings.FieldsFunc(strings.ToValidUTF8(text, ""), func(r rune) bool {
-		return unicode.IsControl(r) || unicode.IsSpace(r)
+		return unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
 	}), " ")
 	if len(text) > maxWorkflowMessage {
 		text = strings.ToValidUTF8(text[:maxWorkflowMessage], "") + "..."
@@ -123,13 +124,19 @@ func workflowMessage(text string) string {
 
 // workflowHiveVerdict returns the text of the Hive's own refusal of a record,
 // such as "lc_error_code:INVALID - workflow_policy/triage: owner must be ...",
-// without the code. ok is false for any other answer.
+// without the code. ok is false for any other answer. An earlier record store
+// named the kind of record twice and quoted values of the record, which can be
+// a credential in the wrong field: the text of such a refusal is dropped.
 func workflowHiveVerdict(text string) (string, bool) {
 	m := lcErrorCodeRe.FindStringSubmatch(text)
 	if m == nil || !verdictCodes[m[1]] {
 		return "", false
 	}
-	return workflowMessage(strings.TrimLeft(text[len(m[0]):], " -:")), true
+	text = strings.TrimLeft(text[len(m[0]):], " -:")
+	if workflowOldVerdictRe.MatchString(text) || strings.Contains(strings.ReplaceAll(text, `"_" or "-"`, ""), `"`) {
+		return "", true
+	}
+	return workflowMessage(text), true
 }
 
 func (e *WorkflowError) Unwrap() error { return e.cause }
@@ -180,7 +187,8 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 		}
 	} else if x, message, refused, err := workflowErrorBody(op, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
-		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") {
+		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") ||
+			(status == http.StatusRequestEntityTooLarge || status == http.StatusUnsupportedMediaType) && x.ErrorCode == "invalid" {
 			e.Code, e.Reason, e.Field, e.Message = x.ErrorCode, x.ReasonCode, x.Field, message
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS

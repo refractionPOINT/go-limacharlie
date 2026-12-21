@@ -965,7 +965,11 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 	// The record store has rules of its own and answers with its error code.
 	for body, want := range map[string]WorkflowError{
 		`{"error":"lc_error_code:INVALID - workflow_policy/triage: http_hosts[0] must not be an IP address","retry":false}`: {Code: "invalid", Status: 400, Message: "workflow_policy/triage: http_hosts[0] must not be an IP address"},
-		`{"error":"lc_error_code:QUOTA - private text"}`:                                                                    {Code: "invalid_response", Status: 400},
+		// An earlier record store quoted values of the record.
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: workflow_policy: http_hosts[0]: host \"canary\" must be lowercase","retry":false}`: {Code: "invalid", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: owner \"canary\" is wrong","retry":false}`:                                         {Code: "invalid", Status: 400},
+		`{"error":"lc_error_code:INVALID - workflow_policy/triage: letters, \"_\" or \"-\"","retry":false}`:                                           {Code: "invalid", Status: 400, Message: `workflow_policy/triage: letters, "_" or "-"`},
+		`{"error":"lc_error_code:QUOTA - private text"}`:                                                                                              {Code: "invalid_response", Status: 400},
 	} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
 		err := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
@@ -990,8 +994,10 @@ func TestWorkflowRefusalReason(t *testing.T) {
 			limit, "workflow: budget_exceeded LIMIT_REACHED (HTTP 429): max_starts_per_hour is reached: the policy allows 100 runs an hour"},
 		"no sentence": {403, `{"error_code":"denied","reason_code":"POLICY_PAUSED","field":"paused","retryable":false}`,
 			WorkflowError{Status: 403, Code: "denied", Reason: "POLICY_PAUSED", Field: "paused"}, "workflow: denied POLICY_PAUSED (HTTP 403): field paused"},
-		"control bytes": {400, `{"error_code":"invalid","message":"a\u001b[31m\nb","retryable":false}`,
+		"control bytes": {400, `{"error_code":"invalid","message":"a\u001b[31m\n\u202eb","retryable":false}`,
 			WorkflowError{Status: 400, Code: "invalid", Message: "a [31m b"}, "workflow: invalid (HTTP 400): a [31m b"},
+		"too large": {413, `{"error_code":"invalid","reason_code":"REQUEST_INVALID","message":"the request body must be at most 1 MiB","retryable":false}`,
+			WorkflowError{Status: 413, Code: "invalid", Reason: "REQUEST_INVALID", Message: "the request body must be at most 1 MiB"}, "workflow: invalid REQUEST_INVALID (HTTP 413): the request body must be at most 1 MiB"},
 		"a missing permission": {401, `{"error":"unauthorized: missing permission workflow.exec"}`,
 			WorkflowError{Status: 401, Code: "denied", Message: "the caller needs the permission workflow.exec"}, "workflow: denied (HTTP 401): the caller needs the permission workflow.exec"},
 		// Not an error of the contract: the code of the status, none of the text.
