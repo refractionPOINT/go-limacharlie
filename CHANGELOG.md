@@ -68,10 +68,14 @@ Hive write retries:
 - `HiveClient.Add` and `Update` keep the client's usual retries and return
   the acknowledgement as given. `Update` always sends the etag it read, and
   `Add` sends `HiveArgs.ETag` when set (`UpdateTx` does). When such a write
-  is sent again after an unanswered attempt (a transport error or a 5xx) and
-  the API answers `ETAG_MISMATCH`, the earlier attempt may have applied it:
-  the error is `ErrHiveWriteOutcomeUnknown`, wrapping the API's answer.
-  `UpdateTx` returns that error instead of running its transaction again.
+  is sent again after an attempt whose answer was lost or unreadable (any
+  failure but a 401 or a 429) and the API answers `ETAG_MISMATCH`, the
+  earlier attempt may have applied it: the error is
+  `ErrHiveWriteOutcomeUnknown`, wrapping the API's answer. `UpdateTx`
+  returns that error instead of running its transaction again.
+- `UpdateTx` runs its transaction at most 16 times when another writer keeps
+  changing the record, then returns the last `ETAG_MISMATCH`. It used to
+  retry without a bound.
 
 Structured gateway details (`error_code`, `reason_code`, `field`) are
 available on `RESTError`, `BatchResponse` and `SyncRefusedRecord`. A push
@@ -81,8 +85,10 @@ error chain are the API error's.
 
 The bundled contract schema bounds every policy `limits` member: counts are
 at least 1 and decimal budgets positive (`"0"` and `"01"` are refused), as
-Hive requires. A typed `workflow.Limits` refuses a member present with a
-zero value when decoding or encoding, instead of dropping it.
+Hive requires. A typed `workflow.Limits` applies Hive's whole rule when
+decoding or encoding: each count from 1 to its maximum, and each decimal
+budget canonical and at most 2^63-1. It used to drop a member present with a
+zero value.
 
 ### New permissions for Workflows v3
 

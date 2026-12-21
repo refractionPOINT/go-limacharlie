@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -52,11 +53,19 @@ func TestHivePlainWritesRetryAfterGatewayTimeout(t *testing.T) {
 // applyFirstHivePostThenTimeout lets the mock apply the first POST under
 // path, then answers it with a 504 as a gateway whose reply was lost would.
 func applyFirstHivePostThenTimeout(ms *MockServer, path string) *atomic.Int32 {
+	return applyFirstHivePostThen(ms, path, func(w http.ResponseWriter) {
+		http.Error(w, `{"error":"gateway timeout"}`, http.StatusGatewayTimeout)
+	})
+}
+
+// applyFirstHivePostThen lets the mock apply the first POST under path, then
+// answers it with lost instead of the mock's answer.
+func applyFirstHivePostThen(ms *MockServer, path string, lost func(http.ResponseWriter)) *atomic.Int32 {
 	var posts atomic.Int32
 	ms.CustomHandlers[path] = func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost && posts.Add(1) == 1 {
 			ms.handleHive(httptest.NewRecorder(), req)
-			http.Error(w, `{"error":"gateway timeout"}`, http.StatusGatewayTimeout)
+			lost(w)
 			return
 		}
 		ms.handleHive(w, req)
@@ -109,6 +118,27 @@ func TestHiveRetriedEtagWriteOutcomeUnknown(t *testing.T) {
 			require.Equal(t, "2", ms.HiveStore["dr-general/"+testOID]["r"].Data["v"])
 		})
 	}
+}
+
+// A 200 that cannot be read is retried like a lost answer, and the write it
+// acknowledged had landed: the retry's ETAG_MISMATCH is an unknown outcome.
+func TestHiveRetriedAfterUnreadableAnswerOutcomeUnknown(t *testing.T) {
+	ms, org := setupMock(t)
+	h := NewHiveClient(org)
+	args := HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "r", Data: Dict{"v": "1"}}
+	_, err := h.Add(args)
+	require.NoError(t, err)
+
+	posts := applyFirstHivePostThen(ms, "/v1/hive/", func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not json"))
+	})
+	args.Data = Dict{"v": "2"}
+	_, err = h.Update(args)
+	require.ErrorIs(t, err, ErrHiveWriteOutcomeUnknown)
+	require.Contains(t, err.Error(), "ETAG_MISMATCH")
+	require.Equal(t, int32(2), posts.Load())
+	require.Equal(t, "2", ms.HiveStore["dr-general/"+testOID]["r"].Data["v"])
 }
 
 // Without an unanswered attempt, a stale etag is the plain ETAG_MISMATCH.
@@ -169,6 +199,36 @@ func TestHiveUpdateTxStopsOnUnknownOutcome(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, calls)
 	require.Equal(t, float64(11), ms.HiveStore["dr-general/"+testOID]["r"].Data["n"])
+}
+
+// UpdateTx gives up after updateTxMaxAttempts writes refused because another
+// writer changed the record each time, with the last ETAG_MISMATCH.
+func TestHiveUpdateTxBoundsConflicts(t *testing.T) {
+	ms, org := setupMock(t)
+	h := NewHiveClient(org)
+	_, err := h.Add(HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "r", Data: Dict{"n": float64(1)}})
+	require.NoError(t, err)
+
+	var posts atomic.Int32
+	ms.CustomHandlers["/v1/hive/"] = func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			n := posts.Add(1)
+			rec := ms.HiveStore["dr-general/"+testOID]["r"]
+			rec.SysMtd.Etag = fmt.Sprintf("changed-by-another-writer-%d", n)
+			ms.HiveStore["dr-general/"+testOID]["r"] = rec
+		}
+		ms.handleHive(w, req)
+	}
+	calls := 0
+	_, err = h.UpdateTx(HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "r"},
+		func(rec *HiveData) (*HiveData, error) {
+			calls++
+			return rec, nil
+		})
+	require.ErrorContains(t, err, "ETAG_MISMATCH")
+	require.NotErrorIs(t, err, ErrHiveWriteOutcomeUnknown)
+	require.Equal(t, updateTxMaxAttempts, calls)
+	require.Equal(t, int32(updateTxMaxAttempts), posts.Load())
 }
 
 // A plain write accepts the acknowledgement the API gives; a conditional one

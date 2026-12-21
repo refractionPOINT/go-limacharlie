@@ -653,6 +653,10 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 	return h.set(args, target, reqData, false)
 }
 
+// updateTxMaxAttempts bounds how many times UpdateTx runs tx and writes
+// when the record keeps changing between its read and its write.
+const updateTxMaxAttempts = 16
+
 func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveData, error)) (*HiveResp, error) {
 	// Perform a transactional update of the record
 	// by using the "etag" provided by the API to make
@@ -669,7 +673,7 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 	if err != nil && !strings.Contains(err.Error(), "RECORD_NOT_FOUND") {
 		return nil, err
 	}
-	for {
+	for attempt := 1; ; attempt++ {
 		eTag := ""
 		if rec != nil {
 			eTag = rec.SysMtd.Etag
@@ -699,6 +703,11 @@ func (h *HiveClient) UpdateTx(args HiveArgs, tx func(record *HiveData) (*HiveDat
 			// A write whose outcome is unknown may have applied this tx:
 			// running tx again could apply it twice.
 			if errors.Is(err, ErrHiveWriteOutcomeUnknown) || !strings.Contains(err.Error(), "ETAG_MISMATCH") {
+				return nil, err
+			}
+			// The record keeps changing under us: give up rather than
+			// loop for as long as another writer does.
+			if attempt >= updateTxMaxAttempts {
 				return nil, err
 			}
 			updResp = nil

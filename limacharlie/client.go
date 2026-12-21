@@ -105,9 +105,10 @@ type restRequest struct {
 	// waits and retries.
 	noAmbiguousRetry bool
 	// ambiguousRetry, when set, is set to true when reliableRequest sends
-	// the request again after an attempt whose outcome is unknown (a
-	// transport error or a 5xx): the server may have acted on the earlier
-	// attempt, so the answer to a later one can describe that effect.
+	// the request again after an attempt whose outcome is unknown (any
+	// failure but a 401 or a 429, including a 200 that was cut off or was not
+	// JSON): the server may have acted on the earlier attempt, so the answer
+	// to a later one can describe that effect.
 	ambiguousRetry *bool
 	// tokenFresh tells reliableRequest the client's JWT was fetched for this
 	// very call (by the caller, before it), so a 401 is a refusal and fetching
@@ -416,7 +417,11 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 		}
 		var statusCode int
 		statusCode, err = c.request(ctx, verb, path, request)
-		lastAmbiguous = err != nil && (statusCode == 0 || statusCode >= 500)
+		// Every failed attempt may have been applied except an
+		// Unauthorized or Too Many Requests answer, which the API gives
+		// before acting. That includes a 200 whose body was cut off or
+		// was not JSON.
+		lastAmbiguous = err != nil && statusCode != http.StatusUnauthorized && statusCode != http.StatusTooManyRequests
 		if err == nil && isSuccessStatus(statusCode) {
 			break
 		}
