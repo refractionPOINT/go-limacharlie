@@ -267,6 +267,10 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				// if new config data exists in current config
 				// check to see if data is equal if not update
 				curData := currentConfigData[hiveKey]
+				// A configuration that doesn't mention ui_actions (one
+				// exported before sync knew them, for example) leaves the
+				// stored ones alone.
+				ncd.UsrMtd.UIActions = keptUIActions(ncd.UsrMtd.UIActions, curData.UsrMtd.UIActions)
 				equals, err := ncd.Equals(curData)
 				if err != nil {
 					return orgOps, err
