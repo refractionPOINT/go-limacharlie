@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -366,7 +367,10 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // regional targets, then waits for verification and grant delivery. Omit targets
 // for this org. An explicit list grants access only to those organizations.
 // Use a context deadline: without one the wait ends after 45 minutes with
-// context.DeadlineExceeded. On polling failure the last build is returned too.
+// context.DeadlineExceeded. A poll that gets no answer is repeated until then; if
+// the last ones got none, the error is also a WorkflowError with the code
+// "unavailable". Whenever the wait ends early, the last build is returned too: it
+// goes on, so poll its BuildID with WorkflowGetBuild.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
@@ -431,6 +435,7 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		ctx, cancel = context.WithTimeout(ctx, workflowPublicationTimeout)
 		defer cancel()
 	}
+	var lost *WorkflowError // why the last poll got no answer
 	for delay := time.Duration(0); ; {
 		if build.PackageSHA256 != digest {
 			return build, &WorkflowError{Code: "package_mismatch"}
@@ -448,15 +453,47 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			return build, &WorkflowError{Code: "invalid_response"}
 		}
 		if err := waitForRetry(ctx, delay); err != nil {
-			return build, err
+			if lost == nil || !errors.Is(err, context.DeadlineExceeded) {
+				return build, err
+			}
+			return build, &WorkflowError{
+				Code: "unavailable", Status: lost.Status, Retryable: true, cause: err,
+				Message: "the last polls of build " + build.BuildID + " got no answer, and it may still be running: go on with WorkflowGetBuild",
+			}
 		}
-		next, err := org.WorkflowGetBuild(ctx, wf.GetBuildRequest{BuildID: build.BuildID})
-		if err != nil {
+		poll, cancel := context.WithTimeout(ctx, workflowPollTimeout)
+		next, err := org.WorkflowGetBuild(poll, wf.GetBuildRequest{BuildID: build.BuildID})
+		cancel()
+		switch failure, again := workflowLostRead(err); {
+		case err == nil:
+			build, lost = next, nil
+			delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
+		case ctx.Err() != nil: // the next turn says how the wait ended
+		case !again:
 			return build, err
+		default:
+			lost = failure
+			delay = min(workflowPollTimeout, max(time.Second, delay*2))
+			// The service may ask for more, here at most an hour.
+			delay = max(delay, time.Duration(min(failure.RetryAfterMS, 3_600_000))*time.Millisecond)
 		}
-		build = next
-		delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
 	}
+}
+
+// workflowPollTimeout bounds one poll of a build: a small read, so rather ask
+// again than wait long for a lost answer.
+const workflowPollTimeout = 15 * time.Second
+
+// workflowLostRead reports whether a read failed in a way that says nothing
+// about what it reads (no answer, 408, 429 or 5xx), so that it can be repeated.
+func workflowLostRead(err error) (*WorkflowError, bool) {
+	var e *WorkflowError
+	if !errors.As(err, &e) {
+		return &WorkflowError{Code: "transport", cause: err}, errors.Is(err, context.DeadlineExceeded)
+	}
+	return e, e.Code == "transport" || e.Code == "unavailable" ||
+		e.Status == http.StatusRequestTimeout || e.Status == http.StatusTooManyRequests || e.Status >= 500 ||
+		e.Code == "invalid_response" && e.cause != nil // the answer was cut
 }
 
 func workflowChunk(off, size uint64, data []byte, eof bool, hash string) bool {

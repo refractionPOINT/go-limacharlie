@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: a lost answer no longer ends the wait for a build
+
+- `Publish` asks again when a poll of the build gets no answer, a 408, a 429 or a 5xx, with backoff until the context's deadline (or 45 minutes). Before, one lost answer ended it with an error although the build went on. One poll takes at most 15 seconds. The requests that upload and start the build are never repeated.
+- When the deadline passes and the last polls got no answer, the error is a `WorkflowError` with the code `unavailable` that names the build ID. It still matches `context.DeadlineExceeded`, and the last known build is returned with it, as before.
+- When the service that issues tokens does not answer, a workflow request fails with the code `unavailable`. Before, it was `authentication_failed`.
+
 ### Workflows: find the step that failed
 
 - `WorkflowListJobs` and `WorkflowListJobsPages` accept a `State`, for example `failed`, and return only the jobs in that state, looked for in the whole run. A page can then be short or empty and still have a `Cursor`: only a page without one is the last. `WorkflowListJobsPages` follows them all.
