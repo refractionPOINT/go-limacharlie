@@ -640,15 +640,10 @@ func (h *HiveClient) Update(args HiveArgs) (*HiveResp, error) {
 		usrMtd.Comment = *args.Comment
 	}
 
-	// empty data request only update with usr_mtd and etag
-	reqData := Dict{}
+	// Of the system metadata, only the etag is ever sent back.
+	reqData := Dict{"usr_mtd": usrMtd, "etag": existing.SysMtd.Etag}
 	if target == "data" {
 		reqData["data"] = existing.Data
-		reqData["usr_mtd"] = usrMtd
-		reqData["sys_mtd"] = existing.SysMtd
-	} else {
-		reqData["usr_mtd"] = usrMtd
-		reqData["etag"] = existing.SysMtd.Etag
 	}
 
 	return h.set(args, target, reqData, false)
@@ -823,15 +818,29 @@ func (b *HiveBatch) GetRecordMtd(record RecordID) {
 	})
 }
 
+// precondition keeps the parts of a record's system metadata that a write may
+// carry. The rest is set by the service and never sent back.
+func (m SysMtd) precondition() SysMtd {
+	return SysMtd{Etag: m.Etag, WriteVersion: m.WriteVersion}
+}
+
+// SetRecord adds a write of a whole record. Of config.SysMtd, only the etag
+// and write version are sent.
 func (b *HiveBatch) SetRecord(record RecordID, config ConfigRecordMutation) {
+	if config.SysMtd != nil {
+		mtd := config.SysMtd.precondition()
+		config.SysMtd = &mtd
+	}
 	b.requests = append(b.requests, Dict{
 		"set_record": MutationRequest{Record: record, Config: config},
 	})
 }
 
+// SetRecordMtd adds a write of a record's user metadata. Of sysMtd, only the
+// etag and write version are sent.
 func (b *HiveBatch) SetRecordMtd(record RecordID, usrMtd UsrMtd, sysMtd SysMtd) {
 	b.requests = append(b.requests, Dict{
-		"set_record_mtd": MtdMutationRequest{Record: record, UsrMtd: usrMtd, SysMtd: sysMtd},
+		"set_record_mtd": MtdMutationRequest{Record: record, UsrMtd: usrMtd, SysMtd: sysMtd.precondition()},
 	})
 }
 

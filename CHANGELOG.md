@@ -8,6 +8,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Hive writes send back only the etag
+
+- `HiveClient.Update` with `Data` now sends the etag it read as the write's condition, as an update of the metadata alone already did. Before, it sent the whole `sys_mtd`, which the service ignores, so a change made by someone else between the read and the write was overwritten; it is now refused with `ETAG_MISMATCH`. Use `UpdateTx` to retry on the new version.
+- `HiveBatch.SetRecord` and `SetRecordMtd` send only the etag and write version of the `SysMtd` they are given. The service sets the other fields itself.
+
 ### Workflows keyed starts, tables, rollback and fleet (experimental, breaking)
 
 - `WorkflowStartRun` accepts `key`, `delay_seconds`, `start_at_ms` and `flush`. `delay_seconds` and `start_at_ms` cannot be combined. Receipts carry `outcome` (`started`, `queued` or `pending`) and the key.
