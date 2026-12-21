@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "b17a74428846cb8477d75ef9e83fe54d847f9c370a2a259bde163eb4cf4a43c5", "vectors": "109c178bfed70bbfb7d417d8357424b223ed00abc10de3913eccc9c3ff99f5f4"}
+	hashes := map[string]string{"schema": "e879d33aaa297a070a1f128d6062e0c44251f9303b53107921d86ec2fdcbb028", "vectors": "109c178bfed70bbfb7d417d8357424b223ed00abc10de3913eccc9c3ff99f5f4"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))

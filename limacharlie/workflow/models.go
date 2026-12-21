@@ -1194,6 +1194,7 @@ type GraphNode struct {
 	Scope           []string          `json:"scope"`
 	Use             string            `json:"use"`
 	States          map[string]uint64 `json:"states"`
+	Queued          uint64            `json:"queued,omitempty"`
 	Attempts        uint64            `json:"attempts"`
 	FirstStartMS    uint64            `json:"first_start_ms,omitempty"`
 	LastEndMS       uint64            `json:"last_end_ms,omitempty"`
