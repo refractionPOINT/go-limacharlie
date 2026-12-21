@@ -4,6 +4,7 @@ package limacharlie
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -359,6 +360,11 @@ func (org *Organization) workflowToken(ctx context.Context, auth *workflowTokenC
 			return "", ctx.Err()
 		}
 		if err != nil || token == "" {
+			var refused RESTError
+			if err != nil && (!errors.As(err, &refused) || strings.HasPrefix(refused.s, "5") || strings.HasPrefix(refused.s, "408") || strings.HasPrefix(refused.s, "429")) {
+				// No answer about the credentials, and the request was not sent.
+				return "", &WorkflowError{Code: "unavailable", Retryable: true, cause: err}
+			}
 			return "", &WorkflowError{Code: "authentication_failed"}
 		}
 		// exp is a scheduling hint only. The service authenticates the token.
@@ -467,7 +473,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil || int64(len(raw)) > limit {
-		return nil, &WorkflowError{Code: "invalid_response", Status: resp.StatusCode, Unknown: write, cause: ctx.Err()}
+		return nil, &WorkflowError{Code: "invalid_response", Status: resp.StatusCode, Unknown: write, cause: cmp.Or(ctx.Err(), err)}
 	}
 	if resp.StatusCode != want {
 		if op == "hive" {

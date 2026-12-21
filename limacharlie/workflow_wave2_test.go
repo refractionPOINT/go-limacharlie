@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -1085,6 +1086,103 @@ func TestWorkflowPublicationTimeout(t *testing.T) {
 	last, err := org.waitForPublication(context.Background(), building, oldArtifact)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, "building", last.State)
+}
+
+type cutBody struct{}
+
+func (cutBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (cutBody) Close() error             { return nil }
+
+// A poll without an answer says nothing about the build: it is repeated until
+// the deadline. A refusal ends the wait. The time is the bubble's own.
+func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
+	building := &wf.Build{BuildID: "job", Revision: "1", State: "building", PackageSHA256: oldArtifact}
+	completed := &wf.Build{BuildID: "job", Revision: "2", State: "completed", PackageSHA256: oldArtifact, ArtifactSHA256: newArtifact}
+	type reply func(*http.Request) (*http.Response, error)
+	status := func(code int, body any) reply {
+		return func(*http.Request) (*http.Response, error) { return workflowResponse(code, body) }
+	}
+	hangs := func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	busy := wf.Error{ErrorCode: "unavailable", Retryable: true, RetryAfterMS: 60_000}
+	wait := func(replies []reply, last reply) (build *wf.Build, err error, polls int, took time.Duration) {
+		synctest.Test(t, func(t *testing.T) {
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, http.MethodGet, r.Method)
+				polls++
+				if polls <= len(replies) {
+					return replies[polls-1](r)
+				}
+				return last(r)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			defer cancel()
+			start := time.Now()
+			build, err = org.waitForPublication(ctx, building, oldArtifact)
+			took = time.Since(start)
+		})
+		return
+	}
+
+	lost := []reply{
+		status(504, "upstream request timeout"),
+		func(*http.Request) (*http.Response, error) { return nil, io.EOF },
+		hangs,
+		status(429, "{}"),
+		status(408, ""),
+		func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: cutBody{}}, nil
+		},
+		status(200, building),
+		status(503, busy),
+	}
+	build, err, polls, took := wait(lost, status(200, completed))
+	require.NoError(t, err)
+	require.Equal(t, completed, build)
+	require.Equal(t, len(lost)+1, polls)
+	// 1+2+4+8+15+15 s of backoff, 15 s for the poll that hangs, 5 s after an
+	// answer and the 60 s the service asks for.
+	require.Equal(t, 125*time.Second, took)
+
+	for name, last := range map[string]reply{"504": status(504, ""), "no answer": hangs} {
+		build, err, _, took = wait(nil, last)
+		require.Equal(t, building, build, name)
+		require.Equal(t, "unavailable", WorkflowErrorCode(err), name)
+		require.ErrorIs(t, err, context.DeadlineExceeded, name)
+		require.ErrorContains(t, err, "build job", name)
+		require.Equal(t, 10*time.Minute, took, name)
+	}
+	// The last poll was answered: only the time is up.
+	_, err, _, _ = wait([]reply{status(504, "")}, status(200, building))
+	require.Equal(t, context.DeadlineExceeded, err)
+
+	for code, want := range map[int]string{401: "denied", 403: "denied", 404: "not_found", 400: "invalid_response", 200: "invalid_response"} {
+		build, err, polls, _ = wait(nil, status(code, "{}"))
+		require.Equal(t, building, build, code)
+		require.Equal(t, want, WorkflowErrorCode(err), code)
+		require.Equal(t, 1, polls, code)
+	}
+}
+
+// Without an answer from the token service nothing is known about the credentials.
+func TestWorkflowTokenServiceUnavailable(t *testing.T) {
+	for status, want := range map[int]string{0: "unavailable", 503: "unavailable", 429: "unavailable", 401: "authentication_failed", 400: "authentication_failed"} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			require.Equal(t, "jwt.invalid", r.URL.Host)
+			if status == 0 {
+				return nil, io.EOF
+			}
+			resp, err := workflowResponse(status, "")
+			resp.Status = fmt.Sprintf("%d %s", status, http.StatusText(status))
+			return resp, err
+		})
+		org.client.options.JWT, org.client.options.APIKey, org.client.jwtURL = "", "fixture", "https://jwt.invalid"
+		_, err := org.WorkflowGetBuild(t.Context(), wf.GetBuildRequest{BuildID: "job"})
+		require.Equal(t, want, WorkflowErrorCode(err), status)
+		require.False(t, IsWorkflowOutcomeUnknown(err))
+	}
 }
 
 func TestWorkflowReviewQueue(t *testing.T) {
