@@ -33,6 +33,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `Release` has `Reviews`, `SubmittedMS` and `Connections`. The release history has `Reviewer` and `Review`. A `Starter` has `Title`, `Category` and `Uses`.
 - The new fields are optional and need no new permission. An absent one is not known or not visible to the caller.
 
+### Sync: a workflow policy that names a rule by its short name
+
+- `SyncPush` no longer writes a `workflow_policy` record again on every run when its `dr_rules` name a rule without the namespace, such as `my-rule`. The API stores the full name `general.my-rule`, and sync now compares both as the same rule. Both forms stay valid in a configuration.
+- `MockServer` stores the full name, like the API.
+
 ### Sync: organizations without outputs
 
 - `Outputs` returns an empty map for an organization that has no outputs. Before, it returned `ErrorResourceNotFound`. Because of that, `SyncPush` could not add the first output to an organization, and `SyncFetch` with `SyncOutputs` failed for one that had none. A refusal, such as a missing `output.list` permission, is still an error. If your code matched `ErrorResourceNotFound` to detect "no outputs", check for an empty map instead.
