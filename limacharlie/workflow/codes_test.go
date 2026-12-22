@@ -192,6 +192,24 @@ func TestMembers(t *testing.T) {
 	}
 }
 
+func TestBoundedMembers(t *testing.T) {
+	for _, x := range []struct {
+		model, path string
+		bounded     bool
+	}{
+		{"CaseView", "tags", true},
+		{"CaseView", "status", true},
+		{"CaseNoteItem", "workflow", true},
+		{"CaseView", "assignees", false}, // a list without a maximum
+		{"SearchResult", "rows", false},  // events may have any field
+		{"CaseView", "nothing", false},
+	} {
+		if got := BoundedMember(x.model, strings.Split(x.path, "/")); got != x.bounded {
+			t.Errorf("%s/%s: bounded %v", x.model, x.path, got)
+		}
+	}
+}
+
 // Every value of the contract is one that a later list may have.
 func TestKnownValuesOfAnswers(t *testing.T) {
 	for name, d := range definitions {

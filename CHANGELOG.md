@@ -12,6 +12,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - The catalog has new operations: sensors (`sensor.get@2`, `sensor.list@1`, `sensor.count@1`, `sensor.isolate@1`, `sensor.rejoin@1`, `sensor.tag@1`), cases (`cases.get@1`, `cases.update@1`, `cases.notes@1`, `cases.note@1`, `cases.link@1`, `cases.note_receipt@1`), `detection.get@1`, `event.around@1`, `search.query@1`, `lookup.get@1`, `ioc.prevalence@1`, `notify.person@1` and `adapter.list@1`, with their models.
 - `AdapterOperation` has `Description`, `Permissions` (what the workflow's key needs), `Refusals` (the reasons for which the operation refuses) and `ApprovalArgs`. **Breaking:** it has slices, so two values can no longer be compared with `==`.
+- Results can have longer names and tags than an input may have: the service limits what it stores in characters, and an input has a limit in bytes. `AdapterItem.Name` has up to 1450 bytes.
 - `WorkflowPreviewRevocation` takes the selector `table` with the GUID of a `workflow_table` record, and says which releases use it.
 - `RunEnv` is what a flow reads as `w.run_id` and `w.org`; `Case.Run` sets it for a suite case. A suite case can also have an observation `table_change`: something else than the run changes or deletes a record at a given time.
 - New optional fields, absent when they are not known or not visible to the caller:
