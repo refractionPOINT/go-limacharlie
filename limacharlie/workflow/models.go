@@ -217,6 +217,7 @@ type Case struct {
 	Baseline     *Baseline                        `json:"baseline,omitempty"`
 	Tables       map[string]map[string]SeedRecord `json:"tables,omitempty"`
 	Trigger      *CaseTrigger                     `json:"trigger,omitempty"`
+	Run          *RunEnv                          `json:"run,omitempty"`
 }
 type TestSuite struct {
 	ID    string `json:"id"`
@@ -970,16 +971,15 @@ type ActivationStatusPage struct {
 	Cursor string             `json:"cursor,omitempty"`
 }
 type PolicyCheck struct {
-	Workflow      string   `json:"workflow"`
-	IntentSHA256  string   `json:"intent_sha256"`
-	PackageSHA256 string   `json:"package_sha256"`
-	ReleaseSHA256 string   `json:"release_sha256,omitempty"`
-	State         string   `json:"state"`
-	Reason        string   `json:"reason,omitempty"`
-	Author        string   `json:"author,omitempty"`
-	AuthorLabel   string   `json:"author_label,omitempty"`
-	DryRun        bool     `json:"dry_run"`
-	Warnings      []string `json:"warnings,omitempty"`
+	Workflow      string `json:"workflow"`
+	IntentSHA256  string `json:"intent_sha256"`
+	PackageSHA256 string `json:"package_sha256"`
+	ReleaseSHA256 string `json:"release_sha256,omitempty"`
+	State         string `json:"state"`
+	Reason        string `json:"reason,omitempty"`
+	Author        string `json:"author,omitempty"`
+	AuthorLabel   string `json:"author_label,omitempty"`
+	DryRun        bool   `json:"dry_run"`
 }
 type Artifact struct {
 	ArtifactSHA256   string   `json:"artifact_sha256"`
@@ -1518,31 +1518,30 @@ type StartTrigger struct {
 	Timezone string   `json:"timezone,omitempty"`
 }
 type Health struct {
-	Workflow                 string            `json:"workflow"`
-	Active                   string            `json:"active"`
-	Waiting                  string            `json:"waiting"`
-	PendingKeys              string            `json:"pending_keys"`
-	QueuedEvents             string            `json:"queued_events"`
-	OldestPendingMS          uint64            `json:"oldest_pending_ms,omitempty"`
-	LagMS                    uint64            `json:"lag_ms"`
-	CountedSinceMS           uint64            `json:"counted_since_ms,omitempty"`
-	StartsLastHour           string            `json:"starts_last_hour"`
-	EventsLastHour           string            `json:"events_last_hour"`
-	FailuresLastHour         string            `json:"failures_last_hour"`
-	RefusalsLastHour         map[string]string `json:"refusals_last_hour"`
-	Thresholds               HealthThresholds  `json:"thresholds"`
-	State                    string            `json:"state"`
-	Alerts                   []string          `json:"alerts"`
-	AlertDetails             []HealthAlert     `json:"alert_details,omitempty"`
-	MonitorConfigured        *bool             `json:"monitor_configured,omitempty"`
-	DayCountedSinceMS        uint64            `json:"day_counted_since_ms,omitempty"`
-	StartsLastDay            string            `json:"starts_last_day,omitempty"`
-	FailuresLastDay          string            `json:"failures_last_day,omitempty"`
-	RecentRuns               []RecentRun       `json:"recent_runs,omitempty"`
-	Triggers                 []StartTrigger    `json:"triggers,omitempty"`
-	RebuildRequired          bool              `json:"rebuild_required,omitempty"`
-	RebuildByMS              uint64            `json:"rebuild_by_ms,omitempty"`
-	OwnWritesSkippedLastHour string            `json:"own_writes_skipped_last_hour,omitempty"`
+	Workflow          string            `json:"workflow"`
+	Active            string            `json:"active"`
+	Waiting           string            `json:"waiting"`
+	PendingKeys       string            `json:"pending_keys"`
+	QueuedEvents      string            `json:"queued_events"`
+	OldestPendingMS   uint64            `json:"oldest_pending_ms,omitempty"`
+	LagMS             uint64            `json:"lag_ms"`
+	CountedSinceMS    uint64            `json:"counted_since_ms,omitempty"`
+	StartsLastHour    string            `json:"starts_last_hour"`
+	EventsLastHour    string            `json:"events_last_hour"`
+	FailuresLastHour  string            `json:"failures_last_hour"`
+	RefusalsLastHour  map[string]string `json:"refusals_last_hour"`
+	Thresholds        HealthThresholds  `json:"thresholds"`
+	State             string            `json:"state"`
+	Alerts            []string          `json:"alerts"`
+	AlertDetails      []HealthAlert     `json:"alert_details,omitempty"`
+	MonitorConfigured *bool             `json:"monitor_configured,omitempty"`
+	DayCountedSinceMS uint64            `json:"day_counted_since_ms,omitempty"`
+	StartsLastDay     string            `json:"starts_last_day,omitempty"`
+	FailuresLastDay   string            `json:"failures_last_day,omitempty"`
+	RecentRuns        []RecentRun       `json:"recent_runs,omitempty"`
+	Triggers          []StartTrigger    `json:"triggers,omitempty"`
+	RebuildRequired   bool              `json:"rebuild_required,omitempty"`
+	RebuildByMS       uint64            `json:"rebuild_by_ms,omitempty"`
 }
 type HealthPage struct {
 	Items  []Health `json:"items"`
