@@ -8,6 +8,18 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: go on after a failed step
+
+A flow can catch a step that failed (`except Failed`). These need a workflow service of generation 4.
+
+- `ListRunsRequest.HandledFailures` lists the runs that ended without failing after a handler took over.
+- The suite assertion `handled` checks the reason that a handler got, and `CaughtFailure` is what the handler reads.
+- New optional fields, absent when no handler took over or when the service is older:
+  - `Run.HandledFailures`: how many, and the step and reason of the first. `GraphNode.HandledFailures`: the number for each reason.
+  - `Event`, `Step`, `Trace` and `StepSide`: `Failure`, the reason that the handler got. `HealthEventBody`: `FailedStep`.
+  - `Health`: `HandledFailuresLastHour`, `HandledFailuresLastDay` and `FailureAlertConfigured`, which says whether anybody is told when a run fails.
+  - `FailedInput`: `Reason`, why the input that an approval depends on failed.
+
 ### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
 
 The new operations and routes need a workflow service of generation 3.

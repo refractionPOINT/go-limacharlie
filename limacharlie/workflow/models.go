@@ -188,9 +188,10 @@ type Expect struct {
 	Assertions []Assertion `json:"assertions"`
 }
 type Step struct {
-	At     Occurrence `json:"at"`
-	State  string     `json:"state"`
-	Reason string     `json:"reason,omitempty"`
+	At      Occurrence `json:"at"`
+	State   string     `json:"state"`
+	Reason  string     `json:"reason,omitempty"`
+	Failure string     `json:"failure,omitempty"`
 }
 type Baseline struct {
 	State string `json:"state"`
@@ -238,6 +239,7 @@ type Trace struct {
 	At         Occurrence      `json:"at"`
 	State      string          `json:"state"`
 	Reason     string          `json:"reason,omitempty"`
+	Failure    string          `json:"failure,omitempty"`
 	Branch     string          `json:"branch,omitempty"`
 	Output     json.RawMessage `json:"output,omitempty"`
 	Intent     json.RawMessage `json:"intent,omitempty"`
@@ -273,6 +275,7 @@ type ReplayGap struct {
 type StepSide struct {
 	State         string          `json:"state"`
 	Reason        string          `json:"reason,omitempty"`
+	Failure       string          `json:"failure,omitempty"`
 	Branch        string          `json:"branch,omitempty"`
 	Output        json.RawMessage `json:"output,omitempty"`
 	OutputOmitted string          `json:"output_omitted,omitempty"`
@@ -827,6 +830,15 @@ type NotifyMessageInput struct {
 	Text    string `json:"text"`
 	Step    string `json:"step,omitempty"`
 }
+type CaughtFailure struct {
+	Step       string `json:"step"`
+	Reason     string `json:"reason"`
+	Status     uint64 `json:"status"`
+	Detail     string `json:"detail"`
+	Attempts   uint64 `json:"attempts"`
+	Response   Object `json:"response,omitempty"`
+	MergedInto uint64 `json:"merged_into,omitempty"`
+}
 type ClaimResult struct {
 	Joined bool   `json:"joined"`
 	RunID  string `json:"run_id"`
@@ -1252,6 +1264,7 @@ type FailedInput struct {
 	Items       uint64   `json:"items,omitempty"`
 	FeedsAction bool     `json:"feeds_action"`
 	Fields      []string `json:"fields,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
 }
 type ApprovalDetail struct {
 	ApprovalID      string        `json:"approval_id"`
@@ -1383,6 +1396,11 @@ type PendingApproval struct {
 	TargetLabel string `json:"target_label,omitempty"`
 	ExpiresAtMS uint64 `json:"expires_at_ms"`
 }
+type HandledFailures struct {
+	Count  uint64 `json:"count"`
+	StepID string `json:"step_id"`
+	Reason string `json:"reason"`
+}
 type Run struct {
 	RunID            string            `json:"run_id"`
 	Workflow         string            `json:"workflow"`
@@ -1407,6 +1425,7 @@ type Run struct {
 	StartedBy        string            `json:"started_by,omitempty"`
 	StartedByLabel   string            `json:"started_by_label,omitempty"`
 	Rule             string            `json:"rule,omitempty"`
+	HandledFailures  *HandledFailures  `json:"handled_failures,omitempty"`
 }
 type RunHealthPage struct {
 	Workflow         string `json:"workflow"`
@@ -1499,6 +1518,7 @@ type Event struct {
 	DeniedRunID    string       `json:"denied_run_id,omitempty"`
 	DetailCode     string       `json:"detail_code,omitempty"`
 	Call           *OutsideCall `json:"call,omitempty"`
+	Failure        string       `json:"failure,omitempty"`
 	CommittedAt    string       `json:"committed_at"`
 }
 type Obligation struct {
@@ -1658,6 +1678,9 @@ type Health struct {
 	RebuildByMS              uint64            `json:"rebuild_by_ms,omitempty"`
 	OwnWritesSkippedLastHour string            `json:"own_writes_skipped_last_hour,omitempty"`
 	UnmatchedAnswersLastHour string            `json:"unmatched_answers_last_hour,omitempty"`
+	HandledFailuresLastHour  string            `json:"handled_failures_last_hour,omitempty"`
+	HandledFailuresLastDay   string            `json:"handled_failures_last_day,omitempty"`
+	FailureAlertConfigured   *bool             `json:"failure_alert_configured,omitempty"`
 }
 type HealthPage struct {
 	Items  []Health `json:"items"`
@@ -1686,6 +1709,7 @@ type HealthEventBody struct {
 	WindowS       uint64  `json:"window_s,omitempty"`
 	HomeOID       string  `json:"home_oid,omitempty"`
 	Rule          string  `json:"rule,omitempty"`
+	FailedStep    string  `json:"failed_step,omitempty"`
 }
 type HealthEvent struct {
 	Routing HealthRouting   `json:"routing"`
@@ -1797,6 +1821,7 @@ type GraphNode struct {
 	JobIds          []string          `json:"job_ids"`
 	ChildRunIds     []string          `json:"child_run_ids,omitempty"`
 	ValuesAvailable bool              `json:"values_available"`
+	HandledFailures map[string]uint64 `json:"handled_failures,omitempty"`
 }
 type RunGraph struct {
 	RunID  string      `json:"run_id"`
@@ -2095,14 +2120,15 @@ type GetRunRequest struct {
 	RunID string `json:"run_id"`
 }
 type ListRunsRequest struct {
-	Workflow      string `json:"workflow,omitempty"`
-	State         string `json:"state,omitempty"`
-	ReleaseSHA256 string `json:"release_sha256,omitempty"`
-	SourceOID     string `json:"source_oid,omitempty"`
-	FromMS        uint64 `json:"from_ms,omitempty"`
-	UntilMS       uint64 `json:"until_ms,omitempty"`
-	Cursor        string `json:"cursor,omitempty"`
-	Limit         uint64 `json:"limit,omitempty"`
+	Workflow        string `json:"workflow,omitempty"`
+	State           string `json:"state,omitempty"`
+	ReleaseSHA256   string `json:"release_sha256,omitempty"`
+	SourceOID       string `json:"source_oid,omitempty"`
+	FromMS          uint64 `json:"from_ms,omitempty"`
+	UntilMS         uint64 `json:"until_ms,omitempty"`
+	HandledFailures bool   `json:"handled_failures,omitempty"`
+	Cursor          string `json:"cursor,omitempty"`
+	Limit           uint64 `json:"limit,omitempty"`
 }
 type ObserveRunsRequest struct {
 	Workflow      string `json:"workflow"`
