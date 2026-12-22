@@ -22,6 +22,7 @@ func TestProviderActions(t *testing.T) {
 		{"quota.sensor_plan@1", "lc", "read", "QuotaPlanInput", "QuotaPlanResult"},
 		{"quota.sensor_raise@1", "lc", "effect", "QuotaRaiseInput", "QuotaRaiseResult"},
 		{"mail.message@1", "lc", "read", "MailInput", "MailMessage"},
+		{"mail.message@2", "lc", "read", "MailInput", "MailRecord"},
 		{"mail.action@1", "lc", "read", "MailActionInput", "MailObservation"},
 		{"mail.quarantine@1", "lc", "effect", "MailQuarantineInput", "MailDispatch"},
 		{"okta.user@1", "okta", "read", "OktaUserInput", "OktaUser"},

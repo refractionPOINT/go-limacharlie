@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -79,12 +80,19 @@ func (org *Organization) RestartCloudAdapter(ctx context.Context, name string) (
 }
 
 // restartNotSent reports whether a failed restart certainly left the adapter
-// alone: a refusal, or a gateway that could not pass it on (503).
+// alone: a refusal, or an API gateway that says it did not pass it on. A 503 of
+// anything else on the way can come after the restart was asked for.
 func restartNotSent(err error) bool {
 	var answer RESTError
 	if !errors.As(err, &answer) {
 		return false
 	}
 	status := answer.StatusCode()
-	return status == http.StatusServiceUnavailable || status >= 400 && status < 500 && status != http.StatusRequestTimeout
+	if status == http.StatusServiceUnavailable {
+		var gateway struct {
+			Retry bool `json:"retry"`
+		}
+		return json.Unmarshal([]byte(answer.body), &gateway) == nil && gateway.Retry
+	}
+	return status >= 400 && status < 500 && status != http.StatusRequestTimeout
 }

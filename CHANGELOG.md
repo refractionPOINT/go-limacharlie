@@ -17,7 +17,7 @@ The new operations and routes need a workflow service of generation 3.
 - `Receipt.Kept` says that no step waits for the answer or signal yet, and that the run keeps it. The new reasons are `NO_SUCH_WAIT` and `TOO_MANY_WAITING`.
 - `GetCloudAdapterLease` and `RestartCloudAdapter` show who runs a cloud adapter, and restart it without disabling it. A restart is never repeated after an attempt that may have worked: the error then matches `ErrRestartOutcomeUnknown`.
 - `Feedback().CreateChannel` and `Feedback().UpdateChannel` set whether a channel accepts messages whose text the author of a workflow wrote (`FeedbackChannel.AllowWorkflowText`, for `notify.person@2`). An update keeps the settings that this version does not know.
-- The catalog has `http.get@1`, `http.send@1`, `adapter.restart@1`, `cases.update@2` and `notify.person@2`, with their models. `WorkflowSharedConnection` has `IdempotencyHeader`.
+- The catalog has `http.get@1`, `http.send@1`, `adapter.restart@1`, `cases.update@2`, `mail.message@2` (which answers `Found: false` for an email that is not there) and `notify.person@2`, with their models. `WorkflowSharedConnection` has `IdempotencyHeader`.
 - New optional fields, absent when they are not known or not visible to the caller:
   - `Lift`: what brings a blocked release back (`approve`, `save` or `release`), in the status, release and fleet answers.
   - `Job` and `Event`: `Call` (the request to an outside service), `DecidedBy`, `DeniedAt`, `DeniedRunID` and `DetailCode`. `Job`: `ReferenceKinds`.

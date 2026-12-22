@@ -191,7 +191,9 @@ func TestRestartCloudAdapter(t *testing.T) {
 		"no permission":   {status: 403, body: `{"error":"denied"}`},
 		"not found":       {status: 404, body: `{"error":"no record"}`},
 		"no key":          {status: 401, body: `{"error":"unauthorized"}`},
-		"not passed on":   {status: 503, body: `{"error":"unavailable"}`},
+		"not passed on":   {status: 503, body: `{"error":"the restart was not sent; retry","data":{},"retry":true}`},
+		"503 of a proxy":  {status: 503, body: `<html>`, unknown: true},
+		"503 without it":  {status: 503, body: `{"error":"unavailable"}`, unknown: true},
 		"request timeout": {status: 408, body: `{}`, unknown: true},
 		"internal":        {status: 500, body: `{}`, unknown: true},
 		"bad gateway":     {status: 502, body: `<html>`, unknown: true},
@@ -228,6 +230,25 @@ func TestRestartCloudAdapter(t *testing.T) {
 			require.Error(t, err)
 			require.Nil(t, got)
 		})
+	}
+}
+
+// A rate limit comes before anything is done, so the restart is sent once more.
+func TestRestartCloudAdapterRateLimit(t *testing.T) {
+	for _, second := range []int{200, 500} {
+		calls := 0
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return workflowResponse(429, `{"error":"rate limit"}`)
+			}
+			return workflowResponse(second, `{"name":"okta","holder_before":"h1","requested_at":9}`)
+		})
+		org.client.rateLimitRetryDelay = time.Millisecond
+		_, err := org.RestartCloudAdapter(t.Context(), "okta")
+		require.Equal(t, 2, calls)
+		require.Equal(t, second == 200, err == nil)
+		require.Equal(t, second != 200, errors.Is(err, ErrRestartOutcomeUnknown))
 	}
 }
 
@@ -291,6 +312,16 @@ func TestFeedbackWorkflowText(t *testing.T) {
 	_, err = org.Feedback().UpdateChannel("ops-slack", FeedbackChannelUpdate{OutputName: &output, AllowWorkflowText: &off})
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{"name": "ops-slack", "channel_type": "slack", "output_name": "slack-2", "allow_workflow_text": false}, stored(1))
+
+	none := ""
+	_, err = org.Feedback().UpdateChannel("ops-slack", FeedbackChannelUpdate{OutputName: &none})
+	require.ErrorContains(t, err, "needs an output")
+	require.Equal(t, "slack-2", stored(1)["output_name"])
+	_, err = org.Feedback().UpdateChannel("web-default", FeedbackChannelUpdate{OutputName: &output})
+	require.NoError(t, err)
+	_, err = org.Feedback().UpdateChannel("web-default", FeedbackChannelUpdate{OutputName: &none})
+	require.NoError(t, err)
+	require.NotContains(t, stored(0), "output_name")
 
 	_, err = org.Feedback().UpdateChannel("ops-slack", FeedbackChannelUpdate{})
 	require.ErrorContains(t, err, "nothing to change")

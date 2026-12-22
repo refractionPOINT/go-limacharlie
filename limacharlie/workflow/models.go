@@ -429,6 +429,14 @@ type MailMessage struct {
 	UpdatedAt string `json:"updated_at"`
 	Verdict   string `json:"verdict"`
 }
+type MailRecord struct {
+	MsgUuid   string `json:"msg_uuid"`
+	Found     bool   `json:"found"`
+	Provider  string `json:"provider,omitempty"`
+	MailboxID string `json:"mailbox_id,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	Verdict   string `json:"verdict,omitempty"`
+}
 type MailQuarantineInput struct {
 	MsgUuid           string `json:"msg_uuid"`
 	Provider          string `json:"provider"`

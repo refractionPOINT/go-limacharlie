@@ -348,7 +348,8 @@ type FeedbackChannelUpdate struct {
 }
 
 // UpdateChannel changes a feedback channel in place, and keeps the settings that
-// this version of the SDK does not know.
+// this version of the SDK does not know. An empty OutputName removes the output,
+// which only a "web" channel can be without.
 //
 // It returns an error if no channel with the given name exists, or when the
 // update changes nothing.
@@ -366,8 +367,13 @@ func (f *Feedback) UpdateChannel(name string, update FeedbackChannelUpdate) (*Hi
 		if !ok || channel["name"] != name {
 			continue
 		}
-		if update.OutputName != nil {
-			channel["output_name"] = *update.OutputName
+		if output := update.OutputName; output != nil && *output != "" {
+			channel["output_name"] = *output
+		} else if output != nil {
+			if channel["channel_type"] != "web" {
+				return nil, fmt.Errorf("channel %q needs an output", name)
+			}
+			delete(channel, "output_name")
 		}
 		if update.AllowWorkflowText != nil {
 			channel["allow_workflow_text"] = *update.AllowWorkflowText
