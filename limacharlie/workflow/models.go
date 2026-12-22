@@ -570,6 +570,11 @@ type SensorPage struct {
 	Items  []SensorSummary `json:"items"`
 	Cursor string          `json:"cursor"`
 }
+type SensorPage2 struct {
+	Items     []SensorSummary `json:"items"`
+	Cursor    string          `json:"cursor"`
+	Truncated bool            `json:"truncated"`
+}
 type SensorCountInput struct {
 	Selector   string `json:"selector"`
 	OnlineOnly bool   `json:"online_only,omitempty"`
@@ -844,6 +849,7 @@ type Catalog struct {
 	Classes          map[string]Class            `json:"classes"`
 	Operators        []string                    `json:"operators"`
 	States           []string                    `json:"states"`
+	Handlers         map[string]string           `json:"handlers,omitempty"`
 }
 type Class struct {
 	Millicpu       uint64 `json:"millicpu"`
@@ -1014,12 +1020,20 @@ type ReleaseDetails struct {
 	Gate           ReleaseGate     `json:"gate"`
 	Cursor         string          `json:"cursor,omitempty"`
 }
+type HttpQuery struct {
+	Name  string  `json:"name"`
+	Value *string `json:"value,omitempty"`
+}
 type HttpEndpoint struct {
-	Connection string `json:"connection"`
-	Host       string `json:"host"`
-	Method     string `json:"method"`
-	Path       string `json:"path"`
-	Activity   string `json:"activity,omitempty"`
+	Connection  string            `json:"connection"`
+	Host        string            `json:"host"`
+	TokenHost   string            `json:"token_host,omitempty"`
+	Method      string            `json:"method"`
+	Path        string            `json:"path"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Query       []HttpQuery       `json:"query,omitempty"`
+	Activity    string            `json:"activity,omitempty"`
+	CodeChooses []string          `json:"code_chooses,omitempty"`
 }
 type ReviewTarget struct {
 	Workflow      string         `json:"workflow"`
@@ -1036,7 +1050,7 @@ type ReviewTarget struct {
 	CanDeny       bool           `json:"can_deny,omitempty"`
 	ConstantTags  []string       `json:"constant_tags,omitempty"`
 	DynamicTags   bool           `json:"dynamic_tags,omitempty"`
-	HttpCalls     []HttpEndpoint `json:"http_calls,omitempty"`
+	HttpCalls     []HttpEndpoint `json:"http_calls,omitzero"`
 }
 type ActivationStatus struct {
 	Workflow      string `json:"workflow"`
@@ -1253,6 +1267,10 @@ type FailedInput struct {
 	FeedsAction bool     `json:"feeds_action"`
 	Fields      []string `json:"fields,omitempty"`
 }
+type TargetSensor struct {
+	Sid      string `json:"sid"`
+	Hostname string `json:"hostname,omitempty"`
+}
 type ApprovalDetail struct {
 	ApprovalID      string        `json:"approval_id"`
 	IntentSHA256    string        `json:"intent_sha256"`
@@ -1260,6 +1278,7 @@ type ApprovalDetail struct {
 	Binding         string        `json:"binding"`
 	TargetRef       string        `json:"target_ref"`
 	TargetLabel     string        `json:"target_label,omitempty"`
+	TargetSensor    *TargetSensor `json:"target_sensor,omitempty"`
 	ArgumentsSHA256 string        `json:"arguments_sha256"`
 	Fields          Object        `json:"fields"`
 	FieldsWithheld  bool          `json:"fields_withheld,omitempty"`
@@ -1378,10 +1397,12 @@ type Receipt struct {
 	Kept           bool   `json:"kept,omitempty"`
 }
 type PendingApproval struct {
-	ApprovalID  string `json:"approval_id"`
-	Operation   string `json:"operation"`
-	TargetLabel string `json:"target_label,omitempty"`
-	ExpiresAtMS uint64 `json:"expires_at_ms"`
+	ApprovalID   string        `json:"approval_id"`
+	RunID        string        `json:"run_id,omitempty"`
+	Operation    string        `json:"operation"`
+	TargetLabel  string        `json:"target_label,omitempty"`
+	TargetSensor *TargetSensor `json:"target_sensor,omitempty"`
+	ExpiresAtMS  uint64        `json:"expires_at_ms"`
 }
 type Run struct {
 	RunID            string            `json:"run_id"`
@@ -1403,6 +1424,7 @@ type Run struct {
 	FailedStep       string            `json:"failed_step,omitempty"`
 	Attempts         uint64            `json:"attempts,omitempty"`
 	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
+	MoreApprovals    bool              `json:"more_approvals,omitempty"`
 	ParentRunID      string            `json:"parent_run_id,omitempty"`
 	StartedBy        string            `json:"started_by,omitempty"`
 	StartedByLabel   string            `json:"started_by_label,omitempty"`

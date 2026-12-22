@@ -142,6 +142,32 @@ func TestWorkflowFleetLift(t *testing.T) {
 	require.Equal(t, []WorkflowFleetActivation{item}, page.Items)
 }
 
+// What a reviewer and an approver read about where an action goes. No calls at
+// all is not the same as calls that were not recorded.
+func TestWorkflowTargets(t *testing.T) {
+	empty := ""
+	target := wf.ReviewTarget{Workflow: "demo", ReleaseSHA256: newArtifact, PackageSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "1", Author: "apikey:writer", Review: "awaiting_review"}
+	step := wf.HttpEndpoint{Connection: "tracker", Host: "example.com", TokenHost: "id.example.com", Method: "GET", Path: "/v2/{id}", Headers: map[string]string{"X-Trace": "1"}, Query: []wf.HttpQuery{{Name: "empty", Value: &empty}, {Name: "filled"}}}
+	code := wf.HttpEndpoint{Connection: "tracker", Host: "example.com", Method: "GET", Path: "/v2/{id}", Activity: "look", CodeChooses: []string{"headers", "query"}}
+	for _, calls := range [][]wf.HttpEndpoint{nil, {}, {step, code}} {
+		target.HttpCalls = calls
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, target) })
+		got, err := org.WorkflowGetReviewTarget(t.Context(), wf.GetReviewTargetRequest{ReleaseSHA256: newArtifact})
+		require.NoError(t, err)
+		require.Equal(t, calls, got.HttpCalls)
+	}
+
+	sensor := &wf.TargetSensor{Sid: "11111111-2222-4333-8444-555555555555", Hostname: "ws1"}
+	run := wf.Run{
+		RunID: oldArtifact, Workflow: "demo", State: "awaiting_approval", Revision: "1", ArtifactSHA256: oldArtifact, ReleaseSHA256: newArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2, Trigger: "manual", MoreApprovals: true,
+		PendingApprovals: []wf.PendingApproval{{ApprovalID: oldArtifact, RunID: newArtifact, Operation: "sensor.isolate@1", TargetSensor: sensor, ExpiresAtMS: 1<<53 - 1}},
+	}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, run) })
+	got, err := org.WorkflowGetRun(t.Context(), wf.GetRunRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, &run, got)
+}
+
 func TestWorkflowIdempotencyHeader(t *testing.T) {
 	bearer := WorkflowConnection{Host: "example.test", Secret: "hive://secret/key", Kind: "bearer"}
 	apiKey := WorkflowConnection{Host: "example.test", Secret: "hive://secret/key", Kind: "api_key", Header: "X-Api-Key"}

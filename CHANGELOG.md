@@ -22,6 +22,9 @@ The new operations and routes need a workflow service of generation 3.
   - `Lift`: what brings a blocked release back (`approve`, `save` or `release`), in the status, release and fleet answers.
   - `Job` and `Event`: `Call` (the request to an outside service), `DecidedBy`, `DeniedAt`, `DeniedRunID` and `DetailCode`. `Job`: `ReferenceKinds`.
   - `ReviewTarget`: `CanDeny` and `HttpCalls`. `ApprovalDetail`: `FieldsWithheld`. `Health`: `OwnWritesSkippedLastHour` and `UnmatchedAnswersLastHour`. A release history page: `Withheld`.
+  - `ApprovalDetail` and `PendingApproval`: `TargetSensor`, the ID of the sensor that an action goes to and the host name that it had when the approval was asked for. A sensor chooses its own name, so show it beside the ID. `PendingApproval.RunID` is the child run with which to decide the approval, and `Run.MoreApprovals` says that the run may wait for more than are listed.
+  - `HttpEndpoint` (`ReviewTarget.HttpCalls`): `TokenHost`, and `Headers` and `Query` of a call that a step makes, or in `CodeChooses` what the code of an activity chooses. An empty `HttpCalls` says that the release makes no such call, and nil that they were not recorded.
+- The catalog has `sensor.list@2`, whose pages hold only sensors that match, the limit `suite_activities` (how many activities a build may start for the whole suite) and `Handlers`, the exceptions that a flow may catch.
 
 ### New permissions: cloud adapter lease and restart, answers to a run
 
