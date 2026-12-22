@@ -211,6 +211,9 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
+		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
+			// A code of a later service: the status says what it means here.
+			e.Reason, e.Field, e.Message = x.ReasonCode, x.Field, message
 		}
 	}
 	return e
@@ -247,7 +250,7 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, unknown 
 	if body, err = wf.Canonical(m); err != nil {
 		return x, nil, "", false, err
 	}
-	x, unknown, err = wf.DecodeReply[wf.Error](body)
+	x, unknown, err = wf.DecodeAnswer[wf.Error](body)
 	for i := range unknown {
 		unknown[i] = unknown[i][1:]
 	}
@@ -709,13 +712,14 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
 	// The service may send fields that this version does not know. They are
-	// left out, and the checks below see the answer without them.
+	// left out, and the checks below see the answer without them. A value of a
+	// list that this version does not know stays, as text.
 	sent := raw
-	raw, unknown, err := wf.Project(r.Response, raw)
+	raw, unknown, err := wf.ProjectAnswer(r.Response, raw)
 	if err != nil {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
-	out, err := wf.Decode[T](raw)
+	out, _, err := wf.DecodeAnswer[T](raw)
 	var fields wf.Object
 	if err != nil || json.Unmarshal(raw, &fields) != nil || !workflowProjection(org.GetOID(), op, m, fields, in, &out) {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
@@ -930,8 +934,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			return v.Comparison == nil
 		case "matched", "different", "incomplete", "nondeterministic":
 			return v.Comparison != nil && v.Comparison.State == v.State
-		default:
-			return false
+		default: // a later state
+			return v.Comparison == nil || v.Comparison.State == v.State
 		}
 	case *wf.Capture:
 		return op != "delete_evidence" || v.State == "deleted" && workflowSuccessor(m["expected_revision"], v.Revision)

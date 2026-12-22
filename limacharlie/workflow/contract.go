@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -303,6 +304,7 @@ func init() {
 	}
 	mustJSON(schema, &s)
 	definitions = s.Defs
+	maps.Copy(definitions, laterDefinitions())
 	var prepare func(*shape)
 	prepare = func(d *shape) {
 		if d == nil {
@@ -334,9 +336,6 @@ func (d *shape) check(v any, p string) error {
 		return bad()
 	}
 	if d.Ref != "" {
-		if openCode(d.Ref, v) {
-			return nil
-		}
 		if e := definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p); e != nil {
 			return e
 		}

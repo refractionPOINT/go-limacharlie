@@ -16,12 +16,12 @@ pin:
 - `Limits` refuses a limit outside its range when it is decoded or encoded,
   including a Limits built in code (limits.go, called from the Limits JSON
   methods in models.go).
-- A code that only explains a reply (`reason`, `output_omitted`) may be one that
-  this version does not list (codes.go, called at the `$ref` of `check` in
-  contract.go).
+- An answer may have a value that this version does not know in a list of values
+  (`ProjectAnswer` and `DecodeAnswer` in codes.go, whose definitions the `init`
+  in contract.go adds).
 
-Use Decode or Validate at trust boundaries, and Project or DecodeReply for an
-answer of the service: they leave out the fields that this version does not
-know, and return their paths, so a released SDK keeps working with a later
-service. Ordinary encoding/json alone
+Use Decode or Validate at trust boundaries, and ProjectAnswer or DecodeAnswer for
+an answer of the service: they leave out the fields that this version does not
+know, and return their paths, and pass on a value that is in no list of this
+version, so a released SDK keeps working with a later service. Ordinary encoding/json alone
 does not check for duplicate keys, required fields or case aliases.

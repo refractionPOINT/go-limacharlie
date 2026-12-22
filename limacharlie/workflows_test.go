@@ -499,14 +499,16 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 
 func TestWorkflowReplayResponses(t *testing.T) {
 	const revision = "9007199254740993"
-	for _, state := range []string{"evaluating", "failed", "timed_out", "matched", "different", "incomplete", "nondeterministic", "unknown"} {
-		for _, comparison := range []string{"", "matched", "different", "incomplete", "nondeterministic", "evaluating", "failed", "timed_out", "unknown"} {
+	for _, state := range []string{"evaluating", "failed", "timed_out", "matched", "different", "incomplete", "nondeterministic", "a_later_state"} {
+		for _, comparison := range []string{"", "matched", "different", "incomplete", "nondeterministic", "evaluating", "failed", "timed_out", "a_later_state"} {
 			var want bool
 			switch state {
 			case "evaluating", "failed", "timed_out":
 				want = comparison == ""
 			case "matched", "different", "incomplete", "nondeterministic":
 				want = comparison == state
+			default:
+				want = comparison == "" || comparison == state
 			}
 			reply := wf.Replay{ReplayID: newArtifact, Revision: revision, State: state}
 			if comparison != "" {

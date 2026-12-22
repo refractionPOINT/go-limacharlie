@@ -449,10 +449,8 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			return build, nil
 		case "failed", "cancelled":
 			return build, &WorkflowError{Code: "build_" + build.State}
-		case "queued", "building":
-		default:
-			return build, &WorkflowError{Code: "invalid_response"}
 		}
+		// Any other state, also one that this version does not know, may still change.
 		if err := waitForRetry(ctx, delay); err != nil {
 			if lost == nil || !errors.Is(err, context.DeadlineExceeded) {
 				return build, err

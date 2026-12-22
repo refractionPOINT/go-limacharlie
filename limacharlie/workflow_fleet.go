@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
-	"slices"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -104,8 +103,6 @@ var workflowFleetCursorRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func validFleetCursor(s string) bool { return len(s) <= 4096 && workflowFleetCursorRe.MatchString(s) }
 
-var workflowFleetStates = []string{"ready", "awaiting_review", "paused", "disabled", "denied", "revoked", "blocked", "unknown"}
-
 func (in WorkflowFleetRequest) valid() bool {
 	if in.Workflow != "" && !ValidWorkflowName(in.Workflow) || in.PackageSHA256 != "" && !workflowSHA256Re.MatchString(in.PackageSHA256) ||
 		in.GroupID != "" && !workflowOIDRe.MatchString(in.GroupID) || in.Cursor != "" && !validFleetCursor(in.Cursor) ||
@@ -160,7 +157,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 		return false
 	}
 	for i, item := range p.Items {
-		if !ValidWorkflowOID(item.OID) || !slices.Contains(workflowFleetStates, item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
+		if !ValidWorkflowOID(item.OID) || !workflowCodeRe.MatchString(item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
 			len(in.OIDs) > 0 && in.GroupID == "" && !requested[item.OID] {
 			return false
 		}

@@ -46,7 +46,7 @@ func TestWorkflowLaterServiceAnswers(t *testing.T) {
 	require.Equal(t, page, *got)
 
 	// The rest of the answer is still checked.
-	page.Items[0].Selector = "other"
+	page.Items[0].Selector = "not a code"
 	_, err = answer(later(t, page, "", "items")).WorkflowListRevocations(t.Context(), wf.ListRevocationsRequest{})
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 
@@ -130,7 +130,7 @@ func TestWorkflowAnswersShowUnknownFields(t *testing.T) {
 	require.Empty(t, seen[1].UnknownFields)
 
 	// An answer that is refused is not shown.
-	replay.State = "later"
+	replay.State = "matched"
 	body = later(t, replay)
 	_, err = get()
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
@@ -145,8 +145,7 @@ func TestWorkflowAnswersShowUnknownFields(t *testing.T) {
 	require.Equal(t, []string{"items/*/new_field", "new_field"}, seen[2].UnknownFields)
 }
 
-// A code that only explains an answer may be a later one. A state decides, so
-// a later one is refused.
+// A reason or a state may be one that this version does not know.
 func TestWorkflowLaterCodes(t *testing.T) {
 	answer := func(state, reason string) (*wf.ActivationStatus, error) {
 		body, err := json.Marshal(map[string]string{"workflow": "triage", "state": state, "reason": reason})
@@ -157,7 +156,10 @@ func TestWorkflowLaterCodes(t *testing.T) {
 	got, err := answer("blocked", "A_LATER_REASON")
 	require.NoError(t, err)
 	require.Equal(t, "A_LATER_REASON", got.Reason)
-	for _, bad := range [][2]string{{"blocked", "not a code"}, {"blocked", ""}, {"later", "STALE_REFERENCES"}} {
+	got, err = answer("a_later_state", "STALE_REFERENCES")
+	require.NoError(t, err)
+	require.Equal(t, "a_later_state", got.State)
+	for _, bad := range [][2]string{{"blocked", "not a code"}, {"blocked", ""}, {"not a state", "STALE_REFERENCES"}} {
 		_, err = answer(bad[0], bad[1])
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), bad)
 	}
@@ -180,6 +182,11 @@ func TestWorkflowLaterServiceRefusal(t *testing.T) {
 	require.Equal(t, []string{"new_field"}, got.UnknownFields)
 	got.UnknownFields = nil
 	require.Equal(t, want, got)
+
+	// The status gives the code when the service's is a later one. The rest stays.
+	refusal["error_code"], refusal["message"], refusal["field"] = "a_later_code", "The limit is 5.", "limit"
+	got = refused(later(t, refusal))
+	require.Equal(t, []string{"conflict", "REVISION_CHANGED", "limit", "The limit is 5."}, []string{got.Code, got.Reason, got.Field, got.Message})
 }
 
 // The new request fields are sent, and the answers have the new facts.
