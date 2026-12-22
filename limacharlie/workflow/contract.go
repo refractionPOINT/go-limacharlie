@@ -334,6 +334,9 @@ func (d *shape) check(v any, p string) error {
 		return bad()
 	}
 	if d.Ref != "" {
+		if openCode(d.Ref, v) {
+			return nil
+		}
 		if e := definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p); e != nil {
 			return e
 		}
@@ -683,6 +686,15 @@ func ScalarLeaf(name string, parts []string) bool {
 			continue
 		}
 		if len(parts) == 0 {
+			if d.Type == "" && d.OneOf == nil {
+				// An enum (of strings) or a const without a type is one
+				// value too, when the const is one.
+				switch d.Const.(type) {
+				case string, float64, bool:
+					return d.Enum == nil
+				}
+				return d.Const == nil && len(d.Enum) > 0
+			}
 			return d.Type == "string" || d.Type == "number" || d.Type == "integer" || d.Type == "boolean" || d.Type == "null"
 		}
 		if d.Type != "object" {

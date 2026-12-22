@@ -11,12 +11,17 @@ the checksums here with
 `sha256sum comparison_test.go contract.go contract_test.go digests.go digests_test.go entity_test.go library.go models.go project.go project_test.go table_vectors_test.go wave2_test.go webhook.go *.json testdata/vectors.json testdata/table_vectors.json > SHA256SUMS`.
 Run `go generate` and `go test ./workflow` from the SDK module.
 
-SDK-local change on top of the pinned contract: `Limits` refuses a limit
-outside its range when it is decoded or encoded, including a Limits built in
-code (limits.go, called from the Limits JSON methods in models.go). Keep it
-when updating the pin.
+SDK-local changes on top of the pinned contract. Keep them when updating the
+pin:
+- `Limits` refuses a limit outside its range when it is decoded or encoded,
+  including a Limits built in code (limits.go, called from the Limits JSON
+  methods in models.go).
+- A code that only explains a reply (`reason`, `output_omitted`) may be one that
+  this version does not list (codes.go, called at the `$ref` of `check` in
+  contract.go).
 
 Use Decode or Validate at trust boundaries, and Project or DecodeReply for an
 answer of the service: they leave out the fields that this version does not
-know, so a released SDK keeps working with a later service. Ordinary encoding/json alone
+know, and return their paths, so a released SDK keeps working with a later
+service. Ordinary encoding/json alone
 does not check for duplicate keys, required fields or case aliases.

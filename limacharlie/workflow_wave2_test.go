@@ -1051,7 +1051,7 @@ func TestWorkflowRefusalReason(t *testing.T) {
 		"a missing permission": {401, `{"error":"unauthorized: missing permission workflow.exec"}`,
 			WorkflowError{Status: 401, Code: "denied", Message: "the caller needs the permission workflow.exec"}, "workflow: denied (HTTP 401): the caller needs the permission workflow.exec"},
 		"a later member": {403, `{"error_code":"denied","debug":"private","message":"a sentence","retryable":false}`,
-			WorkflowError{Status: 403, Code: "denied", Message: "a sentence"}, "workflow: denied (HTTP 403): a sentence"},
+			WorkflowError{Status: 403, Code: "denied", Message: "a sentence", UnknownFields: []string{"debug"}}, "workflow: denied (HTTP 403): a sentence"},
 		// Not an error of the contract: the code of the status, none of the text.
 		"another 401":    {401, `{"error":"unauthorized: org proxy text"}`, WorkflowError{Status: 401, Code: "denied"}, "workflow: denied (HTTP 401)"},
 		"no reason":      {403, `{"error_code":"denied","reason_code":"proxy text!","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},

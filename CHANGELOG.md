@@ -8,6 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: why a replay differs, where your code failed, and health of the last day
+
+- `Comparison` has `Divergence` and `Missing`. For a `different` replay, `Divergence` says how the recorded run and the new version each ended the first step that differs, with the values that `capture_fields` select. `Missing` names what an `incomplete` replay lacks.
+- `Job.Failure` has the `ExceptionType` and your own lines that led to it (`Frames`). `Job.NextCheckMS` says when the service next looks up an unknown outcome.
+- `ListRunsRequest` has `FromMS` and `UntilMS`. `GetStepIoRequest` has `StepID`, for another step of the same job, and the answer has the `Path` of the job. The reason `not_evaluated` means that the step has no value there.
+- `Health` has the numbers of the last day, `Triggers` (what can start the workflow now), `RecentRuns` (in a list with `ListHealthRequest.RecentRuns`) and `RebuildRequired`, with `RebuildByMS` when the workflow still runs until that time.
+- New reason `ENGINE_OLDER_THAN_PACKAGE` (`unavailable`, retryable): the region runs an older engine than the one that built the package, for example after a rollback. Nothing has to be rebuilt; the same request works again later.
+- New reason `CHILD_PACKAGE_MISSING` (`denied`, field `children.<alias>`): your organization, or a target of the build, does not have the package that the lock pins for a child. Publish the child there first.
+- `Release` has `Reviews`, `SubmittedMS` and `Connections`. The release history has `Reviewer` and `Review`. A `Starter` has `Title`, `Category` and `Uses`.
+- The new fields are optional and need no new permission. An absent one is not known or not visible to the caller.
+
 ### Sync: organizations without outputs
 
 - `Outputs` returns an empty map for an organization that has no outputs. Before, it returned `ErrorResourceNotFound`. Because of that, `SyncPush` could not add the first output to an organization, and `SyncFetch` with `SyncOutputs` failed for one that had none. A refusal, such as a missing `output.list` permission, is still an error. If your code matched `ErrorResourceNotFound` to detect "no outputs", check for an empty map instead.
@@ -19,7 +30,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: later services keep working, and lists say why
 
-- An answer with a field that this version does not know is read without that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys), and a release whose policy or bindings have an unknown field is still refused, because a person approves them. Requests and stored records stay strict.
+- An answer with a field that this version does not know is accepted, and the result of the call does not have that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys). A release whose policy or bindings have an unknown field is still refused, because a person approves them, and so is a package manifest, because its digest covers every field. Requests and stored records stay strict.
+- `WithWorkflowAnswers` shows the caller each accepted answer as the service sent it, with the paths of the fields that this version does not know. They are not checked, and never decide anything in this SDK.
+- A reason code that this version does not know no longer refuses the whole answer. The same goes for the codes that say why a replay is incomplete. A state that it does not know still does, because callers decide by it.
+- `WorkflowError.UnknownFields` names the fields of a refusal that this version does not know, never their values.
 - `WorkflowFleetActivation` has `Profile`, `ProfileSHA256`, `PolicySHA256` and `BlockingChild`. `PolicySHA256` is equal for two orgs whose policies grant the same. It is for comparison only: a difference never means that a write is needed.
 - `ApprovalDetail` has `FailedInputs`: the steps that ended without a value, and whether the action uses them. `InputsChecked` says that the service looked.
 - `Job` has `Failure` (one sentence, the file and line, the number of items) and `BlockingChild`.

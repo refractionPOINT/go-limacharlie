@@ -96,3 +96,125 @@ func TestWorkflowLaterPolicyIsRefused(t *testing.T) {
 		require.Equal(t, code, WorkflowErrorCode(err))
 	}
 }
+
+// The caller can see what the service sent, and which fields of it are new.
+func TestWorkflowAnswersShowUnknownFields(t *testing.T) {
+	var seen []WorkflowAnswer
+	ctx := WithWorkflowAnswers(t.Context(), func(a WorkflowAnswer) { seen = append(seen, a) })
+	body := ""
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, body) })
+	at := wf.Occurrence{StepID: "decide", Path: []wf.PathItem{}, Attempt: 1}
+	replay := wf.Replay{ReplayID: newArtifact, Revision: "2", State: "different", Comparison: &wf.Comparison{
+		State: "different", Added: []string{}, Changed: []string{}, Removed: []string{}, FirstDivergence: &at,
+		Divergence: &wf.Divergence{
+			Recorded:  &wf.StepSide{State: "completed", Output: json.RawMessage(`{"decision":"raise"}`)},
+			Candidate: &wf.StepSide{State: "completed", Output: json.RawMessage(`{"decision":"keep"}`), OutputOmitted: "a_later_reason"},
+		},
+		Missing: []wf.ReplayGap{{At: &at, Kind: "step", Field: "decide", Reason: "after_divergence"}, {Kind: "run", Reason: "a_later_reason"}},
+	}}
+	get := func() (*wf.Replay, error) {
+		return org.WorkflowGetReplay(ctx, wf.GetReplayRequest{ReplayID: newArtifact})
+	}
+	body = later(t, replay, "", "comparison")
+	got, err := get()
+	require.NoError(t, err)
+	require.Equal(t, replay, *got)
+	require.Len(t, seen, 1)
+	require.Equal(t, "get_replay", seen[0].Operation)
+	require.JSONEq(t, body, string(seen[0].Body))
+	require.Equal(t, []string{"comparison/new_field", "new_field"}, seen[0].UnknownFields)
+
+	body = later(t, replay)
+	_, err = get()
+	require.NoError(t, err)
+	require.Empty(t, seen[1].UnknownFields)
+
+	// An answer that is refused is not shown.
+	replay.State = "later"
+	body = later(t, replay)
+	_, err = get()
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	require.Len(t, seen, 2)
+
+	fleet := WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "ready")}}
+	body = later(t, fleet, "", "items")
+	_, err = org.WorkflowFleetActivations(ctx, WorkflowFleetRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "workflows_fleet", seen[2].Operation)
+	require.JSONEq(t, body, string(seen[2].Body))
+	require.Equal(t, []string{"items/*/new_field", "new_field"}, seen[2].UnknownFields)
+}
+
+// A code that only explains an answer may be a later one. A state decides, so
+// a later one is refused.
+func TestWorkflowLaterCodes(t *testing.T) {
+	answer := func(state, reason string) (*wf.ActivationStatus, error) {
+		body, err := json.Marshal(map[string]string{"workflow": "triage", "state": state, "reason": reason})
+		require.NoError(t, err)
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, string(body)) })
+		return org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
+	}
+	got, err := answer("blocked", "A_LATER_REASON")
+	require.NoError(t, err)
+	require.Equal(t, "A_LATER_REASON", got.Reason)
+	for _, bad := range [][2]string{{"blocked", "not a code"}, {"blocked", ""}, {"later", "STALE_REFERENCES"}} {
+		_, err = answer(bad[0], bad[1])
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), bad)
+	}
+}
+
+// A refusal with a field of a later service is the same refusal, and names the
+// field without its value.
+func TestWorkflowLaterServiceRefusal(t *testing.T) {
+	refusal := map[string]any{"error_code": "conflict", "reason_code": "REVISION_CHANGED", "retryable": false}
+	refused := func(body string) WorkflowError {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(409, body) })
+		_, err := org.WorkflowListRevocations(t.Context(), wf.ListRevocationsRequest{})
+		var got *WorkflowError
+		require.ErrorAs(t, err, &got)
+		return *got
+	}
+	want, got := refused(later(t, refusal)), refused(later(t, refusal, ""))
+	require.Equal(t, "REVISION_CHANGED", want.Reason)
+	require.Empty(t, want.UnknownFields)
+	require.Equal(t, []string{"new_field"}, got.UnknownFields)
+	got.UnknownFields = nil
+	require.Equal(t, want, got)
+}
+
+// The new request fields are sent, and the answers have the new facts.
+func TestWorkflowDayHealthAndStepIO(t *testing.T) {
+	var sent map[string]any
+	var body any
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		sent = nil
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&sent))
+		return workflowResponse(200, body)
+	})
+	health := map[string]any{"workflow": "triage", "active": "0", "waiting": "0", "pending_keys": "0", "queued_events": "0", "lag_ms": 0,
+		"starts_last_hour": "0", "events_last_hour": "0", "failures_last_hour": "0", "refusals_last_hour": map[string]any{},
+		"thresholds": map[string]any{}, "state": "ok", "alerts": []any{}, "starts_last_day": "5", "failures_last_day": "1",
+		"recent_runs": []any{map[string]any{"run_id": oldArtifact, "state": "failed", "created_ms": 7}},
+		"triggers":    []any{map[string]any{"kind": "dr", "rules": []string{"general.triage"}}}, "rebuild_required": true, "rebuild_by_ms": 9}
+	body = map[string]any{"items": []any{health}}
+	page, err := org.WorkflowListHealth(t.Context(), wf.ListHealthRequest{RecentRuns: 3})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, sent["recent_runs"])
+	require.True(t, page.Items[0].RebuildRequired)
+	require.EqualValues(t, 9, page.Items[0].RebuildByMS)
+	require.Equal(t, []wf.RecentRun{{RunID: oldArtifact, State: "failed", CreatedMS: 7}}, page.Items[0].RecentRuns)
+
+	body = map[string]any{"items": []any{}}
+	_, err = org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{FromMS: 5, UntilMS: 9})
+	require.NoError(t, err)
+	require.EqualValues(t, 5, sent["from_ms"])
+	require.EqualValues(t, 9, sent["until_ms"])
+
+	body = map[string]any{"run_id": oldArtifact, "job_id": newArtifact, "step_id": "enrich", "path": []any{map[string]any{"scope": "each_host", "key": "h1"}},
+		"available": false, "reason": "not_evaluated", "input_truncated": false, "output_truncated": false}
+	io, err := org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact, StepID: "enrich"})
+	require.NoError(t, err)
+	require.Equal(t, "enrich", sent["step_id"])
+	require.Equal(t, "not_evaluated", io.Reason)
+	require.Equal(t, []wf.PathItem{{Scope: "each_host", Key: "h1"}}, io.Path)
+}

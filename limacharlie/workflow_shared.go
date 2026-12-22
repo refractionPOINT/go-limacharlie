@@ -209,16 +209,17 @@ func workflowReplyDecode(raw []byte, out any) error {
 	if err != nil {
 		return errors.New("must be a JSON object")
 	}
-	known, err := wf.Canonical(workflowKnownFields(parsed, reflect.TypeOf(out)))
+	known, err := wf.Canonical(workflowKnownFields(parsed, reflect.TypeOf(out), "", map[string]bool{}))
 	if err != nil {
 		return errors.New("must be a JSON object")
 	}
 	return workflowStrictDecode(known, out)
 }
 
-// workflowKnownFields returns v without the object fields that typ lacks. A
-// name that differs in case only is another field.
-func workflowKnownFields(v any, typ reflect.Type) any {
+// workflowKnownFields returns v without the object fields that typ lacks, and
+// adds their paths to unknown. A name that differs in case only is another
+// field.
+func workflowKnownFields(v any, typ reflect.Type, path string, unknown map[string]bool) any {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
@@ -228,13 +229,21 @@ func workflowKnownFields(v any, typ reflect.Type) any {
 		switch typ.Kind() {
 		case reflect.Map:
 			for k, item := range x {
-				out[k] = workflowKnownFields(item, typ.Elem())
+				out[k] = workflowKnownFields(item, typ.Elem(), path+"/*", unknown)
 			}
 		case reflect.Struct:
 			for _, f := range reflect.VisibleFields(typ) {
 				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 				if item, ok := x[name]; ok && name != "" && name != "-" {
-					out[name] = workflowKnownFields(item, f.Type)
+					out[name] = workflowKnownFields(item, f.Type, path+"/"+name, unknown)
+				}
+			}
+			for k := range x {
+				if _, ok := out[k]; !ok {
+					if !workflowFieldRe.MatchString(k) {
+						k = "?" // a path is safe to log
+					}
+					unknown[path+"/"+k] = true
 				}
 			}
 		default:
@@ -247,7 +256,7 @@ func workflowKnownFields(v any, typ reflect.Type) any {
 		}
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = workflowKnownFields(item, typ.Elem())
+			out[i] = workflowKnownFields(item, typ.Elem(), path+"/*", unknown)
 		}
 		return out
 	}

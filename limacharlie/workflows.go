@@ -81,6 +81,9 @@ type WorkflowError struct {
 	Retryable    bool
 	RetryAfterMS uint64
 	Unknown      bool
+	// UnknownFields are the paths of the fields in the refusal that this
+	// version does not know, such as "retry_hint". Never their values.
+	UnknownFields []string
 	// cause is a fixed error (of the context, or io.ErrUnexpectedEOF), never the
 	// transport's own: that can hold addresses and a proxy's password.
 	cause error
@@ -106,6 +109,7 @@ func (e *WorkflowError) Error() string {
 const workflowDetail = "application/json; errors=detailed"
 
 var (
+	workflowFieldRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
 	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
 	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
@@ -198,11 +202,12 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			}
 		}
 	}
-	if x, message, refused, err := workflowErrorBody(op, status, body); err == nil {
+	if x, unknown, message, refused, err := workflowErrorBody(op, status, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
 		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") ||
 			(status == http.StatusRequestEntityTooLarge || status == http.StatusUnsupportedMediaType) && x.ErrorCode == "invalid" {
 			e.Code, e.Reason, e.Field, e.Message = x.ErrorCode, x.ReasonCode, x.Field, message
+			e.UnknownFields = unknown
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
@@ -215,14 +220,14 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 // contract of this version does not list. A refusal of a Hive write also
 // repeats the status and has its sentence in error: it is decided before
 // anything is written, so refused is true.
-func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message string, refused bool, err error) {
+func workflowErrorBody(op string, status int, body []byte) (x wf.Error, unknown []string, message string, refused bool, err error) {
 	v, err := wf.Parse(body)
 	if err != nil {
-		return x, "", false, err
+		return x, nil, "", false, err
 	}
 	m, ok := v.(wf.Object)
 	if !ok {
-		return x, "", false, errors.New("not an error of the service")
+		return x, nil, "", false, errors.New("not an error of the service")
 	}
 	message, _ = m["message"].(string)
 	if op == "hive" && m["http_status"] == float64(status) {
@@ -231,23 +236,26 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message 
 		delete(m, "error")
 		refused = true
 	} else if op == "hive" && m["http_status"] != nil {
-		return x, "", false, errors.New("the error of another answer")
+		return x, nil, "", false, errors.New("the error of another answer")
 	}
 	reason, given := m["reason_code"].(string)
 	if _, present := m["reason_code"]; present != given || given && !workflowReasonRe.MatchString(reason) {
-		return x, "", false, errors.New("not a reason")
+		return x, nil, "", false, errors.New("not a reason")
 	}
 	delete(m, "message")
 	delete(m, "reason_code")
 	if body, err = wf.Canonical(m); err != nil {
-		return x, "", false, err
+		return x, nil, "", false, err
 	}
-	x, _, err = wf.DecodeReply[wf.Error](body)
+	x, unknown, err = wf.DecodeReply[wf.Error](body)
+	for i := range unknown {
+		unknown[i] = unknown[i][1:]
+	}
 	x.ReasonCode = reason
 	if message == x.ErrorCode || message == reason {
 		message = "" // a service that sends no sentence repeats the code
 	}
-	return x, workflowMessage(message), refused, err
+	return x, unknown, workflowMessage(message), refused, err
 }
 
 func workflowPages(budget int, cursor string, next func(string) (string, error)) error {
@@ -702,7 +710,8 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 	}
 	// The service may send fields that this version does not know. They are
 	// left out, and the checks below see the answer without them.
-	raw, _, err = wf.Project(r.Response, raw)
+	sent := raw
+	raw, unknown, err := wf.Project(r.Response, raw)
 	if err != nil {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
@@ -711,6 +720,7 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 	if err != nil || json.Unmarshal(raw, &fields) != nil || !workflowProjection(org.GetOID(), op, m, fields, in, &out) {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
+	workflowAnswered(ctx, op, sent, unknown)
 	return &out, nil
 }
 

@@ -20,9 +20,10 @@ import (
 //
 // Only an unknown field of a closed object is dropped. Required fields, types,
 // bounds, enums, duplicate keys and cross-field rules hold as in Validate, and
-// open maps keep every key. A Policy and the Capabilities of a package are never
-// projected: a person approves them, so an unknown field there refuses the
-// reply instead of leaving a grant out of view.
+// open maps keep every key. A Policy, Capabilities and a BindingDetail are never
+// projected: a reviewer grants them, so an unknown field there refuses the
+// reply instead of leaving a grant out of view. Nor is a Manifest: its digest
+// covers every field.
 //
 // Project is for replies only. A request with an unknown field must fail, or
 // the caller would believe that the field took effect.

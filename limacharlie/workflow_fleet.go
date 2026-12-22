@@ -144,6 +144,7 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 	if workflowReplyDecode(raw, &page) != nil || page.Items == nil || !page.valid(in) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
+	workflowAnswered(ctx, "workflows_fleet", raw, workflowUnknownFields(raw, &page))
 	return &page, nil
 }
 
