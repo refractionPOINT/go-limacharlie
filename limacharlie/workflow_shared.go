@@ -85,13 +85,19 @@ const (
 // WorkflowSharedConnection is a workflow_connection record: a connection as
 // a policy declares it inline (WorkflowConnection) plus an optional
 // TestSecret, a separate credential used only by WorkflowPreviewRead in the
-// test environment. The hive checks that the writer may read every secret
-// named.
+// test environment, and an optional IdempotencyHeader. The hive checks that
+// the writer may read every secret named.
 type WorkflowSharedConnection struct {
 	WorkflowConnection
 	// TestSecret is hive://secret/<name>, of the same kind as Secret.
 	// Optional.
 	TestSecret string `json:"test_secret,omitempty"`
+	// IdempotencyHeader is the request header in which the service takes an
+	// idempotency key, such as Idempotency-Key. Set it only when the service
+	// applies one request per value of it: an http.send@1 whose answer was
+	// lost is then sent again under the same value, instead of waiting for a
+	// person. Optional.
+	IdempotencyHeader string `json:"idempotency_header,omitempty"`
 }
 
 // WorkflowLibraryItem is a workflow_library record.
@@ -295,6 +301,15 @@ func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 		}
 		if err := workflowSecretRef("connection.test_secret", c.TestSecret); err != nil {
 			return err
+		}
+	}
+	if h := c.IdempotencyHeader; h != "" {
+		credential := c.Header
+		if credential == "" {
+			credential = "Authorization"
+		}
+		if !workflowHeaderRe.MatchString(h) || workflowReservedHeader(h) || strings.EqualFold(h, credential) {
+			return errors.New("connection.idempotency_header must be a header name that neither the client nor the credential uses")
 		}
 	}
 	return nil

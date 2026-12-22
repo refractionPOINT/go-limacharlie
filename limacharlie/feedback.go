@@ -38,6 +38,10 @@ type FeedbackChannel struct {
 	// OutputName is the Tailored Output holding the channel credentials.
 	// It is required for all channel types except "web".
 	OutputName string `json:"output_name,omitempty"`
+	// AllowWorkflowText says that the channel also accepts messages whose text
+	// the author of a workflow wrote (operation notify.person@2), not only the
+	// fixed notices. Without it such a step fails with channel_refuses_text.
+	AllowWorkflowText bool `json:"allow_workflow_text,omitempty"`
 }
 
 // Feedback is the feedback system client for an Organization. Obtain one via
@@ -278,6 +282,9 @@ func channelsFromData(data Dict) []FeedbackChannel {
 		if v, ok := m["output_name"].(string); ok {
 			ch.OutputName = v
 		}
+		if v, ok := m["allow_workflow_text"].(bool); ok {
+			ch.AllowWorkflowText = v
+		}
 		channels = append(channels, ch)
 	}
 	return channels
@@ -299,22 +306,30 @@ func (f *Feedback) ListChannels() ([]FeedbackChannel, error) {
 //
 // It returns an error if a channel with the same name already exists.
 func (f *Feedback) AddChannel(name string, channelType string, outputName string) (*HiveResp, error) {
+	return f.CreateChannel(FeedbackChannel{Name: name, ChannelType: channelType, OutputName: outputName})
+}
+
+// CreateChannel is AddChannel with every setting of a channel.
+func (f *Feedback) CreateChannel(channel FeedbackChannel) (*HiveResp, error) {
 	record, err := f.getConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to read feedback config: %w", err)
 	}
 	channels := channelsFromData(record.Data)
 	for _, ch := range channels {
-		if ch.Name == name {
-			return nil, fmt.Errorf("channel %q already exists", name)
+		if ch.Name == channel.Name {
+			return nil, fmt.Errorf("channel %q already exists", channel.Name)
 		}
 	}
 	entry := Dict{
-		"name":         name,
-		"channel_type": channelType,
+		"name":         channel.Name,
+		"channel_type": channel.ChannelType,
 	}
-	if outputName != "" {
-		entry["output_name"] = outputName
+	if channel.OutputName != "" {
+		entry["output_name"] = channel.OutputName
+	}
+	if channel.AllowWorkflowText {
+		entry["allow_workflow_text"] = true
 	}
 	rawChannels, _ := record.Data["channels"].([]interface{})
 	rawChannels = append(rawChannels, entry)
@@ -323,6 +338,43 @@ func (f *Feedback) AddChannel(name string, channelType string, outputName string
 	}
 	record.Data["channels"] = rawChannels
 	return f.setConfig(record)
+}
+
+// FeedbackChannelUpdate is a change of a feedback channel. What is nil stays as
+// it is.
+type FeedbackChannelUpdate struct {
+	OutputName        *string
+	AllowWorkflowText *bool
+}
+
+// UpdateChannel changes a feedback channel in place, and keeps the settings that
+// this version of the SDK does not know.
+//
+// It returns an error if no channel with the given name exists, or when the
+// update changes nothing.
+func (f *Feedback) UpdateChannel(name string, update FeedbackChannelUpdate) (*HiveResp, error) {
+	if update.OutputName == nil && update.AllowWorkflowText == nil {
+		return nil, fmt.Errorf("nothing to change in channel %q", name)
+	}
+	record, err := f.getConfig()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read feedback config: %w", err)
+	}
+	channels, _ := record.Data["channels"].([]interface{})
+	for _, item := range channels {
+		channel, ok := item.(map[string]interface{})
+		if !ok || channel["name"] != name {
+			continue
+		}
+		if update.OutputName != nil {
+			channel["output_name"] = *update.OutputName
+		}
+		if update.AllowWorkflowText != nil {
+			channel["allow_workflow_text"] = *update.AllowWorkflowText
+		}
+		return f.setConfig(record)
+	}
+	return nil, fmt.Errorf("channel %q not found", name)
 }
 
 // RemoveChannel removes a feedback channel from the organization's

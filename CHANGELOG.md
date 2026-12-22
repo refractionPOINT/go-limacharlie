@@ -8,6 +8,27 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
+
+The new operations and routes need a workflow service of generation 3.
+
+- `WorkflowAnswer` answers a waiting run by the name that it bound, such as `ticket` and `SEC-42`. `WorkflowSendAnswer` does the same for a service without a LimaCharlie key: it signs the answer with the policy's webhook secret (`WorkflowAnswerWebhook` takes a signed request as it is).
+- **Breaking:** `SignalRunRequest.At` is a pointer, and `JobID`, `At` and `ExpectedRevision` are optional: set all three, or none to give the value to the run's next wait for the name. In your code, change `At: wf.Occurrence{...}` to `At: &wf.Occurrence{...}`.
+- `Receipt.Kept` says that no step waits for the answer or signal yet, and that the run keeps it. The new reasons are `NO_SUCH_WAIT` and `TOO_MANY_WAITING`.
+- `GetCloudAdapterLease` and `RestartCloudAdapter` show who runs a cloud adapter, and restart it without disabling it. A restart is never repeated after an attempt that may have worked: the error then matches `ErrRestartOutcomeUnknown`.
+- `Feedback().CreateChannel` and `Feedback().UpdateChannel` set whether a channel accepts messages whose text the author of a workflow wrote (`FeedbackChannel.AllowWorkflowText`, for `notify.person@2`). An update keeps the settings that this version does not know.
+- The catalog has `http.get@1`, `http.send@1`, `adapter.restart@1`, `cases.update@2` and `notify.person@2`, with their models. `WorkflowSharedConnection` has `IdempotencyHeader`.
+- New optional fields, absent when they are not known or not visible to the caller:
+  - `Lift`: what brings a blocked release back (`approve`, `save` or `release`), in the status, release and fleet answers.
+  - `Job` and `Event`: `Call` (the request to an outside service), `DecidedBy`, `DeniedAt`, `DeniedRunID` and `DetailCode`. `Job`: `ReferenceKinds`.
+  - `ReviewTarget`: `CanDeny` and `HttpCalls`. `ApprovalDetail`: `FieldsWithheld`. `Health`: `OwnWritesSkippedLastHour` and `UnmatchedAnswersLastHour`. A release history page: `Withheld`.
+
+### New permissions: cloud adapter lease and restart, answers to a run
+
+- `GetCloudAdapterLease` needs `cloudsensor.get.mtd`. `RestartCloudAdapter` needs `cloudsensor.get.mtd` and `cloudsensor.set.mtd`.
+- `WorkflowAnswer` needs `workflow.run.get` and `workflow.exec`, like `WorkflowSignalRun`.
+- No existing call needs a new permission.
+
 ### Workflows: operations that read and change sensors, cases and detections, and names of people
 
 - The catalog has new operations: sensors (`sensor.get@2`, `sensor.list@1`, `sensor.count@1`, `sensor.isolate@1`, `sensor.rejoin@1`, `sensor.tag@1`), cases (`cases.get@1`, `cases.update@1`, `cases.notes@1`, `cases.note@1`, `cases.link@1`, `cases.note_receipt@1`), `detection.get@1`, `event.around@1`, `search.query@1`, `lookup.get@1`, `ioc.prevalence@1`, `notify.person@1` and `adapter.list@1`, with their models.

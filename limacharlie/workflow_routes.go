@@ -11,6 +11,16 @@ func (org *Organization) WorkflowAddReview(ctx context.Context, in wf.AddReviewR
 	return workflowCall[wf.ReviewTarget](ctx, org, "add_review", in)
 }
 
+// WorkflowAnswer sends POST /answers once. Requires workflow.run.get, workflow.exec.
+func (org *Organization) WorkflowAnswer(ctx context.Context, in wf.AnswerRequest) (*wf.Receipt, error) {
+	return workflowCall[wf.Receipt](ctx, org, "answer", in)
+}
+
+// WorkflowAnswerWebhook sends POST /answers/webhook once. Requires signed webhook.
+func (org *Organization) WorkflowAnswerWebhook(ctx context.Context, in wf.AnswerWebhookRequest) (*wf.Receipt, error) {
+	return workflowCall[wf.Receipt](ctx, org, "answer_webhook", in)
+}
+
 // WorkflowCallback sends POST /callbacks/{callback_id} once. Requires workflow.exec.
 func (org *Organization) WorkflowCallback(ctx context.Context, in wf.CallbackRequest) (*wf.Delivery, error) {
 	return workflowCall[wf.Delivery](ctx, org, "callback", in)

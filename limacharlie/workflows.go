@@ -471,7 +471,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 		return nil, err
 	}
 	token := ""
-	if op != "start_webhook_run" {
+	if !workflowSignedOp(op) {
 		if token, err = org.workflowToken(ctx, auth, scope); err != nil {
 			return nil, err
 		}
@@ -620,11 +620,23 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		}
 		inputs, err := wf.Parse([]byte(v.Body))
 		return err == nil && workflowWebhookKey(v.Key) && workflowFits(inputs, WorkflowMaxKeyedInputBytes)
+	case wf.AnswerRequest:
+		return wf.ValidRecordKey(v.Reference)
+	case wf.AnswerWebhookRequest:
+		// The signature covers only the ID, so it is also the idempotency key.
+		return workflowWebhookKey(v.Reference) && v.IdempotencyKey == v.ID
+	case wf.SignalRunRequest:
+		// Which job, or none of the three: then the run's next wait for the name.
+		return (v.JobID != "") == (v.At != nil) && (v.JobID != "") == (v.ExpectedRevision != "")
 	case wf.StartRunRequest:
 		return v.Key == "" || workflowFits(m["inputs"], WorkflowMaxKeyedInputBytes)
 	}
 	return true
 }
+
+// workflowSignedOp reports whether op is authorized by a signature with the
+// policy's webhook secret, not by a token.
+func workflowSignedOp(op string) bool { return op == "start_webhook_run" || op == "answer_webhook" }
 
 // workflowFits reports whether v's canonical JSON is at most limit bytes.
 func workflowFits(v any, limit uint64) bool {
@@ -686,6 +698,21 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		if h.Flush {
 			headers.Set("X-Workflow-Flush", "1")
 		}
+	case op == "answer_webhook":
+		// The body is the answer itself, any JSON value.
+		h := in.(wf.AnswerWebhookRequest)
+		raw = []byte(h.Body)
+		if _, e := wf.Parse(raw); e != nil || len(raw) > WorkflowMaxValueBytes || !workflowWebhookIDRe.MatchString(h.ID) || !workflowTimeRe.MatchString(h.Timestamp) {
+			return nil, ErrWorkflowRequest
+		}
+		headers = http.Header{}
+		headers.Set("X-Workflow-Timestamp", h.Timestamp)
+		headers.Set("X-Workflow-Id", h.ID)
+		headers.Set("X-Workflow-Signature", h.Signature)
+		headers.Set("X-Workflow-Slug", h.Workflow)
+		headers.Set("X-Workflow-Kind", h.Kind)
+		headers.Set("X-Workflow-Reference", h.Reference)
+		headers.Set("X-Workflow-Signal", h.Name)
 	case r.Method == http.MethodGet:
 		raw = nil
 		if len(body) > 0 {

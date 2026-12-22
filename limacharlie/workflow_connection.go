@@ -60,6 +60,15 @@ type WorkflowConnection struct {
 	TokenURL string `json:"token_url,omitempty"`
 }
 
+// workflowReservedHeader reports whether the HTTP client sets the header itself.
+func workflowReservedHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-connection", "expect":
+		return true
+	}
+	return false
+}
+
 func workflowSecretRef(field, ref string) error {
 	name, ok := strings.CutPrefix(ref, workflowSecretPrefix)
 	if !ok || len(name) == 0 || len(name) > 256 || !utf8.ValidString(name) || name == "." || name == ".." || strings.ContainsAny(name, "$}{?#*[]%/\\") || strings.ContainsFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
@@ -112,8 +121,7 @@ func (c WorkflowConnection) validate(path string, hosts map[string]bool) error {
 		return fmt.Errorf("%s.kind must be bearer, basic, api_key or oauth2", path)
 	}
 	if c.Kind == WorkflowConnectionAPIKey {
-		switch strings.ToLower(c.Header) {
-		case "host", "content-length", "transfer-encoding", "connection", "keep-alive", "te", "trailer", "upgrade", "proxy-connection", "expect":
+		if workflowReservedHeader(c.Header) {
 			return fmt.Errorf("%s.header is reserved", path)
 		}
 		if !workflowHeaderRe.MatchString(c.Header) {

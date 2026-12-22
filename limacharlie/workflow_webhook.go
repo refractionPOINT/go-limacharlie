@@ -93,22 +93,87 @@ func WorkflowSendWebhook(ctx context.Context, in WorkflowWebhookRequest) (*wf.Re
 		in.Keyed.Key != "" && !workflowWebhookKey(in.Keyed.Key) {
 		return nil, ErrWorkflowRequest
 	}
-	if in.BaseURL != "" {
-		u, err := url.Parse(in.BaseURL)
-		if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
-			return nil, ErrWorkflowRequest
-		}
+	org, ts, err := workflowSender(in.BaseURL, in.OID, in.Timestamp, in.HTTPClient)
+	if err != nil {
+		return nil, err
 	}
-	ts := in.Timestamp
-	if ts.IsZero() {
-		ts = time.Now()
-	}
-	org := &Organization{client: &Client{baseURL: in.BaseURL, httpClient: in.HTTPClient, options: ClientOptions{OID: in.OID}}}
 	return org.WorkflowStartWebhookRun(ctx, wf.StartWebhookRunRequest{
 		Workflow: in.Workflow, ID: in.ID, Timestamp: strconv.FormatInt(ts.Unix(), 10), Body: string(in.Body),
 		Key: in.Keyed.Key, DelaySeconds: in.Keyed.DelaySeconds, Flush: in.Keyed.Flush,
 		Signature: WorkflowWebhookSignature(in.Secret, ts.Unix(), in.OID, in.Workflow, in.ID, in.Keyed, in.Body),
 	})
+}
+
+// workflowSender is an organization without a credential, for a signed call,
+// and the time at which it is signed.
+func workflowSender(baseURL, oid string, ts time.Time, h *http.Client) (*Organization, time.Time, error) {
+	if baseURL != "" {
+		u, err := url.Parse(baseURL)
+		if err != nil || u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")) {
+			return nil, ts, ErrWorkflowRequest
+		}
+	}
+	if ts.IsZero() {
+		ts = time.Now()
+	}
+	return &Organization{client: &Client{baseURL: baseURL, httpClient: h, options: ClientOptions{OID: oid}}}, ts, nil
+}
+
+// WorkflowSignedAnswer is an answer to a waiting run, signed with the policy's
+// webhook secret: for a service that has no LimaCharlie key. With a key, use
+// Organization.WorkflowAnswer.
+type WorkflowSignedAnswer struct {
+	// BaseURL is the API's root; empty uses https://api.limacharlie.io.
+	BaseURL string
+	OID     string
+	// Workflow is the workflow's name.
+	Workflow string
+	// ID names this answer (a slug or UUID, 1-128 bytes). The same ID with the
+	// same answer is taken once.
+	ID string
+	// Kind and Reference are what the flow bound with w.reference, such as
+	// "ticket" and "SEC-42". Reference has 1 to 256 bytes, no control
+	// character and no leading or trailing space or tab.
+	Kind, Reference string
+	// Name is the signal that the flow waits for.
+	Name string
+	// Secret is the value of the secret the policy's webhook_secret names.
+	// Use at least 32 bytes. It is never sent.
+	Secret []byte
+	// Body is the answer: one JSON value of any type, at most
+	// WorkflowMaxValueBytes, sent and signed byte for byte.
+	Body []byte
+	// Timestamp is the signing time; zero uses now.
+	Timestamp time.Time
+	// HTTPClient sends the request; nil uses a client with a 40 second
+	// timeout.
+	HTTPClient *http.Client
+}
+
+func (WorkflowSignedAnswer) Format(s fmt.State, _ rune) {
+	fmt.Fprint(s, "WorkflowSignedAnswer(redacted)")
+}
+
+// WorkflowSendAnswer signs and sends one answer to a waiting run. Kept in the
+// receipt says that no step waits for it yet and that the run keeps it. The
+// reason NO_SUCH_WAIT refuses it when no live run holds the reference or waits
+// for the name. It is sent once: when the outcome is unknown
+// (IsWorkflowOutcomeUnknown), send it again with the same ID and a fresh
+// timestamp. An answer never decides an approval.
+func WorkflowSendAnswer(ctx context.Context, in WorkflowSignedAnswer) (*wf.Receipt, error) {
+	if len(in.Secret) < 32 {
+		return nil, ErrWorkflowRequest
+	}
+	org, ts, err := workflowSender(in.BaseURL, in.OID, in.Timestamp, in.HTTPClient)
+	if err != nil {
+		return nil, err
+	}
+	answer := wf.AnswerWebhookRequest{
+		Workflow: in.Workflow, ID: in.ID, Timestamp: strconv.FormatInt(ts.Unix(), 10), Kind: in.Kind, Reference: in.Reference,
+		Name: in.Name, Body: string(in.Body), IdempotencyKey: in.ID,
+	}
+	answer.Signature = wf.AnswerSignature(in.Secret, in.OID, answer)
+	return org.WorkflowAnswerWebhook(ctx, answer)
 }
 
 // workflowWebhookKey reports whether a key can travel in a header: a padded
