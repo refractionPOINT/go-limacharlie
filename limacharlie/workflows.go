@@ -213,7 +213,14 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
 			// A code of a later service: the status says what it means here.
-			e.Reason, e.Field, e.Message = x.ReasonCode, x.Field, message
+			switch status {
+			case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+				e.Code = "invalid"
+			case http.StatusUnprocessableEntity:
+				e.Code = "unprocessable"
+			}
+			e.Reason, e.Field, e.Message, e.UnknownFields = x.ReasonCode, x.Field, message, unknown
+			e.Retryable, e.RetryAfterMS = x.Retryable, x.RetryAfterMS
 		}
 	}
 	return e

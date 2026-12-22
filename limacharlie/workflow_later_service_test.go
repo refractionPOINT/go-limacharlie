@@ -171,8 +171,9 @@ func TestWorkflowLaterCodes(t *testing.T) {
 // field without its value.
 func TestWorkflowLaterServiceRefusal(t *testing.T) {
 	refusal := map[string]any{"error_code": "conflict", "reason_code": "REVISION_CHANGED", "retryable": false}
+	status := 409
 	refused := func(body string) WorkflowError {
-		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(409, body) })
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(status, body) })
 		_, err := org.WorkflowListRevocations(t.Context(), wf.ListRevocationsRequest{})
 		var got *WorkflowError
 		require.ErrorAs(t, err, &got)
@@ -187,8 +188,14 @@ func TestWorkflowLaterServiceRefusal(t *testing.T) {
 
 	// The status gives the code when the service's is a later one. The rest stays.
 	refusal["error_code"], refusal["message"], refusal["field"] = "a_later_code", "The limit is 5.", "limit"
-	got = refused(later(t, refusal))
-	require.Equal(t, []string{"conflict", "REVISION_CHANGED", "limit", "The limit is 5."}, []string{got.Code, got.Reason, got.Field, got.Message})
+	refusal["retryable"] = true
+	for at, code := range map[int]string{400: "invalid", 409: "conflict", 413: "invalid", 422: "unprocessable"} {
+		status = at
+		got = refused(later(t, refusal, ""))
+		require.Equal(t, []string{code, "REVISION_CHANGED", "limit", "The limit is 5."}, []string{got.Code, got.Reason, got.Field, got.Message})
+		require.Equal(t, []string{"new_field"}, got.UnknownFields)
+		require.True(t, got.Retryable)
+	}
 }
 
 // The new request fields are sent, and the answers have the new facts.

@@ -569,6 +569,9 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		"later_state":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "a_later_state")}}, true},
 		"not_a_state":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "not a state")}}, false},
 		"unknown_with_pkg": {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "unknown", PackageSHA256: oldArtifact}}}, false},
+		"label":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: "Ada Löwe"}}}, true},
+		"not_a_label":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: "\x1b[2J"}}}, false},
+		"label_too_long":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: strings.Repeat("é", 129)}}}, false},
 		"omitted_workflow": {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "", "unknown")}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {

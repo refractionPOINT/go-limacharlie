@@ -15,7 +15,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `WorkflowPreviewRevocation` takes the selector `table` with the GUID of a `workflow_table` record, and says which releases use it.
 - `RunEnv` is what a flow reads as `w.run_id` and `w.org`. A suite case can have an observation `table_change`: something else than the run changes or deletes a record at a given time.
 - New optional fields, absent when they are not known or not visible to the caller:
-  - `AuthorLabel`, `ReviewerLabel`, `StartedByLabel` and `ActorLabel`: a readable name next to the ID of a person or key, for display only.
+  - `AuthorLabel`, `ReviewerLabel`, `StartedByLabel` and `ActorLabel`: a readable name next to the ID of a user, for display only. API keys have none.
   - `Run`: `ParentRunID`, `StartedBy` and `Rule`. `Replay`: `WaitingSinceMS`, `Reason` and `WaitedMS`. `ApprovalDetail`: `Approvers`.
   - `BuildReport`: `Passed`, `Failed` and `NotDecided`. `CaseReport`: `ExpectedState`. `Location`: `Description`, the first docstring line of the step's function.
   - `ReviewTarget`: `ConstantTags` and `DynamicTags`, the sensor tags that the workflow writes. `WorkflowFleetActivation`: `RebuildRequired` and `RebuildByMS`.

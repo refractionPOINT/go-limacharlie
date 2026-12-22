@@ -446,7 +446,7 @@ func validateModel(name string, v any) error {
 	if err := definitions[name].check(v, ""); err != nil {
 		return err
 	}
-	switch name {
+	switch strings.TrimPrefix(name, laterPrefix) {
 	case "StartRunRequest", "StartDrRunRequest":
 		obj := v.(Object)
 		if obj["delay_seconds"] != nil && obj["start_at_ms"] != nil {

@@ -138,11 +138,11 @@ func TestLaterValues(t *testing.T) {
 			if err != nil || string(got) != string(raw) || dropped != nil {
 				t.Errorf("%v: %v", r.at, err)
 			}
-			for _, bad := range []string{`"not a code"`, `""`, `7`, `null`} {
-				if key := `"` + testLater + `":`; strings.Contains(string(raw), key) {
-					bad = `"not a code":`
-					raw = []byte(strings.Replace(string(raw), key, bad, 1))
-				}
+			bads := []string{`"not a code"`, `""`, `7`, `null`}
+			if strings.Contains(string(raw), `"`+testLater+`":`) {
+				bads = bads[:2] // a key is always a text
+			}
+			for _, bad := range bads {
 				wrong := strings.Replace(string(raw), `"`+testLater+`"`, bad, 1)
 				if _, _, err := ProjectAnswer(model, []byte(wrong)); err == nil {
 					t.Errorf("%v: accepted %s", r.at, bad)
@@ -152,6 +152,43 @@ func TestLaterValues(t *testing.T) {
 	}
 	if count < 25 {
 		t.Fatalf("only %d lists found", count)
+	}
+}
+
+// The rules between the fields of a model hold for an answer too.
+func TestAnswerRelations(t *testing.T) {
+	v := EntityResult{Input: EntityInput{Type: "hostname", Value: "web"}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}
+	for ambiguous, ok := range map[bool]bool{false: true, true: false} {
+		v.Ambiguous = ambiguous
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ProjectAnswer("EntityResult", raw); (err == nil) != ok {
+			t.Errorf("ambiguous %v without a match: %v", ambiguous, err)
+		}
+	}
+}
+
+func TestMembers(t *testing.T) {
+	for _, x := range []struct {
+		model, path              string
+		member, optional, scalar bool
+	}{
+		{"CaseView", "found", true, false, true},
+		{"CaseView", "merged_into", true, true, true},
+		{"CaseView", "status", true, true, true}, // a list of values without a type
+		{"CaseView", "tags", true, false, false},
+		{"CaseView", "nothing", false, false, false},
+		{"CaseView", "merged_into/x", false, false, false},
+		{"EntityResult", "input", true, false, false},
+		{"EntityResult", "input/type", true, false, true},
+		{"CaseNoteItem", "workflow/run_id", true, true, true}, // required in an object that may be absent
+	} {
+		parts := strings.Split(x.path, "/")
+		if m, o, s := ResultMember(x.model, parts), OptionalMember(x.model, parts), ScalarLeaf(x.model, parts); m != x.member || o != x.optional || s != x.scalar {
+			t.Errorf("%s/%s: member %v, optional %v, scalar %v", x.model, x.path, m, o, s)
+		}
 	}
 }
 

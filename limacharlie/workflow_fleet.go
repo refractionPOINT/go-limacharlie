@@ -186,11 +186,17 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.PackageSHA256 != "" && !workflowSHA256Re.MatchString(item.PackageSHA256) || item.ReleaseSHA256 != "" && !workflowSHA256Re.MatchString(item.ReleaseSHA256) ||
 			item.Reason != "" && !workflowCodeRe.MatchString(item.Reason) || item.Profile != "" && !ValidWorkflowName(item.Profile) ||
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
-			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) {
+			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) {
 			return false
 		}
 	}
 	return true
+}
+
+// validPersonLabel holds the readable name of a person, which people are shown, to the contract. It may be absent.
+func validPersonLabel(label string) bool {
+	raw, err := json.Marshal(label)
+	return label == "" || err == nil && wf.Validate("person_label", raw) == nil
 }
 
 // WorkflowFleetActivationsPages follows the cursor until the last page. visit

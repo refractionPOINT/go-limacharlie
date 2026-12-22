@@ -18,7 +18,8 @@ pin:
   methods in models.go).
 - An answer may have a value that this version does not know in a list of values
   (`ProjectAnswer` and `DecodeAnswer` in codes.go, whose definitions the `init`
-  in contract.go adds).
+  in contract.go adds, and whose names `validateModel` there reads without their
+  prefix).
 
 Use Decode or Validate at trust boundaries, and ProjectAnswer or DecodeAnswer for
 an answer of the service: they leave out the fields that this version does not
