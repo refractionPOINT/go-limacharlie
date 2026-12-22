@@ -610,6 +610,11 @@ func (ms *MockServer) handleOutputs(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		if len(ms.OutputStore) == 0 {
+			// As the API does: the organization's ID is absent too.
+			ms.writeJSON(w, Dict{})
+			return
+		}
 		outputsByName := map[OutputName]interface{}{}
 		for name, cfg := range ms.OutputStore {
 			outputsByName[name] = Dict{

@@ -8,6 +8,15 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Sync: organizations without outputs
+
+- `Outputs` returns an empty map for an organization that has no outputs. Before, it returned `ErrorResourceNotFound`. Because of that, `SyncPush` could not add the first output to an organization, and `SyncFetch` with `SyncOutputs` failed for one that had none. A refusal, such as a missing `output.list` permission, is still an error. If your code matched `ErrorResourceNotFound` to detect "no outputs", check for an empty map instead.
+- `MockServer` answers a list of outputs like the API: with an empty object when there are none.
+
+### Workflows: a push activates child workflows before their parents
+
+- `SyncPush` writes the `workflow_policy` record of a child workflow before the record of the workflow that starts it. The order used to be by name only. If the parent's name sorted first and both were new, the API refused the parent with `CHILD_NOT_READY`, and a push that stops at the first refusal never reached the child. The children are read from the `workflow` records in the same configuration. A configuration that has the policies without the `workflow` records is still applied by name.
+
 ### Workflows: later services keep working, and lists say why
 
 - An answer with a field that this version does not know is read without that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys), and a release whose policy or bindings have an unknown field is still refused, because a person approves them. Requests and stored records stay strict.
