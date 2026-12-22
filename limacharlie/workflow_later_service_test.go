@@ -53,6 +53,8 @@ func TestWorkflowLaterServiceAnswers(t *testing.T) {
 	// The fleet and write answers are types of this package.
 	item := testFleetItem(workflowTestOID(2), "a", "blocked")
 	item.Profile, item.ProfileSHA256, item.PolicySHA256, item.BlockingChild = "default", oldArtifact, newArtifact, "child"
+	rebuild := true
+	item.AuthorLabel, item.RebuildRequired, item.RebuildByMS = "Ada", &rebuild, 1700000000000
 	fleet := WorkflowFleetPage{Items: []WorkflowFleetActivation{item}, Cursor: "c2"}
 	gotFleet, err := answer(later(t, fleet, "", "items")).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 	require.NoError(t, err)

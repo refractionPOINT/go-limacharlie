@@ -1,12 +1,23 @@
 package workflow
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
 
+// plainOperation is an operation without what it says for a reader and what it can refuse.
+func plainOperation(t *testing.T, name string) AdapterOperation {
+	t.Helper()
+	op := DefaultCatalog().Operations[name]
+	if op.Description == "" {
+		t.Errorf("%s has no description", name)
+	}
+	op.Description, op.Permissions, op.Refusals, op.ApprovalArgs = "", nil, nil, nil
+	return op
+}
+
 func TestProviderActions(t *testing.T) {
-	ops := DefaultCatalog().Operations
 	for _, tc := range []struct{ operation, adapter, kind, input, output string }{
 		{"quota.sensor_plan@1", "lc", "read", "QuotaPlanInput", "QuotaPlanResult"},
 		{"quota.sensor_raise@1", "lc", "effect", "QuotaRaiseInput", "QuotaRaiseResult"},
@@ -19,7 +30,7 @@ func TestProviderActions(t *testing.T) {
 		{"jira.sync@1", "jira", "effect", "TicketSync", "TicketReceipt"},
 	} {
 		want := AdapterOperation{Adapter: tc.adapter, Version: "1", Kind: tc.kind, Inputs: tc.input, Outputs: tc.output, Approval: tc.kind == "effect", Receipt: "none"}
-		if got := ops[tc.operation]; got != want {
+		if got := plainOperation(t, tc.operation); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s descriptor = %+v, want %+v", tc.operation, got, want)
 		}
 	}
@@ -50,8 +61,8 @@ func TestProviderInputs(t *testing.T) {
 }
 
 func TestEntityRead(t *testing.T) {
-	op := DefaultCatalog().Operations["entity.resolve@1"]
-	if op != (AdapterOperation{Adapter: "lc", Version: "1", Kind: "read", Inputs: "EntityInput", Outputs: "EntityResult", Receipt: "none"}) {
+	want := AdapterOperation{Adapter: "lc", Version: "1", Kind: "read", Inputs: "EntityInput", Outputs: "EntityResult", Receipt: "none"}
+	if !reflect.DeepEqual(plainOperation(t, "entity.resolve@1"), want) {
 		t.Fatal("unexpected identity lookup descriptor")
 	}
 	v := EntityResult{Input: EntityInput{Type: "hostname", Value: strings.Repeat("é", 512)}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}

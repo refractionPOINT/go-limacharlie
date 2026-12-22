@@ -49,8 +49,10 @@ type WorkflowFleetActivation struct {
 	ReleaseSHA256 string `json:"release_sha256,omitempty"`
 	PackageSHA256 string `json:"package_sha256,omitempty"`
 	Author        string `json:"author,omitempty"`
-	Revision      string `json:"revision,omitempty"`
-	SelectedMS    uint64 `json:"selected_ms,omitempty"`
+	// AuthorLabel is a readable name of Author, for display only.
+	AuthorLabel string `json:"author_label,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	SelectedMS  uint64 `json:"selected_ms,omitempty"`
 	// Profile and ProfileSHA256 are those of the live policy.
 	Profile       string `json:"profile,omitempty"`
 	ProfileSHA256 string `json:"profile_sha256,omitempty"`
@@ -63,6 +65,11 @@ type WorkflowFleetActivation struct {
 	// BlockingChild is the pinned child workflow that keeps this one from
 	// running, when that is known.
 	BlockingChild string `json:"blocking_child,omitempty"`
+	// RebuildRequired says that the region no longer supports the version that
+	// the active release was built for, or, with RebuildByMS, supports it only
+	// until that time. Nil when that is not known.
+	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
+	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
@@ -169,7 +176,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 		}
 		if item.State == "unknown" {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
-				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" {
+				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
+				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 {
 				return false
 			}
 			continue

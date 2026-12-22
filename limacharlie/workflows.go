@@ -877,8 +877,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 		}
-		// Only a revocation has a generation, and a connection cannot have one.
-		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == (v.Selector == "connection")
+		// Only a revocation has a generation, and no revocation names a record.
+		record := v.Selector == "connection" || v.Selector == "table"
+		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == record
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
 	case *wf.Usage:
