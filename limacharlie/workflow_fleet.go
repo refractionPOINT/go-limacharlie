@@ -141,10 +141,11 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 		return nil, err
 	}
 	var page WorkflowFleetPage
-	if workflowReplyDecode(raw, &page) != nil || page.Items == nil || !page.valid(in) {
+	unknown, err := workflowReplyDecodeUnknown(raw, &page)
+	if err != nil || page.Items == nil || !page.valid(in) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
-	workflowAnswered(ctx, "workflows_fleet", raw, workflowUnknownFields(raw, &page))
+	workflowAnswered(ctx, "workflows_fleet", raw, unknown)
 	return &page, nil
 }
 

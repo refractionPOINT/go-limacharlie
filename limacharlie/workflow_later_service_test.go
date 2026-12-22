@@ -217,4 +217,17 @@ func TestWorkflowDayHealthAndStepIO(t *testing.T) {
 	require.Equal(t, "enrich", sent["step_id"])
 	require.Equal(t, "not_evaluated", io.Reason)
 	require.Equal(t, []wf.PathItem{{Scope: "each_host", Key: "h1"}}, io.Path)
+
+	// Values of another step, or of one that nobody names, are not the answer.
+	reply := body.(map[string]any)
+	for _, step := range []any{"other", nil} {
+		reply["step_id"] = step
+		if step == nil {
+			delete(reply, "step_id")
+		}
+		_, err = org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact, StepID: "enrich"})
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), "%v", step)
+	}
+	_, err = org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact})
+	require.NoError(t, err)
 }

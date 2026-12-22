@@ -771,7 +771,7 @@ func workflowScalars(x any, table bool) bool {
 }
 
 func workflowEcho(m, out wf.Object) bool {
-	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
+	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "step_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
 		want, has := m[k]
 		got, ok := out[k]
 		if has && ok && !reflect.DeepEqual(want, got) {
@@ -940,6 +940,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.Sample:
 		return wf.ValidSample(*v)
 	case *wf.StepIO:
+		if m["step_id"] != nil && v.StepID == "" {
+			return false // nothing says whose values these are
+		}
 		// Values travel only when the engine says they are available.
 		return v.Available || len(v.Input) == 0 && len(v.Output) == 0 && !v.InputTruncated && !v.OutputTruncated
 	case *wf.ReleaseHistoryPage:

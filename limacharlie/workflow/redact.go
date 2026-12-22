@@ -16,6 +16,7 @@ func (ChangeRecordsRequest) Format(s fmt.State, _ rune) {
 }
 func (RecordChanges) Format(s fmt.State, _ rune)   { fmt.Fprint(s, "RecordChanges(redacted)") }
 func (StepIO) Format(s fmt.State, _ rune)          { fmt.Fprint(s, "StepIO(redacted)") }
+func (StepSide) Format(s fmt.State, _ rune)        { fmt.Fprint(s, "StepSide(redacted)") }
 func (StartRunRequest) Format(s fmt.State, _ rune) { fmt.Fprint(s, "StartRunRequest(redacted)") }
 func (StartWebhookRunRequest) Format(s fmt.State, _ rune) {
 	fmt.Fprint(s, "StartWebhookRunRequest(redacted)")

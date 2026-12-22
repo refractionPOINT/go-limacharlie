@@ -17,7 +17,10 @@ func TestWorkflowRequestValuesRedacted(t *testing.T) {
 	change := wf.ChangeRecordsRequest{Ops: []wf.RecordOp{{Table: "t", Key: "k", Op: "put", Value: map[string]any{"h": secretValue}}}}
 	changed := wf.RecordChanges{OK: true, Results: []wf.RecordResult{{Table: "t", Key: "k", Action: "put", Value: map[string]any{"h": secretValue}}}}
 	io := wf.StepIO{Available: true, Input: []byte(`"` + secretValue + `"`)}
-	for _, v := range []interface{}{preview, &preview, change, &change, changed, &changed, io, &io} {
+	side := wf.StepSide{State: "completed", Output: []byte(`"` + secretValue + `"`)}
+	divergence := wf.Divergence{Recorded: &side, Candidate: &side}
+	answer := WorkflowAnswer{Operation: "get_replay", Body: []byte(`"` + secretValue + `"`)}
+	for _, v := range []interface{}{preview, &preview, change, &change, changed, &changed, io, &io, side, &side, divergence, answer, &answer} {
 		for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
 			require.NotContains(t, fmt.Sprintf(verb, v), secretValue, verb)
 		}

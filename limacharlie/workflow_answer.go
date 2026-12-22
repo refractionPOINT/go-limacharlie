@@ -3,11 +3,8 @@ package limacharlie
 import (
 	"context"
 	"encoding/json"
-	"maps"
-	"reflect"
+	"fmt"
 	"slices"
-
-	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
 
 // WorkflowAnswer is an answer that a Workflows call accepted, as the service
@@ -25,6 +22,11 @@ type WorkflowAnswer struct {
 	// stands for a map key or an index: "items/*/new_field". They are not
 	// checked. Show them, but decide nothing by them.
 	UnknownFields []string
+}
+
+// Format keeps the answer out of a log: it prints only the operation.
+func (a WorkflowAnswer) Format(s fmt.State, _ rune) {
+	fmt.Fprintf(s, "WorkflowAnswer(%s, redacted)", a.Operation)
 }
 
 type workflowAnswerKey struct{}
@@ -45,16 +47,4 @@ func workflowAnswered(ctx context.Context, op string, body []byte, unknown []str
 		}
 		see(WorkflowAnswer{Operation: op, Body: slices.Clone(body), UnknownFields: unknown})
 	}
-}
-
-// workflowUnknownFields returns the paths of the fields that an answer has and
-// the type of out lacks, in the form of wf.Project.
-func workflowUnknownFields(raw []byte, out any) []string {
-	v, err := wf.Parse(raw)
-	if err != nil {
-		return nil
-	}
-	found := map[string]bool{}
-	workflowKnownFields(v, reflect.TypeOf(out), "", found)
-	return slices.Sorted(maps.Keys(found))
 }
