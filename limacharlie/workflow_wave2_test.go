@@ -566,8 +566,12 @@ func TestWorkflowFleetActivations(t *testing.T) {
 		"other_workflow":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "b", "ready")}}, false},
 		"unsorted":         {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(3), "a", "ready"), testFleetItem(workflowTestOID(2), "a", "ready")}}, false},
 		"duplicate":        {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "ready"), testFleetItem(workflowTestOID(2), "a", "ready")}}, false},
-		"unknown_state":    {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "running")}}, false},
+		"later_state":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "a_later_state")}}, true},
+		"not_a_state":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "a", "not a state")}}, false},
 		"unknown_with_pkg": {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "unknown", PackageSHA256: oldArtifact}}}, false},
+		"label":            {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: "Ada Löwe"}}}, true},
+		"not_a_label":      {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: "\x1b[2J"}}}, false},
+		"label_too_long":   {WorkflowFleetPage{Items: []WorkflowFleetActivation{{OID: workflowTestOID(2), Workflow: "a", State: "ready", AuthorLabel: strings.Repeat("é", 129)}}}, false},
 		"omitted_workflow": {WorkflowFleetPage{Items: []WorkflowFleetActivation{testFleetItem(workflowTestOID(2), "", "unknown")}}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1051,7 +1055,7 @@ func TestWorkflowRefusalReason(t *testing.T) {
 		"a missing permission": {401, `{"error":"unauthorized: missing permission workflow.exec"}`,
 			WorkflowError{Status: 401, Code: "denied", Message: "the caller needs the permission workflow.exec"}, "workflow: denied (HTTP 401): the caller needs the permission workflow.exec"},
 		"a later member": {403, `{"error_code":"denied","debug":"private","message":"a sentence","retryable":false}`,
-			WorkflowError{Status: 403, Code: "denied", Message: "a sentence"}, "workflow: denied (HTTP 403): a sentence"},
+			WorkflowError{Status: 403, Code: "denied", Message: "a sentence", UnknownFields: []string{"debug"}}, "workflow: denied (HTTP 403): a sentence"},
 		// Not an error of the contract: the code of the status, none of the text.
 		"another 401":    {401, `{"error":"unauthorized: org proxy text"}`, WorkflowError{Status: 401, Code: "denied"}, "workflow: denied (HTTP 401)"},
 		"no reason":      {403, `{"error_code":"denied","reason_code":"proxy text!","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},

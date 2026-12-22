@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -205,20 +207,29 @@ func workflowStrictDecode(raw []byte, out any) error {
 // leaves out the fields that out does not have, so an answer with a field of a
 // later version still reads. The rest is checked as workflowStrictDecode does.
 func workflowReplyDecode(raw []byte, out any) error {
-	parsed, err := wf.Parse(raw)
-	if err != nil {
-		return errors.New("must be a JSON object")
-	}
-	known, err := wf.Canonical(workflowKnownFields(parsed, reflect.TypeOf(out)))
-	if err != nil {
-		return errors.New("must be a JSON object")
-	}
-	return workflowStrictDecode(known, out)
+	_, err := workflowReplyDecodeUnknown(raw, out)
+	return err
 }
 
-// workflowKnownFields returns v without the object fields that typ lacks. A
-// name that differs in case only is another field.
-func workflowKnownFields(v any, typ reflect.Type) any {
+// workflowReplyDecodeUnknown is workflowReplyDecode that also returns the paths
+// of the fields it left out, in the form of wf.Project.
+func workflowReplyDecodeUnknown(raw []byte, out any) ([]string, error) {
+	parsed, err := wf.Parse(raw)
+	if err != nil {
+		return nil, errors.New("must be a JSON object")
+	}
+	unknown := map[string]bool{}
+	known, err := wf.Canonical(workflowKnownFields(parsed, reflect.TypeOf(out), "", unknown))
+	if err != nil {
+		return nil, errors.New("must be a JSON object")
+	}
+	return slices.Sorted(maps.Keys(unknown)), workflowStrictDecode(known, out)
+}
+
+// workflowKnownFields returns v without the object fields that typ lacks, and
+// adds their paths to unknown. A name that differs in case only is another
+// field.
+func workflowKnownFields(v any, typ reflect.Type, path string, unknown map[string]bool) any {
 	for typ.Kind() == reflect.Pointer {
 		typ = typ.Elem()
 	}
@@ -228,13 +239,21 @@ func workflowKnownFields(v any, typ reflect.Type) any {
 		switch typ.Kind() {
 		case reflect.Map:
 			for k, item := range x {
-				out[k] = workflowKnownFields(item, typ.Elem())
+				out[k] = workflowKnownFields(item, typ.Elem(), path+"/*", unknown)
 			}
 		case reflect.Struct:
 			for _, f := range reflect.VisibleFields(typ) {
 				name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 				if item, ok := x[name]; ok && name != "" && name != "-" {
-					out[name] = workflowKnownFields(item, f.Type)
+					out[name] = workflowKnownFields(item, f.Type, path+"/"+name, unknown)
+				}
+			}
+			for k := range x {
+				if _, ok := out[k]; !ok {
+					if !workflowFieldRe.MatchString(k) {
+						k = "?" // a path is safe to log
+					}
+					unknown[path+"/"+k] = true
 				}
 			}
 		default:
@@ -247,7 +266,7 @@ func workflowKnownFields(v any, typ reflect.Type) any {
 		}
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = workflowKnownFields(item, typ.Elem())
+			out[i] = workflowKnownFields(item, typ.Elem(), path+"/*", unknown)
 		}
 		return out
 	}

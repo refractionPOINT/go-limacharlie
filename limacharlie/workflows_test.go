@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "42f07eb3852843dc67f5faf9cce8d3678d20486fd39980d447aaaf5b6865d62b", "vectors": "1cb4db38146afe79957ec7b92a6bc7762dddf76278254dd823d85a2e48149e27"}
+	hashes := map[string]string{"schema": "605ce3aa618935650e885ccbb805fa1ecd84b5cb96f2b9e4891af7ad0160821e", "vectors": "1cb4db38146afe79957ec7b92a6bc7762dddf76278254dd823d85a2e48149e27"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -499,14 +499,16 @@ func TestWorkflowImmutableUploadRetryAndEmptySource(t *testing.T) {
 
 func TestWorkflowReplayResponses(t *testing.T) {
 	const revision = "9007199254740993"
-	for _, state := range []string{"evaluating", "failed", "timed_out", "matched", "different", "incomplete", "nondeterministic", "unknown"} {
-		for _, comparison := range []string{"", "matched", "different", "incomplete", "nondeterministic", "evaluating", "failed", "timed_out", "unknown"} {
+	for _, state := range []string{"evaluating", "failed", "timed_out", "matched", "different", "incomplete", "nondeterministic", "a_later_state"} {
+		for _, comparison := range []string{"", "matched", "different", "incomplete", "nondeterministic", "evaluating", "failed", "timed_out", "a_later_state"} {
 			var want bool
 			switch state {
 			case "evaluating", "failed", "timed_out":
 				want = comparison == ""
 			case "matched", "different", "incomplete", "nondeterministic":
 				want = comparison == state
+			default:
+				want = comparison == "" || comparison == state
 			}
 			reply := wf.Replay{ReplayID: newArtifact, Revision: revision, State: state}
 			if comparison != "" {

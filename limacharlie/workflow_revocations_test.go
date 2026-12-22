@@ -24,18 +24,21 @@ func TestWorkflowPreviewRevocation(t *testing.T) {
 	}{
 		"scope":                   {"workflow", "triage", nil, true},
 		"connection":              {"connection", guid, nil, true},
+		"table":                   {"table", guid, nil, true},
 		"another value":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Value = "other" }, false},
 		"another selector":        {"workflow", "triage", func(v *wf.RevocationPreview) { v.Selector = "org" }, false},
 		"no generation":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Generation = "" }, false},
 		"more than the limit":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items = append(v.Items, v.Items[0]) }, false},
 		"generation of a record":  {"connection", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
+		"generation of a table":   {"table", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
 		"not a workflow name":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].Workflow = "a b" }, false},
 		"not the name of a child": {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].ViaChild = "a b" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reply := good
-			if tc.selector == "connection" {
+			if tc.value == guid {
 				reply = impact
+				reply.Selector = tc.selector
 			}
 			reply.Items = append([]wf.RevocationMatch{}, reply.Items...)
 			if tc.change != nil {

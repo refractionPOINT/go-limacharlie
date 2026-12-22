@@ -105,10 +105,10 @@ func TestWorkflowPublicationFailure(t *testing.T) {
 	require.Equal(t, "failed", last.State)
 	_, err = org.waitForPublication(t.Context(), job, newArtifact)
 	require.Equal(t, "package_mismatch", WorkflowErrorCode(err))
-	for _, state := range []string{"verified", "testing"} {
-		_, err = org.waitForPublication(t.Context(), &wf.Build{State: state, PackageSHA256: oldArtifact, ArtifactSHA256: newArtifact}, oldArtifact)
-		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
-	}
+	// A state of a later service neither completes nor fails the build: the next poll says more.
+	last, err = org.waitForPublication(t.Context(), &wf.Build{BuildID: "job", State: "a_later_state", PackageSHA256: oldArtifact, ArtifactSHA256: newArtifact}, oldArtifact)
+	require.Equal(t, "build_failed", WorkflowErrorCode(err))
+	require.Equal(t, "failed", last.State)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = org.waitForPublication(ctx, job, oldArtifact)

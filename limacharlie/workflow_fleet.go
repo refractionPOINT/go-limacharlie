@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
-	"slices"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -50,8 +49,10 @@ type WorkflowFleetActivation struct {
 	ReleaseSHA256 string `json:"release_sha256,omitempty"`
 	PackageSHA256 string `json:"package_sha256,omitempty"`
 	Author        string `json:"author,omitempty"`
-	Revision      string `json:"revision,omitempty"`
-	SelectedMS    uint64 `json:"selected_ms,omitempty"`
+	// AuthorLabel is a readable name of Author, for display only.
+	AuthorLabel string `json:"author_label,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	SelectedMS  uint64 `json:"selected_ms,omitempty"`
 	// Profile and ProfileSHA256 are those of the live policy.
 	Profile       string `json:"profile,omitempty"`
 	ProfileSHA256 string `json:"profile_sha256,omitempty"`
@@ -64,6 +65,11 @@ type WorkflowFleetActivation struct {
 	// BlockingChild is the pinned child workflow that keeps this one from
 	// running, when that is known.
 	BlockingChild string `json:"blocking_child,omitempty"`
+	// RebuildRequired says that the region no longer supports the version that
+	// the active release was built for, or, with RebuildByMS, supports it only
+	// until that time. Nil when that is not known.
+	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
+	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
@@ -104,8 +110,6 @@ var workflowFleetCursorRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 func validFleetCursor(s string) bool { return len(s) <= 4096 && workflowFleetCursorRe.MatchString(s) }
 
-var workflowFleetStates = []string{"ready", "awaiting_review", "paused", "disabled", "denied", "revoked", "blocked", "unknown"}
-
 func (in WorkflowFleetRequest) valid() bool {
 	if in.Workflow != "" && !ValidWorkflowName(in.Workflow) || in.PackageSHA256 != "" && !workflowSHA256Re.MatchString(in.PackageSHA256) ||
 		in.GroupID != "" && !workflowOIDRe.MatchString(in.GroupID) || in.Cursor != "" && !validFleetCursor(in.Cursor) ||
@@ -141,9 +145,11 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 		return nil, err
 	}
 	var page WorkflowFleetPage
-	if workflowReplyDecode(raw, &page) != nil || page.Items == nil || !page.valid(in) {
+	unknown, err := workflowReplyDecodeUnknown(raw, &page)
+	if err != nil || page.Items == nil || !page.valid(in) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
+	workflowAnswered(ctx, "workflows_fleet", raw, unknown)
 	return &page, nil
 }
 
@@ -158,7 +164,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 		return false
 	}
 	for i, item := range p.Items {
-		if !ValidWorkflowOID(item.OID) || !slices.Contains(workflowFleetStates, item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
+		if !ValidWorkflowOID(item.OID) || !workflowCodeRe.MatchString(item.State) || item.Workflow != "" && !ValidWorkflowName(item.Workflow) ||
 			len(in.OIDs) > 0 && in.GroupID == "" && !requested[item.OID] {
 			return false
 		}
@@ -170,7 +176,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 		}
 		if item.State == "unknown" {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
-				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" {
+				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
+				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 {
 				return false
 			}
 			continue
@@ -179,11 +186,17 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.PackageSHA256 != "" && !workflowSHA256Re.MatchString(item.PackageSHA256) || item.ReleaseSHA256 != "" && !workflowSHA256Re.MatchString(item.ReleaseSHA256) ||
 			item.Reason != "" && !workflowCodeRe.MatchString(item.Reason) || item.Profile != "" && !ValidWorkflowName(item.Profile) ||
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
-			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) {
+			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) {
 			return false
 		}
 	}
 	return true
+}
+
+// validPersonLabel holds the readable name of a person, which people are shown, to the contract. It may be absent.
+func validPersonLabel(label string) bool {
+	raw, err := json.Marshal(label)
+	return label == "" || err == nil && wf.Validate("person_label", raw) == nil
 }
 
 // WorkflowFleetActivationsPages follows the cursor until the last page. visit

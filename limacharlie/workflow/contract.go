@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
@@ -303,6 +304,7 @@ func init() {
 	}
 	mustJSON(schema, &s)
 	definitions = s.Defs
+	maps.Copy(definitions, laterDefinitions())
 	var prepare func(*shape)
 	prepare = func(d *shape) {
 		if d == nil {
@@ -444,7 +446,7 @@ func validateModel(name string, v any) error {
 	if err := definitions[name].check(v, ""); err != nil {
 		return err
 	}
-	switch name {
+	switch strings.TrimPrefix(name, laterPrefix) {
 	case "StartRunRequest", "StartDrRunRequest":
 		obj := v.(Object)
 		if obj["delay_seconds"] != nil && obj["start_at_ms"] != nil {
@@ -674,6 +676,109 @@ func DecodeSuccess(b []byte, oid, operation string) (json.RawMessage, error) {
 	return x.Response, nil
 }
 
+// ResultMember reports whether parts name a member that the schema declares,
+// through objects only: a single value, or a whole list or object. A read's
+// projection takes such a member whole; the schema bounds its size.
+func ResultMember(name string, parts []string) bool {
+	d := definitions[name]
+	for d != nil {
+		if d.Ref != "" {
+			d = definitions[strings.TrimPrefix(d.Ref, "#/$defs/")]
+			continue
+		}
+		if len(parts) == 0 {
+			return true
+		}
+		if d.Type != "object" {
+			return false
+		}
+		d = d.Properties[parts[0]]
+		parts = parts[1:]
+	}
+	return false
+}
+
+// BoundedMember reports whether parts name a declared member whose size
+// the schema bounds: a list with a maximum of items, an object with fixed or
+// a bounded number of members, and text with a maximum length, at every
+// depth. A capture field may take such a member whole.
+func BoundedMember(name string, parts []string) bool {
+	if !ResultMember(name, parts) {
+		return false
+	}
+	d := definitions[name]
+	for _, part := range parts {
+		d = resolved(d).Properties[part]
+	}
+	return bounded(d, 0)
+}
+
+func resolved(d *shape) *shape {
+	for d != nil && d.Ref != "" {
+		d = definitions[strings.TrimPrefix(d.Ref, "#/$defs/")]
+	}
+	return d
+}
+
+func bounded(d *shape, depth int) bool {
+	if d = resolved(d); d == nil || depth > 16 {
+		return false
+	}
+	if len(d.Enum) > 0 || d.Const != nil {
+		return true
+	}
+	if d.OneOf != nil {
+		for _, o := range d.OneOf {
+			if !bounded(o, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	switch d.Type {
+	case "number", "integer", "boolean", "null":
+		return true
+	case "string":
+		return d.MaxLength > 0 || d.MaxBytes > 0
+	case "array":
+		return d.MaxItems > 0 && bounded(d.Items, depth+1)
+	case "object":
+		for _, p := range d.Properties {
+			if !bounded(p, depth+1) {
+				return false
+			}
+		}
+		if d.extra != nil {
+			return d.MaxProperties > 0 && bounded(d.extra, depth+1) && (d.PropertyNames == nil || bounded(d.PropertyNames, depth+1))
+		}
+		return string(d.Additional) == "false"
+	}
+	return false
+}
+
+// OptionalMember reports whether parts name a declared member that a
+// result may leave out: it, or an object on the way to it, is not
+// required. A projection leaves such a member out when the answer has none.
+func OptionalMember(name string, parts []string) bool {
+	d, optional := definitions[name], false
+	for d != nil {
+		if d.Ref != "" {
+			d = definitions[strings.TrimPrefix(d.Ref, "#/$defs/")]
+			continue
+		}
+		if len(parts) == 0 {
+			return optional
+		}
+		if d.Type != "object" || d.Properties[parts[0]] == nil {
+			return false
+		}
+		optional = optional || !slices.Contains(d.Required, parts[0])
+		d = d.Properties[parts[0]]
+		parts = parts[1:]
+	}
+	return false
+}
+
 // ScalarLeaf checks a projection against the same closed schema as Validate.
 func ScalarLeaf(name string, parts []string) bool {
 	d := definitions[name]
@@ -683,6 +788,15 @@ func ScalarLeaf(name string, parts []string) bool {
 			continue
 		}
 		if len(parts) == 0 {
+			if d.Type == "" && d.OneOf == nil {
+				// An enum (of strings) or a const without a type is one
+				// value too, when the const is one.
+				switch d.Const.(type) {
+				case string, float64, bool:
+					return d.Enum == nil
+				}
+				return d.Const == nil && len(d.Enum) > 0
+			}
 			return d.Type == "string" || d.Type == "number" || d.Type == "integer" || d.Type == "boolean" || d.Type == "null"
 		}
 		if d.Type != "object" {

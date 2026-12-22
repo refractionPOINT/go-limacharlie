@@ -195,8 +195,15 @@ func TestSensorTask(t *testing.T) {
 		if s.Platform != Platforms.Linux {
 			continue
 		}
+		// Some sensors of the organization can be offline, and those take no task.
+		if isOnline, err := s.IsOnline(); err != nil || !isOnline {
+			continue
+		}
 		sensor = s
 		break
+	}
+	if sensor == nil {
+		t.Fatal("no online Linux sensor")
 	}
 
 	if sensor.InvestigationID != "testinv" {
@@ -272,21 +279,30 @@ func TestActive(t *testing.T) {
 		return
 	}
 
-	sid := ""
+	sids := []string{}
 	for s, d := range sensors {
-		if d.Platform != Platforms.Linux {
-			continue
+		if d.Platform == Platforms.Linux {
+			sids = append(sids, s)
 		}
-		sid = s
-		break
 	}
 
-	active, err := org.ActiveSensors([]string{sid})
+	active, err := org.ActiveSensors(sids)
 	if err != nil {
-		t.Errorf("ActiveSensors (expected %s): %v", sid, err)
+		t.Errorf("ActiveSensors (expected %v): %v", sids, err)
 	}
-	if len(active) != 1 {
+	if len(active) != len(sids) {
 		t.Errorf("unexpected number of active sensors: %#v", active)
+	}
+	// Some sensors of the organization can be offline, but one must be online.
+	sid := ""
+	for s, isActive := range active {
+		if isActive {
+			sid = s
+			break
+		}
+	}
+	if sid == "" {
+		t.Fatalf("no online Linux sensor: %#v", active)
 	}
 	if isOnline, err := org.GetSensor(sid).IsOnline(); !isOnline || err != nil {
 		t.Errorf("expected sensor to be online: %v", err)

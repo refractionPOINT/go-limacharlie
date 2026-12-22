@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 
 	"testing"
@@ -174,7 +175,8 @@ func TestConnectionPresence(t *testing.T) {
 func TestAdapterEffects(t *testing.T) {
 	for _, name := range []string{"adapter.disable@1", "adapter.enable@1"} {
 		op := DefaultCatalog().Operations[name]
-		if op != (AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterInput", Outputs: "AdapterResult", Receipt: "none"}) {
+		op.Description = ""
+		if !reflect.DeepEqual(op, AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
 			t.Fatal("unexpected operation descriptor", name)
 		}
 	}

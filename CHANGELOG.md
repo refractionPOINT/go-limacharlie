@@ -8,6 +8,31 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: operations that read and change sensors, cases and detections, and names of people
+
+- The catalog has new operations: sensors (`sensor.get@2`, `sensor.list@1`, `sensor.count@1`, `sensor.isolate@1`, `sensor.rejoin@1`, `sensor.tag@1`), cases (`cases.get@1`, `cases.update@1`, `cases.notes@1`, `cases.note@1`, `cases.link@1`, `cases.note_receipt@1`), `detection.get@1`, `event.around@1`, `search.query@1`, `lookup.get@1`, `ioc.prevalence@1`, `notify.person@1` and `adapter.list@1`, with their models.
+- `AdapterOperation` has `Description`, `Permissions` (what the workflow's key needs), `Refusals` (the reasons for which the operation refuses) and `ApprovalArgs`. **Breaking:** it has slices, so two values can no longer be compared with `==`.
+- Results can have longer names and tags than an input may have: the service limits what it stores in characters, and an input has a limit in bytes. `AdapterItem.Name` has up to 1450 bytes.
+- `WorkflowPreviewRevocation` takes the selector `table` with the GUID of a `workflow_table` record, and says which releases use it.
+- `RunEnv` is what a flow reads as `w.run_id` and `w.org`; `Case.Run` sets it for a suite case. A suite case can also have an observation `table_change`: something else than the run changes or deletes a record at a given time.
+- New optional fields, absent when they are not known or not visible to the caller:
+  - `AuthorLabel`, `ReviewerLabel`, `StartedByLabel` and `ActorLabel`: a readable name next to the ID of a user, for display only. API keys have none.
+  - `Run`: `ParentRunID`, `StartedBy` and `Rule`. `Replay`: `WaitingSinceMS`, `Reason` and `WaitedMS`. `ApprovalDetail`: `Approvers`.
+  - `BuildReport`: `Passed`, `Failed` and `NotDecided`. `CaseReport`: `ExpectedState`. `Location`: `Description`, the first docstring line of the step's function.
+  - `ReviewTarget`: `ConstantTags` and `DynamicTags`, the sensor tags that the workflow writes. `WorkflowFleetActivation`: `RebuildRequired` and `RebuildByMS`.
+  - `ScheduleStatus`: `Cron` and `Timezone`. `RevocationMatch`: `ReleasedMS` and `Revision`.
+
+### Workflows: why a replay differs, where your code failed, and health of the last day
+
+- `Comparison` has `Divergence` and `Missing`. For a `different` replay, `Divergence` says how the recorded run and the new version each ended the first step that differs, with the values that `capture_fields` select. `Missing` names what an `incomplete` replay lacks.
+- `Job.Failure` has the `ExceptionType` and your own lines that led to it (`Frames`). `Job.NextCheckMS` says when the service next looks up an unknown outcome.
+- `ListRunsRequest` has `FromMS` and `UntilMS`. `GetStepIoRequest` has `StepID`, for another step of the same job, and the answer has the `Path` of the job. An answer about another step than the requested one is refused, and so are values that do not name their step. The reason `not_evaluated` means that the step has no value there.
+- `Health` has the numbers of the last day, `Triggers` (what can start the workflow now), `RecentRuns` (in a list with `ListHealthRequest.RecentRuns`) and `RebuildRequired`, with `RebuildByMS` when the workflow still runs until that time.
+- New reason `ENGINE_OLDER_THAN_PACKAGE` (`unavailable`, retryable): the region runs an older engine than the one that built the package, for example after a rollback. Nothing has to be rebuilt; the same request works again later.
+- New reason `CHILD_PACKAGE_MISSING` (`denied`, field `children.<alias>`): your organization, or a target of the build, does not have the package that the lock pins for a child. Publish the child there first.
+- `Release` has `Reviews`, `SubmittedMS` and `Connections`. The release history has `Reviewer` and `Review`. A `Starter` has `Title`, `Category` and `Uses`.
+- The new fields are optional and need no new permission. An absent one is not known or not visible to the caller.
+
 ### Sync: organizations without outputs
 
 - `Outputs` returns an empty map for an organization that has no outputs. Before, it returned `ErrorResourceNotFound`. Because of that, `SyncPush` could not add the first output to an organization, and `SyncFetch` with `SyncOutputs` failed for one that had none. A refusal, such as a missing `output.list` permission, is still an error. If your code matched `ErrorResourceNotFound` to detect "no outputs", check for an empty map instead.
@@ -19,7 +44,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: later services keep working, and lists say why
 
-- An answer with a field that this version does not know is read without that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys), and a release whose policy or bindings have an unknown field is still refused, because a person approves them. Requests and stored records stay strict.
+- An answer with a field that this version does not know is accepted, and the result of the call does not have that field. Earlier versions of this SDK refuse the whole answer with `invalid_response`, so upgrade: the fields below are the first that they refuse. Everything else is checked as before (required fields, types, limits, repeated keys). A release whose policy or bindings have an unknown field is still refused, because a person approves them, and so is a package manifest, because its digest covers every field. Requests and stored records stay strict.
+- `WithWorkflowAnswers` shows the caller each accepted answer as the service sent it, with the paths of the fields that this version does not know. They are not checked, and never decide anything in this SDK.
+- A value that this version does not know in a list of values, such as a reason, a state or a kind of alert or trigger, no longer refuses the whole answer: it is passed on as text. So a `switch` on such a field needs a `default`. A release's policy and bindings and a package manifest still refuse it, and so does everything that you send. When you wait for a publication, a build state that is not known counts as still running. For an error code that is not known you get the code of the HTTP status, with the service's `Reason`, `Field` and `Message`.
+- `workflow.ProjectAnswer` and `workflow.DecodeAnswer` read an answer in this way.
+- `WorkflowError.UnknownFields` names the fields of a refusal that this version does not know, never their values. **Breaking:** it is a slice, so two `WorkflowError` values can no longer be compared with `==` or used as a map key. Compare `Code` and `Reason`.
 - `WorkflowFleetActivation` has `Profile`, `ProfileSHA256`, `PolicySHA256` and `BlockingChild`. `PolicySHA256` is equal for two orgs whose policies grant the same. It is for comparison only: a difference never means that a write is needed.
 - `ApprovalDetail` has `FailedInputs`: the steps that ended without a value, and whether the action uses them. `InputsChecked` says that the service looked.
 - `Job` has `Failure` (one sentence, the file and line, the number of items) and `BlockingChild`.

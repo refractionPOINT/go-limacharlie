@@ -81,6 +81,9 @@ type WorkflowError struct {
 	Retryable    bool
 	RetryAfterMS uint64
 	Unknown      bool
+	// UnknownFields are the paths of the fields in the refusal that this
+	// version does not know, such as "retry_hint". Never their values.
+	UnknownFields []string
 	// cause is a fixed error (of the context, or io.ErrUnexpectedEOF), never the
 	// transport's own: that can hold addresses and a proxy's password.
 	cause error
@@ -106,6 +109,7 @@ func (e *WorkflowError) Error() string {
 const workflowDetail = "application/json; errors=detailed"
 
 var (
+	workflowFieldRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
 	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
 	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
@@ -198,14 +202,25 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			}
 		}
 	}
-	if x, message, refused, err := workflowErrorBody(op, status, body); err == nil {
+	if x, unknown, message, refused, err := workflowErrorBody(op, status, body); err == nil {
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
 		if want[x.ErrorCode] == status || (status == 502 || status == 504) && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "unavailable") ||
 			(status == http.StatusRequestEntityTooLarge || status == http.StatusUnsupportedMediaType) && x.ErrorCode == "invalid" {
 			e.Code, e.Reason, e.Field, e.Message = x.ErrorCode, x.ReasonCode, x.Field, message
+			e.UnknownFields = unknown
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
+		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
+			// A code of a later service: the status says what it means here.
+			switch status {
+			case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+				e.Code = "invalid"
+			case http.StatusUnprocessableEntity:
+				e.Code = "unprocessable"
+			}
+			e.Reason, e.Field, e.Message, e.UnknownFields = x.ReasonCode, x.Field, message, unknown
+			e.Retryable, e.RetryAfterMS = x.Retryable, x.RetryAfterMS
 		}
 	}
 	return e
@@ -215,14 +230,14 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 // contract of this version does not list. A refusal of a Hive write also
 // repeats the status and has its sentence in error: it is decided before
 // anything is written, so refused is true.
-func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message string, refused bool, err error) {
+func workflowErrorBody(op string, status int, body []byte) (x wf.Error, unknown []string, message string, refused bool, err error) {
 	v, err := wf.Parse(body)
 	if err != nil {
-		return x, "", false, err
+		return x, nil, "", false, err
 	}
 	m, ok := v.(wf.Object)
 	if !ok {
-		return x, "", false, errors.New("not an error of the service")
+		return x, nil, "", false, errors.New("not an error of the service")
 	}
 	message, _ = m["message"].(string)
 	if op == "hive" && m["http_status"] == float64(status) {
@@ -231,23 +246,26 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, message 
 		delete(m, "error")
 		refused = true
 	} else if op == "hive" && m["http_status"] != nil {
-		return x, "", false, errors.New("the error of another answer")
+		return x, nil, "", false, errors.New("the error of another answer")
 	}
 	reason, given := m["reason_code"].(string)
 	if _, present := m["reason_code"]; present != given || given && !workflowReasonRe.MatchString(reason) {
-		return x, "", false, errors.New("not a reason")
+		return x, nil, "", false, errors.New("not a reason")
 	}
 	delete(m, "message")
 	delete(m, "reason_code")
 	if body, err = wf.Canonical(m); err != nil {
-		return x, "", false, err
+		return x, nil, "", false, err
 	}
-	x, _, err = wf.DecodeReply[wf.Error](body)
+	x, unknown, err = wf.DecodeAnswer[wf.Error](body)
+	for i := range unknown {
+		unknown[i] = unknown[i][1:]
+	}
 	x.ReasonCode = reason
 	if message == x.ErrorCode || message == reason {
 		message = "" // a service that sends no sentence repeats the code
 	}
-	return x, workflowMessage(message), refused, err
+	return x, unknown, workflowMessage(message), refused, err
 }
 
 func workflowPages(budget int, cursor string, next func(string) (string, error)) error {
@@ -701,16 +719,19 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
 	// The service may send fields that this version does not know. They are
-	// left out, and the checks below see the answer without them.
-	raw, _, err = wf.Project(r.Response, raw)
+	// left out, and the checks below see the answer without them. A value of a
+	// list that this version does not know stays, as text.
+	sent := raw
+	raw, unknown, err := wf.ProjectAnswer(r.Response, raw)
 	if err != nil {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
-	out, err := wf.Decode[T](raw)
+	out, _, err := wf.DecodeAnswer[T](raw)
 	var fields wf.Object
 	if err != nil || json.Unmarshal(raw, &fields) != nil || !workflowProjection(org.GetOID(), op, m, fields, in, &out) {
 		return nil, &WorkflowError{Code: "invalid_response", Unknown: r.Mutation, Status: int(r.SuccessStatus)}
 	}
+	workflowAnswered(ctx, op, sent, unknown)
 	return &out, nil
 }
 
@@ -761,7 +782,7 @@ func workflowScalars(x any, table bool) bool {
 }
 
 func workflowEcho(m, out wf.Object) bool {
-	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
+	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "step_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
 		want, has := m[k]
 		got, ok := out[k]
 		if has && ok && !reflect.DeepEqual(want, got) {
@@ -863,8 +884,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 		}
-		// Only a revocation has a generation, and a connection cannot have one.
-		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == (v.Selector == "connection")
+		// Only a revocation has a generation, and no revocation names a record.
+		record := v.Selector == "connection" || v.Selector == "table"
+		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == record
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
 	case *wf.Usage:
@@ -920,8 +942,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			return v.Comparison == nil
 		case "matched", "different", "incomplete", "nondeterministic":
 			return v.Comparison != nil && v.Comparison.State == v.State
-		default:
-			return false
+		default: // a later state
+			return v.Comparison == nil || v.Comparison.State == v.State
 		}
 	case *wf.Capture:
 		return op != "delete_evidence" || v.State == "deleted" && workflowSuccessor(m["expected_revision"], v.Revision)
@@ -930,6 +952,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.Sample:
 		return wf.ValidSample(*v)
 	case *wf.StepIO:
+		if v.Available && m["step_id"] != nil && v.StepID == "" {
+			return false // nothing says whose values these are
+		}
 		// Values travel only when the engine says they are available.
 		return v.Available || len(v.Input) == 0 && len(v.Output) == 0 && !v.InputTruncated && !v.OutputTruncated
 	case *wf.ReleaseHistoryPage:

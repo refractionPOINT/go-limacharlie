@@ -96,6 +96,14 @@ When `lc.IsWorkflowOutcomeUnknown(err)` is true, read the actual state before
 deciding whether to resubmit with the **same** idempotency key and payload.
 A 202 receipt means accepted. Check the job before using it.
 
+The service can be newer than your version of this SDK. A field of an answer
+that this version does not know is left out of the result. To see it, pass a
+context made with `lc.WithWorkflowAnswers`: it gets each accepted answer as it
+was sent, with the paths of the unknown fields. They are not checked, so show
+them and decide nothing by them. A release whose policy or bindings have such a
+field is refused with `invalid_response`, because a person approves it. Upgrade
+to read it.
+
 For replay, call `WorkflowCreateReplay` once. While the state is `evaluating`,
 poll `WorkflowGetReplay` using the returned replay ID. Keep revisions as
 decimal strings. A result of `matched`, `different`, `incomplete` or
