@@ -19,6 +19,8 @@ A flow can catch a step that failed (`except Failed`). These need a workflow ser
   - `Event`, `Step`, `Trace` and `StepSide`: `Failure`, the reason that the handler got. `HealthEventBody`: `FailedStep`.
   - `Health`: `HandledFailuresLastHour`, `HandledFailuresLastDay` and `FailureAlertConfigured`, which says whether anybody is told when a run fails.
   - `FailedInput`: `Reason`, why the input that an approval depends on failed.
+- When nobody knows whether an action happened, `WorkflowReconcileRun` takes the answer of a person to it. The outcome `not_applied` fails the step, and a handler takes over. `applied` goes on, with the fields that the flow reads in `ReconcileRunRequest.Answer`. `Job.AnswerFields` lists these fields with their schemas. `ReconcileRunRequest.Note` adds a note. The permissions are the same as before.
+- `Job.Finding`, `Event.Finding` and `Run.Findings` say who found what. In a suite, `ByPerson` on a fake result says that the answer came from a person.
 
 ### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
 
@@ -34,6 +36,9 @@ The new operations and routes need a workflow service of generation 3.
   - `Lift`: what brings a blocked release back (`approve`, `save` or `release`), in the status, release and fleet answers.
   - `Job` and `Event`: `Call` (the request to an outside service), `DecidedBy`, `DeniedAt`, `DeniedRunID` and `DetailCode`. `Job`: `ReferenceKinds`.
   - `ReviewTarget`: `CanDeny` and `HttpCalls`. `ApprovalDetail`: `FieldsWithheld`. `Health`: `OwnWritesSkippedLastHour` and `UnmatchedAnswersLastHour`. A release history page: `Withheld`.
+  - `ApprovalDetail` and `PendingApproval`: `TargetSensor`, the ID of the sensor that an action goes to and the host name that it had when the approval was asked for. A sensor chooses its own name, so show it beside the ID. `PendingApproval.RunID` is the child run with which to decide the approval, and `Run.MoreApprovals` says that the run may wait for more than are listed.
+  - `HttpEndpoint` (`ReviewTarget.HttpCalls`): `TokenHost`, and `Headers` and `Query` of a call that a step makes, or in `CodeChooses` what the code of an activity chooses. An empty `HttpCalls` says that the release makes no such call, and nil that they were not recorded.
+- The catalog has `sensor.list@2`, whose pages hold only sensors that match, the limit `suite_activities` (how many activities a build may start for the whole suite) and `Handlers`, the exceptions that a flow may catch.
 
 ### New permissions: cloud adapter lease and restart, answers to a run
 
