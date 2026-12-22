@@ -227,6 +227,8 @@ func TestWorkflowDayHealthAndStepIO(t *testing.T) {
 
 	// Values of another step, or of one that nobody names, are not the answer.
 	reply := body.(map[string]any)
+	reply["available"] = true
+	delete(reply, "reason")
 	for _, step := range []any{"other", nil} {
 		reply["step_id"] = step
 		if step == nil {
@@ -237,4 +239,17 @@ func TestWorkflowDayHealthAndStepIO(t *testing.T) {
 	}
 	_, err = org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact})
 	require.NoError(t, err)
+
+	// A refusal has no values. It may leave the step out, but not name another one.
+	reply["available"] = false
+	for _, reason := range []string{"inspection_disabled", "inspection_expired", "authorization_revoked", "not_evaluated"} {
+		reply["reason"] = reason
+		delete(reply, "step_id")
+		io, err := org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact, StepID: "enrich"})
+		require.NoError(t, err, reason)
+		require.Equal(t, reason, io.Reason)
+		reply["step_id"] = "other"
+		_, err = org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact, StepID: "enrich"})
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), reason)
+	}
 }

@@ -944,7 +944,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.Sample:
 		return wf.ValidSample(*v)
 	case *wf.StepIO:
-		if m["step_id"] != nil && v.StepID == "" {
+		if v.Available && m["step_id"] != nil && v.StepID == "" {
 			return false // nothing says whose values these are
 		}
 		// Values travel only when the engine says they are available.
