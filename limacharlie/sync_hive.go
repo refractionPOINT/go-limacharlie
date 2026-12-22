@@ -202,7 +202,7 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 		}
 
 		// now check if we need to update or add new data for this particular hive
-		for _, hiveKey := range orderedSyncKeys(newConfigData) {
+		for _, hiveKey := range orderedHiveKeys(hiveConfigData, hiveName) {
 			ncd := newConfigData[hiveKey]
 			var stored *SyncHiveData
 			if cur, ok := currentConfigData[hiveKey]; ok {
