@@ -317,7 +317,8 @@ type outputResponse struct {
 	Type OutputDataType `json:"for"`
 }
 
-// Outputs returns all outputs by name
+// Outputs returns all outputs by name. An organization without outputs has an
+// empty map, not an error.
 func (org *Organization) Outputs() (OutputsByName, error) {
 	outputsByOrg := map[string]map[OutputName]outputResponse{}
 	if err := org.OutputsGeneric(&outputsByOrg); err != nil {
@@ -325,9 +326,11 @@ func (org *Organization) Outputs() (OutputsByName, error) {
 	}
 
 	outByName, ok := outputsByOrg[org.client.options.OID]
-	if !ok {
+	if !ok && len(outputsByOrg) != 0 {
+		// The answer is about another organization.
 		return nil, ErrorResourceNotFound
 	}
+	// The API answers {} for an organization that has no outputs.
 
 	cleanOutByName := OutputsByName{}
 	for k, v := range outByName {
