@@ -195,8 +195,15 @@ func TestSensorTask(t *testing.T) {
 		if s.Platform != Platforms.Linux {
 			continue
 		}
+		// Some sensors of the organization can be offline, and those take no task.
+		if isOnline, err := s.IsOnline(); err != nil || !isOnline {
+			continue
+		}
 		sensor = s
 		break
+	}
+	if sensor == nil {
+		t.Fatal("no online Linux sensor")
 	}
 
 	if sensor.InvestigationID != "testinv" {
