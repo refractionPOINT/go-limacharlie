@@ -127,3 +127,12 @@ func TestWorkflowVoted(t *testing.T) {
 		require.Equal(t, want, job.Voted)
 	}
 }
+
+// The service computes the same digest from the same call: the wanted value is the SHA-256 of the canonical JSON
+// ["lc.observation.subflow.v1",artifact,config,inputs], computed without this package.
+func TestSubflowRequestDigest(t *testing.T) {
+	artifact := strings.Repeat("a", 64)
+	config, inputs := map[string]any{"limit": 5}, map[string]any{"ids": []any{1, 2}, "host": "ws1"}
+	require.Equal(t, "47b6ed9190a4d523bdca5d01f422d445ddd00b703578b7160b5f21df8ff9e617", wf.SubflowRequestDigest(artifact, config, inputs))
+	require.NotEqual(t, wf.SubflowRequestDigest(artifact, config, inputs), wf.SubflowRequestDigest(artifact, inputs, config))
+}
