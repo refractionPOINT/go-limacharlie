@@ -889,7 +889,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			if !workflowEcho(m, item) {
 				return false
 			}
-			if (op == "list_runs" || op == "list_jobs") && m["state"] != nil && m["state"] != item["state"] {
+			// The runs of these two filters are in states of their own.
+			filter := m["state"] == "failed_any" || m["state"] == "needs_person"
+			if (op == "list_runs" || op == "list_jobs") && m["state"] != nil && !filter && m["state"] != item["state"] {
 				return false
 			}
 			if op == "list_releases" && item["review"] != workflowReviewState(m) {

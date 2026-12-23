@@ -117,11 +117,13 @@ type Location struct {
 	Callsites   []Span      `json:"callsites"`
 	Activity    *Definition `json:"activity,omitempty"`
 	Description string      `json:"description,omitempty"`
+	Added       bool        `json:"added,omitempty"`
 }
 type SourceMap struct {
 	Version    int        `json:"version"`
 	PlanSHA256 string     `json:"plan_sha256"`
 	Nodes      []Location `json:"nodes"`
+	AddedKnown bool       `json:"added_known,omitempty"`
 }
 type Diagnostic struct {
 	Code     string   `json:"code"`
@@ -1546,33 +1548,36 @@ type AnswerField struct {
 	Schema   json.RawMessage `json:"schema"`
 }
 type Job struct {
-	JobID           string         `json:"job_id"`
-	ParentID        string         `json:"parent_id,omitempty"`
-	ChildRunID      string         `json:"child_run_id,omitempty"`
-	At              Occurrence     `json:"at"`
-	State           string         `json:"state"`
-	Revision        string         `json:"revision"`
-	Reason          string         `json:"reason,omitempty"`
-	Detail          string         `json:"detail,omitempty"`
-	Finding         *Finding       `json:"finding,omitempty"`
-	DecidedBy       string         `json:"decided_by,omitempty"`
-	DecidedByLabel  string         `json:"decided_by_label,omitempty"`
-	DeniedAt        *Occurrence    `json:"denied_at,omitempty"`
-	DeniedRunID     string         `json:"denied_run_id,omitempty"`
-	DetailCode      string         `json:"detail_code,omitempty"`
-	Call            *OutsideCall   `json:"call,omitempty"`
-	ReferenceKinds  []string       `json:"reference_kinds,omitempty"`
-	DueMS           uint64         `json:"due_ms,omitempty"`
-	ApprovalID      string         `json:"approval_id,omitempty"`
-	EffectID        string         `json:"effect_id,omitempty"`
-	IntentSHA256    string         `json:"intent_sha256,omitempty"`
-	HeldReservation string         `json:"held_reservation,omitempty"`
-	Timing          *JobTiming     `json:"timing,omitempty"`
-	Failure         *JobFailure    `json:"failure,omitempty"`
-	BlockingChild   *BlockingChild `json:"blocking_child,omitempty"`
-	NextCheckMS     uint64         `json:"next_check_ms,omitempty"`
-	AnswerFields    []AnswerField  `json:"answer_fields,omitempty"`
-	Resend          *Resend        `json:"resend,omitempty"`
+	JobID               string         `json:"job_id"`
+	ParentID            string         `json:"parent_id,omitempty"`
+	ChildRunID          string         `json:"child_run_id,omitempty"`
+	ChildWorkflow       string         `json:"child_workflow,omitempty"`
+	ApprovalExpiresAtMS uint64         `json:"approval_expires_at_ms,omitempty"`
+	Voted               *bool          `json:"voted,omitempty"`
+	At                  Occurrence     `json:"at"`
+	State               string         `json:"state"`
+	Revision            string         `json:"revision"`
+	Reason              string         `json:"reason,omitempty"`
+	Detail              string         `json:"detail,omitempty"`
+	Finding             *Finding       `json:"finding,omitempty"`
+	DecidedBy           string         `json:"decided_by,omitempty"`
+	DecidedByLabel      string         `json:"decided_by_label,omitempty"`
+	DeniedAt            *Occurrence    `json:"denied_at,omitempty"`
+	DeniedRunID         string         `json:"denied_run_id,omitempty"`
+	DetailCode          string         `json:"detail_code,omitempty"`
+	Call                *OutsideCall   `json:"call,omitempty"`
+	ReferenceKinds      []string       `json:"reference_kinds,omitempty"`
+	DueMS               uint64         `json:"due_ms,omitempty"`
+	ApprovalID          string         `json:"approval_id,omitempty"`
+	EffectID            string         `json:"effect_id,omitempty"`
+	IntentSHA256        string         `json:"intent_sha256,omitempty"`
+	HeldReservation     string         `json:"held_reservation,omitempty"`
+	Timing              *JobTiming     `json:"timing,omitempty"`
+	Failure             *JobFailure    `json:"failure,omitempty"`
+	BlockingChild       *BlockingChild `json:"blocking_child,omitempty"`
+	NextCheckMS         uint64         `json:"next_check_ms,omitempty"`
+	AnswerFields        []AnswerField  `json:"answer_fields,omitempty"`
+	Resend              *Resend        `json:"resend,omitempty"`
 }
 type Event struct {
 	JobID          string       `json:"job_id"`
@@ -1592,12 +1597,16 @@ type Event struct {
 	CommittedAt    string       `json:"committed_at"`
 }
 type Obligation struct {
-	ObligationID string `json:"obligation_id"`
-	RunID        string `json:"run_id"`
-	EffectID     string `json:"effect_id"`
-	State        string `json:"state"`
-	Revision     string `json:"revision"`
-	DeadlineMS   uint64 `json:"deadline_ms"`
+	ObligationID string        `json:"obligation_id"`
+	RunID        string        `json:"run_id"`
+	EffectID     string        `json:"effect_id"`
+	State        string        `json:"state"`
+	Revision     string        `json:"revision"`
+	DeadlineMS   uint64        `json:"deadline_ms"`
+	Workflow     string        `json:"workflow,omitempty"`
+	Operation    string        `json:"operation,omitempty"`
+	TargetLabel  string        `json:"target_label,omitempty"`
+	TargetSensor *TargetSensor `json:"target_sensor,omitempty"`
 }
 type Delivery struct {
 	DeliveryID  string `json:"delivery_id"`
@@ -1895,6 +1904,7 @@ type GraphNode struct {
 	Timing          *JobTiming        `json:"timing,omitempty"`
 	JobIds          []string          `json:"job_ids"`
 	ChildRunIds     []string          `json:"child_run_ids,omitempty"`
+	ChildWorkflows  map[string]string `json:"child_workflows,omitempty"`
 	ValuesAvailable bool              `json:"values_available"`
 	HandledFailures map[string]uint64 `json:"handled_failures,omitempty"`
 }

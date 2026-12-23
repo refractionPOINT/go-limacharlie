@@ -97,12 +97,33 @@ func TestJobAnswerFields(t *testing.T) {
 	require.Equal(t, &wf.Finding{Outcome: "applied", By: "u1", AtMS: 5, EvidenceRef: "SEC-42", Fields: []string{"/id"}, Contradicted: true}, job.Finding)
 }
 
-func TestWorkflowListFailedRuns(t *testing.T) {
+func TestWorkflowListRunsByFilter(t *testing.T) {
+	page := wf.RunPage{Items: []wf.Run{{RunID: oldArtifact, Workflow: "triage", State: "needs_resolution", Revision: "3", ArtifactSHA256: oldArtifact,
+		ReleaseSHA256: oldArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2, Trigger: "dr"}}}
+	var body []byte
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
-		body, _ := io.ReadAll(r.Body)
-		require.JSONEq(t, `{"state":"failed_any","top_level":true,"failed_from_ms":5,"failed_until_ms":9}`, string(body))
-		return workflowResponse(200, wf.RunPage{Items: []wf.Run{}})
+		body, _ = io.ReadAll(r.Body)
+		return workflowResponse(200, page)
 	})
-	_, err := org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{State: "failed_any", TopLevel: true, FailedFromMS: 5, FailedUntilMS: 9})
-	require.NoError(t, err)
+	// The runs of a filter are in states of their own.
+	for want, in := range map[string]wf.ListRunsRequest{
+		`{"state":"failed_any","top_level":true,"failed_from_ms":5,"failed_until_ms":9}`: {State: "failed_any", TopLevel: true, FailedFromMS: 5, FailedUntilMS: 9},
+		`{"state":"needs_person","top_level":true,"workflow":"triage"}`:                  {State: "needs_person", TopLevel: true, Workflow: "triage"},
+	} {
+		got, err := org.WorkflowListRuns(t.Context(), in)
+		require.NoError(t, err)
+		require.JSONEq(t, want, string(body))
+		require.Len(t, got.Items, 1)
+	}
+	_, err := org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{State: "failed"})
+	require.Error(t, err, "a run in another state than the one asked for")
+}
+
+func TestWorkflowVoted(t *testing.T) {
+	yes, no := true, false
+	for more, want := range map[string]*bool{``: nil, `,"voted":true`: &yes, `,"voted":false`: &no} {
+		job, err := wf.Decode[wf.Job]([]byte(`{"job_id":"` + oldArtifact + `","at":{"step_id":"ask","path":[],"attempt":1},"state":"approval","revision":"3"` + more + `}`))
+		require.NoError(t, err)
+		require.Equal(t, want, job.Voted)
+	}
 }

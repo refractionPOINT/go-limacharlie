@@ -10,7 +10,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: go on after a failed step
 
-A flow can catch a step that failed (`except Failed`). These need a workflow service of generation 4.
+A flow can catch a step that failed (`except Failed`). These need a workflow service of generation 3.
 
 - `ListRunsRequest.HandledFailures` lists the runs that ended without failing after a handler took over.
 - The suite assertion `handled` checks the reason that a handler got, and `CaughtFailure` is what the handler reads.
@@ -24,12 +24,13 @@ A flow can catch a step that failed (`except Failed`). These need a workflow ser
 - `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
 - `Run.LateMS` is the same number on the run. The policy control `Policy.MaxStartDelaySeconds` says how late a run may still begin after the service was away. It is a pointer: 0 means never late, and nil the default of 7200. A rollback keeps the live value, like the other live controls.
 - `ListRunsRequest` with `State: "failed_any"` and `TopLevel: true` lists the runs that the failure counts of `Health` count. `FailedFromMS` and `FailedUntilMS` are a range of the time of the failure.
+- `State: "needs_person"` with `TopLevel: true` lists the top-level runs that wait for a person now: for an approval, a signal or the outcome of an action, also in a child run. A page can be short or empty and still have a `Cursor`.
 - `Job.Resend` says when the service sends an `http.send@1` again that was answered with 429, and how often it was sent. The step fails with `rate_limited` only when its time is over.
 - A flow can ask a read again until its answer is ready (`w.poll`). While such a step waits, its job is `ready` with the reason `not_ready`, `Job.NextCheckMS` says when it asks again, and `Job.At.Attempt` is the number of that check, up to 1000. A step whose time passed ends with `not_ready`, or with `unknown` when nothing answered. In a suite, `At.Attempt` of a read is the check that got the answer.
 - New reason `NEWER_ENGINE` (`unavailable`, retryable): a newer engine than the one that the region runs now wrote the state of the run. Nothing was done: try again once the region runs that engine again.
 - `Monitor.Approvals` sends a message to the policy's channel when a run starts to wait for a person's approval.
 - `CaseReport.Steps` has the new type `CaseStep`, with `Branch`, `Failure` and `Message`. **Breaking** for code that names the element type `Step`.
-- More optional fields: `GraphNode.DueMS`, `ActivationStatus.RebuildRequired` and `RebuildByMS`, and `ReleaseSummary.Lift` and `BlockingChild`.
+- More optional fields: `GraphNode.DueMS`, `ActivationStatus.RebuildRequired` and `RebuildByMS`, and `ReleaseSummary.Lift` and `BlockingChild`. `Job.ChildWorkflow`, `ApprovalExpiresAtMS` and `Voted` (nil when it is not known whether the caller voted), `GraphNode.ChildWorkflows`, and `Workflow`, `Operation`, `TargetLabel` and `TargetSensor` of an `Obligation`. `Location.Added` marks a step that the compiler added: it says nothing unless `SourceMap.AddedKnown` is true.
 
 ### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
 
