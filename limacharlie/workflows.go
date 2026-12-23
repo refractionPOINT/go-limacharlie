@@ -999,7 +999,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 		}
-	case *wf.Inspection, *wf.ApprovalDetail:
+	case *wf.Inspection:
+		// An approval may show lists and objects too, such as the tags of a
+		// sensor or the query of a request.
 		return workflowScalars(out["fields"], false)
 	}
 	return true

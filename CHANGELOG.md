@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: every value of an approval
+
+- `WorkflowGetApproval` returns the approval of an action whose `Fields` hold lists or objects, such as an outside request, a change of sensor tags, or a case update with tags. It failed with `invalid_response` before. `ApprovalDetail.Fields` can now have any JSON value, not only texts, numbers, booleans and nil.
+
 ### Workflows: what a run waits for
 
 - `ListRunsRequest.WaitsFor` lists only the runs that wait for a person with one of these: `approval`, `signal`, or `outcome` (of an action that nobody knows). `WaitCounts` adds how many runs wait for each kind, in `RunPage.WaitCounts`. Both need `State: "needs_person"` with `TopLevel: true`. `WorkflowListRunsPages` asks for the counts with the first page only, and only that page has them. `Incomplete` means at least that many, also with 0. `RunPage.WaitCounts` is nil when the service could not count.
