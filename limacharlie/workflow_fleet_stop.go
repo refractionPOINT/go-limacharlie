@@ -26,7 +26,8 @@ type WorkflowFleetUnknownOrg struct {
 
 // WorkflowFleetAttentionRequest selects the runs that need a person. Every
 // field is optional. Without OIDs or GroupID it is about every org the caller
-// can see; orgs where the caller lacks workflow.run.get are left out.
+// can see; orgs where the caller lacks workflow.run.get are left out, and the
+// first page says how many (WorkflowFleetReach).
 type WorkflowFleetAttentionRequest struct {
 	// Kinds are any of failed, waiting (for an approval or an answer) and
 	// unclear (a change whose outcome a person must settle). None is all.
@@ -71,6 +72,8 @@ type WorkflowFleetAttentionTotals struct {
 // WorkflowFleetAttentionPage lists one kind after the other, each with the
 // newest first. A page may hold no items and still carry a Cursor.
 type WorkflowFleetAttentionPage struct {
+	// WorkflowFleetReach is about workflow.run.get.
+	WorkflowFleetReach
 	// Totals and Orgs come with the first page only.
 	Totals  *WorkflowFleetAttentionTotals `json:"totals,omitempty"`
 	Orgs    []WorkflowFleetAttentionOrg   `json:"orgs,omitempty"`
@@ -196,17 +199,18 @@ type WorkflowFleetStopChangeTotals struct {
 
 // WorkflowFleetStopChangesPage lists the hosts that stay isolated in all orgs
 // first, then every other change. A page may hold no items and still carry a
-// Cursor. Hosts can be isolated in the orgs of Unknown and NotAllowed too: only
-// when both are empty is the list about all of the orgs.
+// Cursor. Hosts can be isolated in the orgs of Unknown and in the
+// NotAllowedCount orgs too: only without both is the list about all of the orgs.
 type WorkflowFleetStopChangesPage struct {
-	// Totals, Orgs and NotAllowed come with the first page only.
-	Totals *WorkflowFleetStopChangeTotals `json:"totals,omitempty"`
-	Orgs   []WorkflowFleetStopChangeOrg   `json:"orgs,omitempty"`
-	// NotAllowed are the orgs where the caller lacks workflow.run.get.
-	NotAllowed []string                  `json:"not_allowed,omitempty"`
-	Items      []WorkflowFleetStopChange `json:"items"`
-	Unknown    []WorkflowFleetUnknownOrg `json:"unknown"`
-	Cursor     string                    `json:"cursor,omitempty"`
+	// WorkflowFleetReach is about workflow.run.get. An older service has only
+	// NotAllowed.
+	WorkflowFleetReach
+	// Totals and Orgs come with the first page only.
+	Totals  *WorkflowFleetStopChangeTotals `json:"totals,omitempty"`
+	Orgs    []WorkflowFleetStopChangeOrg   `json:"orgs,omitempty"`
+	Items   []WorkflowFleetStopChange      `json:"items"`
+	Unknown []WorkflowFleetUnknownOrg      `json:"unknown"`
+	Cursor  string                         `json:"cursor,omitempty"`
 }
 
 var workflowAttentionKinds = []string{"failed", "waiting", "unclear"}
@@ -359,7 +363,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		oids, ok := workflowFleetUnknown(p.Unknown)
 		first := in.Cursor == ""
 		if !ok || !workflowFleetRows(answer["items"], "AttentionItem") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
-			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) ||
+			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) ||
 			first && !workflowFleetHas(answer["totals"], append([]string{"at_least"}, workflowAttentionKinds...)...) ||
 			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
 			return false
@@ -374,7 +378,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		for _, row := range p.Orgs {
 			oids = append(oids, row.OID)
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, oids...)
+		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
 	})
 }
 
@@ -469,6 +473,7 @@ func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in Workfl
 		rows, isList := answer["items"].([]any)
 		first := in.Cursor == ""
 		if !ok || !isList || len(rows) > cmp.Or(in.Limit, WorkflowFleetMaxRows) || !workflowFleetNext(p.Cursor, in.Cursor) ||
+			!p.accept(answer) ||
 			first && (!workflowFleetHas(answer["totals"], "runs", "hosts_isolated", "changes", "at_least", "ending") || p.NotAllowed == nil) ||
 			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "StopChangeCounts") {
 			return false
