@@ -21,6 +21,10 @@ A flow can catch a step that failed (`except Failed`). These need a workflow ser
   - `FailedInput`: `Reason`, why the input that an approval depends on failed.
 - When nobody knows whether an action happened, `WorkflowReconcileRun` takes the answer of a person to it. The outcome `not_applied` fails the step, and a handler takes over. `applied` goes on, with the fields that the flow reads in `ReconcileRunRequest.Answer`. `Job.AnswerFields` lists these fields with their schemas. `ReconcileRunRequest.Note` adds a note. The permissions are the same as before.
 - `Job.Finding`, `Event.Finding` and `Run.Findings` say who found what. In a suite, `ByPerson` on a fake result says that the answer came from a person.
+- `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
+- `Monitor.Approvals` sends a message to the policy's channel when a run starts to wait for a person's approval.
+- `CaseReport.Steps` has the new type `CaseStep`, with `Branch`, `Failure` and `Message`. **Breaking** for code that names the element type `Step`.
+- More optional fields: `GraphNode.DueMS`, `ActivationStatus.RebuildRequired` and `RebuildByMS`, and `ReleaseSummary.Lift` and `BlockingChild`.
 
 ### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
 

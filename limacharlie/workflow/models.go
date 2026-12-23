@@ -207,6 +207,7 @@ type CaseTrigger struct {
 	SourceOID string `json:"source_oid,omitempty"`
 	Key       string `json:"key,omitempty"`
 	Rule      string `json:"rule,omitempty"`
+	LateMS    uint64 `json:"late_ms,omitempty"`
 }
 type Case struct {
 	ID           string                           `json:"id"`
@@ -943,6 +944,14 @@ type Issue struct {
 	Message string `json:"message"`
 	Span    *Span  `json:"span,omitempty"`
 }
+type CaseStep struct {
+	At      Occurrence `json:"at"`
+	State   string     `json:"state"`
+	Reason  string     `json:"reason,omitempty"`
+	Failure string     `json:"failure,omitempty"`
+	Branch  string     `json:"branch,omitempty"`
+	Message string     `json:"message,omitempty"`
+}
 type CaseReport struct {
 	Phase         string      `json:"phase"`
 	SuiteID       string      `json:"suite_id"`
@@ -953,7 +962,7 @@ type CaseReport struct {
 	ClockMS       uint64      `json:"clock_ms"`
 	Issues        []Issue     `json:"issues"`
 	FirstFailure  *Occurrence `json:"first_failure,omitempty"`
-	Steps         []Step      `json:"steps"`
+	Steps         []CaseStep  `json:"steps"`
 	Offset        uint64      `json:"offset"`
 	More          bool        `json:"more"`
 }
@@ -1011,6 +1020,8 @@ type ReleaseSummary struct {
 	Blockers       []string      `json:"blockers"`
 	FrozenMS       uint64        `json:"frozen_ms"`
 	GrantChanges   *GrantChanges `json:"grant_changes,omitempty"`
+	Lift           string        `json:"lift,omitempty"`
+	BlockingChild  string        `json:"blocking_child,omitempty"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -1066,17 +1077,19 @@ type ReviewTarget struct {
 	HttpCalls     []HttpEndpoint `json:"http_calls,omitzero"`
 }
 type ActivationStatus struct {
-	Workflow      string `json:"workflow"`
-	State         string `json:"state"`
-	Reason        string `json:"reason,omitempty"`
-	ReleaseSHA256 string `json:"release_sha256,omitempty"`
-	IntentSHA256  string `json:"intent_sha256,omitempty"`
-	PackageSHA256 string `json:"package_sha256,omitempty"`
-	Author        string `json:"author,omitempty"`
-	AuthorLabel   string `json:"author_label,omitempty"`
-	Revision      string `json:"revision,omitempty"`
-	Lift          string `json:"lift,omitempty"`
-	BlockingChild string `json:"blocking_child,omitempty"`
+	Workflow        string `json:"workflow"`
+	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
+	ReleaseSHA256   string `json:"release_sha256,omitempty"`
+	IntentSHA256    string `json:"intent_sha256,omitempty"`
+	PackageSHA256   string `json:"package_sha256,omitempty"`
+	Author          string `json:"author,omitempty"`
+	AuthorLabel     string `json:"author_label,omitempty"`
+	Revision        string `json:"revision,omitempty"`
+	Lift            string `json:"lift,omitempty"`
+	BlockingChild   string `json:"blocking_child,omitempty"`
+	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
+	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -1112,6 +1125,7 @@ type Target struct {
 }
 type Monitor struct {
 	Failures       bool   `json:"failures,omitempty"`
+	Approvals      bool   `json:"approvals,omitempty"`
 	SilenceSeconds uint64 `json:"silence_seconds,omitempty"`
 	SlowSeconds    uint64 `json:"slow_seconds,omitempty"`
 	VolumePerHour  uint64 `json:"volume_per_hour,omitempty"`
@@ -1766,6 +1780,7 @@ type TriggerEnv struct {
 	SourceOID string `json:"source_oid,omitempty"`
 	Key       string `json:"key,omitempty"`
 	Rule      string `json:"rule,omitempty"`
+	LateMS    uint64 `json:"late_ms,omitempty"`
 }
 type RunEnv struct {
 	RunID string `json:"run_id"`
@@ -1861,6 +1876,7 @@ type GraphNode struct {
 	Attempts        uint64            `json:"attempts"`
 	FirstStartMS    uint64            `json:"first_start_ms,omitempty"`
 	LastEndMS       uint64            `json:"last_end_ms,omitempty"`
+	DueMS           uint64            `json:"due_ms,omitempty"`
 	Reason          string            `json:"reason,omitempty"`
 	Branches        map[string]uint64 `json:"branches,omitempty"`
 	Timing          *JobTiming        `json:"timing,omitempty"`

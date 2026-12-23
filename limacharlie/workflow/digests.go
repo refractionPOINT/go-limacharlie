@@ -300,3 +300,16 @@ func TableRequestDigest(op string, request any) string {
 	}
 	return d
 }
+
+// SubflowRequestDigest identifies the call of a child in recorded evidence:
+// SHA-256 of ["lc.observation.subflow.v1", artifact, config, inputs], where
+// artifact is the digest of the child's package, config its config and inputs
+// what the step passed. A replayed step takes the recorded timeout only when
+// it makes the same call.
+func SubflowRequestDigest(artifact string, config, inputs any) string {
+	d, e := Digest([]any{"lc.observation.subflow.v1", artifact, config, inputs})
+	if e != nil {
+		return ""
+	}
+	return d
+}
