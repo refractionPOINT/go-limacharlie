@@ -2265,14 +2265,15 @@ type FleetActivationPage struct {
 	Cursor string            `json:"cursor,omitempty"`
 }
 type AttentionItem struct {
-	OID           string `json:"oid"`
-	Kind          string `json:"kind"`
-	Workflow      string `json:"workflow"`
-	RunID         string `json:"run_id"`
-	ReleaseSHA256 string `json:"release_sha256"`
-	State         string `json:"state"`
-	AtMS          uint64 `json:"at_ms"`
-	ExpiresAtMS   uint64 `json:"expires_at_ms,omitempty"`
+	OID           string    `json:"oid"`
+	Kind          string    `json:"kind"`
+	Workflow      string    `json:"workflow"`
+	RunID         string    `json:"run_id"`
+	ReleaseSHA256 string    `json:"release_sha256"`
+	State         string    `json:"state"`
+	AtMS          uint64    `json:"at_ms"`
+	ExpiresAtMS   uint64    `json:"expires_at_ms,omitempty"`
+	About         *RunAbout `json:"about,omitempty"`
 }
 type AttentionCounts struct {
 	OID     string `json:"oid"`
