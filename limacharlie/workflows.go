@@ -896,7 +896,13 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 					}
 				}
 			}
-			if !workflowEcho(m, item) {
+			asked := m
+			if op == "list_run_changes" {
+				// A change of a run that this one started names that run.
+				asked = maps.Clone(m)
+				delete(asked, "run_id")
+			}
+			if !workflowEcho(asked, item) {
 				return false
 			}
 			// The runs of these two filters are in states of their own.
