@@ -160,6 +160,9 @@ func TestWorkflowWritesNeverLoseLaterFields(t *testing.T) {
 			}
 			require.ErrorIs(t, err, refusal, hive)
 			require.ErrorContains(t, err, "does not know: new_field. Update go-limacharlie", hive)
+			var refused *WorkflowLaterFieldsError
+			require.ErrorAs(t, err, &refused, hive)
+			require.Equal(t, []string{"new_field"}, refused.Fields, hive)
 			require.Empty(t, written, hive)
 		}
 	}

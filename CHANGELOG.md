@@ -39,6 +39,7 @@ These need a workflow service of generation 4. An older region says that it does
 - `PolicyComparison` keeps every value of `Limits.AITokens`: the platform has no default for it. So the digest of a policy with 1000000 is another than before.
 - **`approvers` needs a version of this SDK from commit `8ffd262` or later.** Nothing removes a policy field that the SDK does not know any more. `WorkflowRollbackPolicy` refuses a current policy with such a field, names it and says to update. Before, it left the field out without a word: with a commit before `8ffd262`, a policy that you build with it and write loses `approvers`, and then everybody who holds `workflow.approve` may decide. `WorkflowRollback` always refused it, and its error names the field now, as those of `WorkflowGetPolicy` and `WorkflowGetCandidate` do.
 - `WorkflowPutTable`, `WorkflowPutSharedConnection` and `WorkflowPutLibraryItem` refuse to replace a record that has a field which this version does not know. A write without `usrMtd` sends no metadata, so the service keeps all of it.
+- `WorkflowLaterFieldsError` is the error of these refusals. `Fields` has the paths of the fields that this version does not know, so a program can show its own advice.
 - `Stop` of `ActivationStatus`, `FleetActivation` and `Release` says that somebody stopped the workflow, who and why. `State` is then `revoked`: read `Stop` first.
 
 ### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed

@@ -316,9 +316,28 @@ func workflowSendMetadata(form url.Values, mtd *UsrMtd) error {
 	return nil
 }
 
+// WorkflowLaterFieldsError refuses a write, or the read before it, because the
+// stored record has fields that this version of the SDK does not know: the
+// write would remove them. Nothing was written. It wraps ErrWorkflowRequest or
+// ErrWorkflowIncomplete.
+type WorkflowLaterFieldsError struct {
+	// Record says what was read: "policy", "workflow" or another "record".
+	Record string
+	// Fields are the paths of the unknown fields, such as "monitor.new_field",
+	// in alphabetical order. Never their values.
+	Fields  []string
+	refusal error
+}
+
+func (e *WorkflowLaterFieldsError) Error() string {
+	return fmt.Sprintf("%v: the stored %s has fields that this version of the SDK does not know: %s. Update go-limacharlie: a write from this version would remove them", e.refusal, e.Record, strings.Join(e.Fields, ", "))
+}
+
+func (e *WorkflowLaterFieldsError) Unwrap() error { return e.refusal }
+
 // workflowLaterFields refuses the stored data of a record that has fields which
 // this version does not know: a write from the types of this version would
-// remove them. The error wraps refusal and names the fields.
+// remove them. The error is a WorkflowLaterFieldsError that wraps refusal.
 func workflowLaterFields(refusal error, what string, data map[string]any, typ reflect.Type) error {
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -337,7 +356,7 @@ func workflowLaterFields(refusal error, what string, data map[string]any, typ re
 	for i, name := range names {
 		names[i] = strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", ".")
 	}
-	return fmt.Errorf("%w: the stored %s has fields that this version of the SDK does not know: %s. Update go-limacharlie: a write from this version would remove them", refusal, what, strings.Join(names, ", "))
+	return &WorkflowLaterFieldsError{Record: what, Fields: names, refusal: refusal}
 }
 
 // The direct Hive endpoint accepts a form with JSON data and metadata. The
