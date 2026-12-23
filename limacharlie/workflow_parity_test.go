@@ -376,7 +376,7 @@ func TestWorkflowHiveAck(t *testing.T) {
 		if fault == "same_version" {
 			etag, version = "e1", "v1"
 		}
-		_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", WorkflowCandidate{Version: 3, PackageSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, etag, version, UsrMtd{})
+		_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", WorkflowCandidate{Version: 3, PackageSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{}}, etag, version, &UsrMtd{})
 		if fault == "valid" {
 			require.NoError(t, err)
 		} else {
@@ -395,7 +395,7 @@ func TestWorkflowVersionedCreateConflict(t *testing.T) {
 			if creating {
 				etag, version, want = "", "", ErrWorkflowRecordExists
 			}
-			_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", Dict{}, etag, version, UsrMtd{})
+			_, err := org.workflowVersionedCAS(t.Context(), WorkflowHive, "triage", Dict{}, etag, version, &UsrMtd{})
 			require.ErrorIs(t, err, want)
 			require.False(t, IsWorkflowOutcomeUnknown(err))
 		}

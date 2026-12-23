@@ -136,8 +136,11 @@ func TestWorkflowRollbackKeepsTheApprovers(t *testing.T) {
 		_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, extra), testOID)
 		require.ErrorIs(t, err, ErrWorkflowRequest, extra)
 	}
-	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"new_field":1`), testOID)
-	require.ErrorContains(t, err, "new_field")
+	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"new_field":1,"monitor":{"approvals":true,"later":1}`), testOID)
+	require.ErrorContains(t, err, "monitor.later, new_field. Update go-limacharlie")
+	// What the release brings anyway is no loss.
+	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"limits":{"new_field":1}`), testOID)
+	require.NoError(t, err)
 }
 
 func TestWorkflowProfileAgents(t *testing.T) {

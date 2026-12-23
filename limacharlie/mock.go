@@ -1177,6 +1177,8 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 		// Parse usr_mtd
 		if umStr := form.Get("usr_mtd"); umStr != "" {
 			_ = json.Unmarshal([]byte(umStr), &usrMtd)
+		} else if prior, exists := ms.HiveStore[storeKey][key]; exists {
+			usrMtd = prior.UsrMtd // a write without metadata keeps it
 		}
 
 		// Parse sys_mtd (for updates)

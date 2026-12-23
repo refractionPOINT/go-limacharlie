@@ -2,7 +2,9 @@ package limacharlie
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"testing"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -96,6 +98,70 @@ func TestWorkflowLaterPolicyIsRefused(t *testing.T) {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, body) })
 		_, err := org.WorkflowGetRelease(t.Context(), wf.GetReleaseRequest{ReleaseSHA256: newArtifact})
 		require.Equal(t, code, WorkflowErrorCode(err))
+	}
+}
+
+// A write that replaces a record from the types of this version would remove
+// what a later service can set in it. It is refused before it is sent.
+func TestWorkflowWritesNeverLoseLaterFields(t *testing.T) {
+	table := WorkflowTable{Columns: map[string]string{"n": "number"}}
+	connection := WorkflowSharedConnection{WorkflowConnection: WorkflowConnection{Host: "example.test", Kind: "bearer", Secret: "hive://secret/key"}}
+	item := WorkflowLibraryItem{Kind: "template", Content: "{}"}
+	candidate := WorkflowCandidate{Version: 3, PackageSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{"default": {}}}
+	policy := testRollbackPolicy(oldArtifact, newArtifact, "")
+	for hive, tc := range map[string]struct {
+		stored any
+		write  func(*Organization) error
+	}{
+		WorkflowTableHive:      {table, func(o *Organization) error { return o.WorkflowPutTable("r", table, "etag-1", nil) }},
+		WorkflowConnectionHive: {connection, func(o *Organization) error { return o.WorkflowPutSharedConnection("r", connection, "etag-1", nil) }},
+		WorkflowLibraryHive:    {item, func(o *Organization) error { return o.WorkflowPutLibraryItem("r", item, "etag-1", nil) }},
+		WorkflowHive: {candidate, func(o *Organization) error {
+			return o.WorkflowPutCandidate(t.Context(), "r", candidate, "etag-1", "wv-1", nil)
+		}},
+		WorkflowPolicyHive: {policy, func(o *Organization) error {
+			_, err := o.WorkflowRollback(t.Context(), "r", WorkflowRollbackTarget{Back: 1})
+			return err
+		}},
+	} {
+		for _, known := range []bool{false, true} {
+			var written []url.Values
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					var data map[string]any
+					stored := later(t, tc.stored, "")
+					if known {
+						stored = later(t, tc.stored)
+					}
+					require.NoError(t, json.Unmarshal([]byte(stored), &data))
+					return workflowResponse(200, Dict{"data": data, "sys_mtd": readSysMtd("etag-1", "wv-1"), "usr_mtd": Dict{"enabled": true, "new_field": 1}})
+				}
+				require.Contains(t, r.URL.Path, "/hive/", "nothing else is asked before the check")
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				form, err := url.ParseQuery(string(raw))
+				require.NoError(t, err)
+				written = append(written, form)
+				return workflowResponse(200, Dict{"guid": testOID, "name": "r", "hive": Dict{"name": hive, "partition": testOID}})
+			})
+			if known {
+				if hive == WorkflowPolicyHive || hive == WorkflowHive {
+					continue // their receipts have tests of their own
+				}
+				require.NoError(t, tc.write(org), hive)
+				require.Len(t, written, 1, hive)
+				require.False(t, written[0].Has("usr_mtd"), "%s: the service keeps the metadata, also what is new in it", hive)
+				continue
+			}
+			err := tc.write(org)
+			refusal := ErrWorkflowRequest
+			if hive == WorkflowPolicyHive || hive == WorkflowHive {
+				refusal = ErrWorkflowIncomplete // the read before the write refuses it
+			}
+			require.ErrorIs(t, err, refusal, hive)
+			require.ErrorContains(t, err, "does not know: new_field. Update go-limacharlie", hive)
+			require.Empty(t, written, hive)
+		}
 	}
 }
 
