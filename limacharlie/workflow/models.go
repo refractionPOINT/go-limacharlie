@@ -1473,6 +1473,23 @@ type Run struct {
 	HandledFailures  *HandledFailures  `json:"handled_failures,omitempty"`
 	Findings         *Findings         `json:"findings,omitempty"`
 	EndsAs           string            `json:"ends_as,omitempty"`
+	WaitsFor         []string          `json:"waits_for,omitempty"`
+}
+type WaitCount struct {
+	Runs       uint64 `json:"runs"`
+	Incomplete bool   `json:"incomplete,omitempty"`
+}
+type WaitCounts struct {
+	Approval          WaitCount `json:"approval"`
+	Signal            WaitCount `json:"signal"`
+	Outcome           WaitCount `json:"outcome"`
+	ApprovalOrOutcome WaitCount `json:"approval_or_outcome"`
+	Unknown           WaitCount `json:"unknown"`
+}
+type RunPage struct {
+	Items      []Run       `json:"items"`
+	Cursor     string      `json:"cursor,omitempty"`
+	WaitCounts *WaitCounts `json:"wait_counts,omitempty"`
 }
 type RunHealthPage struct {
 	Workflow         string `json:"workflow"`
@@ -1761,6 +1778,7 @@ type Health struct {
 	HandledFailuresLastHour  string            `json:"handled_failures_last_hour,omitempty"`
 	HandledFailuresLastDay   string            `json:"handled_failures_last_day,omitempty"`
 	FailureAlertConfigured   *bool             `json:"failure_alert_configured,omitempty"`
+	BlockingChild            string            `json:"blocking_child,omitempty"`
 }
 type HealthPage struct {
 	Items  []Health `json:"items"`
@@ -1956,10 +1974,6 @@ type Budget struct {
 	Revision string `json:"revision"`
 	Limit    string `json:"limit"`
 	Used     string `json:"used"`
-}
-type RunPage struct {
-	Items  []Run  `json:"items"`
-	Cursor string `json:"cursor,omitempty"`
 }
 type JobPage struct {
 	Items  []Job  `json:"items"`
@@ -2212,18 +2226,20 @@ type GetRunRequest struct {
 	RunID string `json:"run_id"`
 }
 type ListRunsRequest struct {
-	Workflow        string `json:"workflow,omitempty"`
-	State           string `json:"state,omitempty"`
-	ReleaseSHA256   string `json:"release_sha256,omitempty"`
-	SourceOID       string `json:"source_oid,omitempty"`
-	FromMS          uint64 `json:"from_ms,omitempty"`
-	UntilMS         uint64 `json:"until_ms,omitempty"`
-	TopLevel        bool   `json:"top_level,omitempty"`
-	FailedFromMS    uint64 `json:"failed_from_ms,omitempty"`
-	FailedUntilMS   uint64 `json:"failed_until_ms,omitempty"`
-	HandledFailures bool   `json:"handled_failures,omitempty"`
-	Cursor          string `json:"cursor,omitempty"`
-	Limit           uint64 `json:"limit,omitempty"`
+	Workflow        string   `json:"workflow,omitempty"`
+	State           string   `json:"state,omitempty"`
+	ReleaseSHA256   string   `json:"release_sha256,omitempty"`
+	SourceOID       string   `json:"source_oid,omitempty"`
+	FromMS          uint64   `json:"from_ms,omitempty"`
+	UntilMS         uint64   `json:"until_ms,omitempty"`
+	TopLevel        bool     `json:"top_level,omitempty"`
+	FailedFromMS    uint64   `json:"failed_from_ms,omitempty"`
+	FailedUntilMS   uint64   `json:"failed_until_ms,omitempty"`
+	HandledFailures bool     `json:"handled_failures,omitempty"`
+	WaitsFor        []string `json:"waits_for,omitempty"`
+	WaitCounts      bool     `json:"wait_counts,omitempty"`
+	Cursor          string   `json:"cursor,omitempty"`
+	Limit           uint64   `json:"limit,omitempty"`
 }
 type ObserveRunsRequest struct {
 	Workflow      string `json:"workflow"`
