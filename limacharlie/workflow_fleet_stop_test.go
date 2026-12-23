@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,19 +307,52 @@ func TestWorkflowFleetStopChanges(t *testing.T) {
 }
 
 // With a user API key a fleet call has a token for all orgs, which cannot carry
-// the permissions that the client is limited to.
+// the permissions that the client is limited to. So a call is not sent when its
+// answer can hold what the limit leaves out.
 func TestWorkflowFleetPermissionLimits(t *testing.T) {
-	for op, needed := range workflowFleetPermissions {
-		org := workflowTestOrg(testOID, nil)
-		org.client.options.UID = "user"
-		org.client.options.Permissions = []string{needed}
-		auth, scope, err := org.workflowScope(op)
-		require.NoError(t, err)
-		require.Equal(t, "-", scope)
-		require.Same(t, &org.workflowFleetAuth, auth)
-		org.client.options.Permissions = []string{"workflow.get"}
-		_, _, err = org.workflowScope(op)
-		require.Equal(t, "denied", WorkflowErrorCode(err), op)
+	calls := map[string]func(*Organization) error{
+		"workflow_policy.get": func(org *Organization) error {
+			_, err := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+			return err
+		},
+		"workflow_policy.get workflow.run.get": func(org *Organization) error {
+			_, err := org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Health: true})
+			return err
+		},
+		"workflow.run.get": func(org *Organization) error {
+			_, err := org.WorkflowFleetAttention(t.Context(), WorkflowFleetAttentionRequest{})
+			return err
+		},
+		"workflow.run.get workflow.approve": func(org *Organization) error {
+			_, err := org.WorkflowFleetStopChanges(t.Context(), WorkflowFleetStopChangesRequest{StopID: testStopID, GroupID: testGroupID})
+			return err
+		},
+		"workflow.revoke": func(org *Organization) error {
+			_, err := org.WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, GroupID: testGroupID, Reason: "Fixed."})
+			return err
+		},
+	}
+	for list, call := range calls {
+		needed := strings.Fields(list)
+		sent := 0
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "jwt.invalid" {
+				return workflowResponse(200, Dict{"jwt": "token"})
+			}
+			sent++
+			return workflowResponse(500, "{}")
+		})
+		org.client.options.APIKey, org.client.options.UID, org.client.jwtURL = "key", "user", "https://jwt.invalid"
+		org.client.options.Permissions = needed
+		require.NotEqual(t, "denied", WorkflowErrorCode(call(org)), list)
+		require.Equal(t, 1, sent, list)
+		for _, without := range needed {
+			org.client.options.Permissions = append(slices.DeleteFunc(slices.Clone(needed), func(p string) bool { return p == without }), "workflow.get")
+			err := call(org)
+			require.Equal(t, "denied", WorkflowErrorCode(err), list)
+			require.ErrorContains(t, err, without)
+			require.Equal(t, 1, sent, list)
+		}
 	}
 }
 

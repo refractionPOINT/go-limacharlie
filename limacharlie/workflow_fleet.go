@@ -36,7 +36,8 @@ type WorkflowFleetRequest struct {
 	// the service default).
 	Limit int `json:"limit,omitempty"`
 	// Health adds LastRunMS, LastState and OpenAlerts to each item. They need
-	// workflow.run.get in the org too.
+	// workflow.run.get in the org too. A client with ClientOptions.UID whose
+	// Permissions lack it is refused.
 	Health bool `json:"health,omitempty"`
 }
 
@@ -163,6 +164,11 @@ func (in WorkflowFleetRequest) valid() bool {
 func (org *Organization) WorkflowFleetActivations(ctx context.Context, in WorkflowFleetRequest) (*WorkflowFleetPage, error) {
 	if !in.valid() {
 		return nil, ErrWorkflowRequest
+	}
+	if in.Health && org != nil && org.client != nil {
+		if err := org.workflowFleetLimit("workflow.run.get"); err != nil {
+			return nil, err
+		}
 	}
 	body, err := json.Marshal(in)
 	if err != nil {

@@ -10,7 +10,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### New permissions: Workflows in many organizations
 
-- `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`.
+- `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
 
 ### Workflows: look at and stop many organizations

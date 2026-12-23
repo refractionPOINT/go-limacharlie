@@ -446,7 +446,8 @@ func (org *Organization) workflowFleetStops(ctx context.Context, body Dict, in W
 // a stop leaves behind in many orgs. With StopID it is what the runs changed
 // that the stop ended, also after its lift. With Target it is what the open
 // runs changed so far that such a stop would end now. Requires
-// workflow.run.get in each org, and workflow.approve to see the targets.
+// workflow.run.get in each org, and workflow.approve to see the targets. A
+// client with ClientOptions.UID that limits its Permissions needs both there.
 func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in WorkflowFleetStopChangesRequest) (*WorkflowFleetStopChangesPage, error) {
 	if err := workflowFleetSelection(in.GroupID, in.OIDs, in.Cursor, in.Limit, WorkflowFleetMaxRows, true); err != nil {
 		return nil, err

@@ -328,12 +328,29 @@ func (a *workflowTokenCache) drop(jwt string) {
 	}
 }
 
-// workflowFleetPermissions is what each fleet operation needs in an org.
-var workflowFleetPermissions = map[string]string{
-	"workflows_fleet":              "workflow_policy.get",
-	"workflows_fleet_attention":    "workflow.run.get",
-	"workflows_fleet_stops":        "workflow.revoke",
-	"workflows_fleet_stop_changes": "workflow.run.get",
+// workflowFleetPermissions is what the answer of each fleet operation takes in
+// an org. WorkflowFleetRequest.Health takes workflow.run.get too.
+var workflowFleetPermissions = map[string][]string{
+	"workflows_fleet":              {"workflow_policy.get"},
+	"workflows_fleet_attention":    {"workflow.run.get"},
+	"workflows_fleet_stops":        {"workflow.revoke"},
+	"workflows_fleet_stop_changes": {"workflow.run.get", "workflow.approve"}, // the second for the targets
+}
+
+// workflowFleetLimit refuses a fleet call whose answer takes a permission that
+// the client is limited not to have. An empty list is no limit, as in the token
+// exchange of every other call.
+func (org *Organization) workflowFleetLimit(needed ...string) error {
+	c := org.client
+	if c.options.UID == "" || len(c.options.Permissions) == 0 {
+		return nil
+	}
+	for _, permission := range needed {
+		if !slices.Contains(c.options.Permissions, permission) {
+			return &WorkflowError{Code: "denied", Status: http.StatusForbidden, Message: "the Permissions of this client do not have " + permission + ", which the answer needs"}
+		}
+	}
+	return nil
 }
 
 // workflowScope returns the token cache and the org scope of an operation. A
@@ -349,9 +366,8 @@ func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, 
 	if !fleet || c.options.UID == "" {
 		return &org.workflowAuth, c.options.OID, nil
 	}
-	// An empty list is no limit, as in the token exchange of every other call.
-	if p := c.options.Permissions; len(p) > 0 && !slices.Contains(p, needed) {
-		return nil, "", &WorkflowError{Code: "denied", Status: http.StatusForbidden}
+	if err := org.workflowFleetLimit(needed...); err != nil {
+		return nil, "", err
 	}
 	return &org.workflowFleetAuth, "-", nil
 }
