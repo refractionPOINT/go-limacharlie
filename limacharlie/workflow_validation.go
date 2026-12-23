@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -12,6 +13,11 @@ var (
 	workflowOpName    = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*(@[1-9][0-9]*)?$`)
 	workflowExtension = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	workflowIndex     = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})$`)
+
+	// workflowCaptureProtected matches the fields that no run records: credentials, headers and bodies.
+	workflowCaptureProtected = regexp.MustCompile(`(?i)(auth|password|passwd|secret|token|cookie|credential|api[_-]?key|private[_-]?key|headers?|body|signature|session[_-]?id)`)
+	// workflowCaptureRefused are whole member names, in any case, that a policy may not capture either.
+	workflowCaptureRefused = []string{"response", "passphrase", "jwt"}
 )
 
 func workflowListValid(list []string, limit int, valid func(string) bool) bool {
@@ -28,6 +34,23 @@ func workflowListValid(list []string, limit int, valid func(string) bool) bool {
 	return true
 }
 
+// workflowCaptureField accepts a step ID, "input" or "config", then a dot and the field. The members are names from
+// the data itself, such as create.json.webUrl, so any name goes unless it is a protected one.
+func workflowCaptureField(field string) bool {
+	step, members, _ := strings.Cut(field, ".")
+	if !ValidWorkflowName(step) || members == "" || workflowCaptureProtected.MatchString(field) {
+		return false
+	}
+	for _, name := range strings.Split(members, ".") {
+		if slices.ContainsFunc(workflowCaptureRefused, func(refused string) bool { return strings.EqualFold(name, refused) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// workflowSelector accepts a path of inspect_fields. It is narrower than workflowCaptureField: every part is a plain
+// name or an index.
 func workflowSelector(path string) bool {
 	parts := strings.Split(path, ".")
 	if len(parts) < 2 || len(parts) > 16 {
@@ -81,14 +104,17 @@ func workflowSettings(p wf.Policy, obj wf.Object) bool {
 			return false
 		}
 	}
-	if obj["owner"] != nil && (!literal(p.Owner) || len(p.Owner) > 128) || !workflowRange(obj, "max_active", 1, 1000) || !workflowRange(obj, "max_starts_per_hour", 1, 10000) {
+	if obj["owner"] != nil && (!literal(p.Owner) || len(p.Owner) > 128) || !workflowRange(obj, "max_active", 1, 50000) || !workflowRange(obj, "max_starts_per_hour", 1, 1000000) {
 		return false
 	}
 	if m := p.Monitor; m != nil {
 		fields := obj["monitor"].(wf.Object)
-		if !m.Failures && m.SilenceSeconds == 0 && m.SlowSeconds == 0 && m.VolumePerHour == 0 ||
+		if !m.Failures && !m.Approvals && m.SilenceSeconds == 0 && m.SlowSeconds == 0 && m.VolumePerHour == 0 &&
+			m.BacklogRuns == 0 && m.QueueDepth == 0 && m.LagSeconds == 0 ||
 			!workflowRange(fields, "silence_seconds", 300, 2592000) || !workflowRange(fields, "slow_seconds", 1, 86400) ||
-			!workflowRange(fields, "volume_per_hour", 1, 10000) || fields["channel"] != nil && !ValidWorkflowName(m.Channel) {
+			!workflowRange(fields, "volume_per_hour", 1, 1000000) || !workflowRange(fields, "backlog_runs", 1, 1000000) ||
+			!workflowRange(fields, "queue_depth", 1, 1000000) || !workflowRange(fields, "lag_seconds", 10, 86400) ||
+			fields["channel"] != nil && !ValidWorkflowName(m.Channel) {
 			return false
 		}
 	}
@@ -100,12 +126,14 @@ func workflowSettings(p wf.Policy, obj wf.Object) bool {
 	if p.PrivateActions != nil && (len(p.PrivateActions) == 0 || !workflowListValid(p.PrivateActions, 16, ValidWorkflowName)) {
 		return false
 	}
-	if p.InspectSeconds == 0 {
-		if p.InspectFields != nil {
-			return false
-		}
-	} else if p.InspectSeconds < 60 || p.InspectSeconds > 604800 || len(p.InspectFields) == 0 || !workflowListValid(p.InspectFields, 64, workflowSelector) {
+	if !workflowRange(obj, "max_start_delay_seconds", 0, 21600) {
 		return false
 	}
-	return p.Capture == nil || len(p.Capture.Fields) > 0 && workflowListValid(p.Capture.Fields, 256, workflowSelector) && p.Capture.RetentionSeconds >= 60 && p.Capture.RetentionSeconds <= 2592000
+	if p.InspectSeconds != 0 && (p.InspectSeconds < 60 || p.InspectSeconds > 604800 || p.InspectFields == nil && !p.InspectStepValues) {
+		return false
+	}
+	if p.InspectFields != nil && (p.InspectSeconds == 0 || len(p.InspectFields) == 0 || !workflowListValid(p.InspectFields, 64, workflowSelector)) {
+		return false
+	}
+	return p.Capture == nil || len(p.Capture.Fields) > 0 && workflowListValid(p.Capture.Fields, 256, workflowCaptureField) && p.Capture.RetentionSeconds >= 60 && p.Capture.RetentionSeconds <= 2592000
 }

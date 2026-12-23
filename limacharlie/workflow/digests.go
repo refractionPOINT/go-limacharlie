@@ -16,7 +16,7 @@ const SourceFormat = "limacharlie.workflow-source"
 // the frozen release, so they are outside the intent digest.
 // Hive's sameWorkflowIntent uses the same list.
 var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "max_events_per_hour",
-	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "owner", "monitor"}
+	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "max_start_delay_seconds", "owner", "monitor"}
 
 // PackageID returns P, the portable source package ID: SHA-256 of
 // ["wf.source.v1", SourceFormat, entries] with entries sorted by role, path and
@@ -295,6 +295,19 @@ func emptyIntent(v any) bool {
 // own request has the same digest.
 func TableRequestDigest(op string, request any) string {
 	d, e := Digest([]any{"lc.observation.table.v1", op, request})
+	if e != nil {
+		return ""
+	}
+	return d
+}
+
+// SubflowRequestDigest identifies the call of a child in recorded evidence:
+// SHA-256 of ["lc.observation.subflow.v1", artifact, config, inputs], where
+// artifact is the digest of the child's package, config its config and inputs
+// what the step passed. A replayed step takes the recorded timeout only when
+// it makes the same call.
+func SubflowRequestDigest(artifact string, config, inputs any) string {
+	d, e := Digest([]any{"lc.observation.subflow.v1", artifact, config, inputs})
 	if e != nil {
 		return ""
 	}

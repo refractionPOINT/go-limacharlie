@@ -33,3 +33,21 @@ func WebhookSignature(secret []byte, oid string, h StartWebhookRunRequest) strin
 	mac.Write([]byte(WebhookSignedString(oid, h)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+// AnswerSignedString is the input of an answer's signature (answer_webhook):
+//
+//	a1.<ts>.<oid>.<len(workflow)>:<workflow>.<len(id)>:<id>.<len(kind)>:<kind>.<len(reference)>:<reference>.<len(name)>:<name>.<body>
+//
+// The prefix a1 differs from the start's v2, so a signed start can never be
+// replayed as an answer, nor an answer as a start.
+func AnswerSignedString(oid string, h AnswerWebhookRequest) string {
+	field := func(s string) string { return strconv.Itoa(len(s)) + ":" + s }
+	return strings.Join([]string{"a1", h.Timestamp, oid, field(h.Workflow), field(h.ID), field(h.Kind), field(h.Reference), field(h.Name), h.Body}, ".")
+}
+
+// AnswerSignature is the lowercase hex HMAC-SHA256 of AnswerSignedString.
+func AnswerSignature(secret []byte, oid string, h AnswerWebhookRequest) string {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(AnswerSignedString(oid, h)))
+	return hex.EncodeToString(mac.Sum(nil))
+}

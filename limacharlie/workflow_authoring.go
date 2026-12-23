@@ -242,10 +242,11 @@ var workflowAuthValue = regexp.MustCompile(`(?i)(^|\s)(bearer|basic)\s+\S`)
 func workflowReservedConfigKey(name string) bool {
 	switch strings.ToLower(name) {
 	case "identity", "headers", "owner", "mode", "sha256", "organization_keys", "workflow_policy", "policy",
-		"approved_artifact_sha256", "bindings_sha256", "allow_manual", "allow_schedule", "allow_subflow", "dr_rules", "http_hosts", "extensions",
+		"package_sha256", "profile", "profile_sha256", "allow_manual", "allow_schedule", "allow_subflow", "dr_rules", "http_hosts", "extensions",
 		"connections", "shared_connections", "tables", "targets", "operations", "activity_classes", "limits", "capture", "require_review",
-		"require_tests", "inspect_seconds", "inspect_fields", "ai_agents", "ai_max_budget_usd", "ai_max_steps", "private_actions",
-		"paused", "max_active", "max_starts_per_hour", "monitor", "fleet", "delegation", "source", "revisions":
+		"inspect_seconds", "inspect_fields", "ai_agents", "ai_max_budget_usd", "ai_max_steps", "private_actions",
+		"paused", "max_active", "max_starts_per_hour", "monitor", "fleet", "delegation", "source", "revisions",
+		"source_orgs", "max_events_per_hour", "max_events_per_source_hour", "queue", "keep_releases", "max_start_delay_seconds", "inspect_step_values":
 		return true
 	}
 	return false

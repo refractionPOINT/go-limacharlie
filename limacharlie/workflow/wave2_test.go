@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -115,6 +116,10 @@ func TestPolicyWave2Bounds(t *testing.T) {
 		`"max_events_per_hour":5000001`:           false,
 		`"max_events_per_source_hour":1000000`:    true,
 		`"max_events_per_source_hour":1000001`:    false,
+		`"max_start_delay_seconds":0`:             true,
+		`"max_start_delay_seconds":21600`:         true,
+		`"max_start_delay_seconds":21601`:         false,
+		`"max_start_delay_seconds":-1`:            false,
 		`"keep_releases":100`:                     true,
 		`"keep_releases":101`:                     false,
 		`"inspect_step_values":true`:              true,
@@ -284,6 +289,28 @@ func TestFleetRequestCursor(t *testing.T) {
 		if e := Validate("FleetActivationStatusRequest", []byte(b)); (e == nil) != ok {
 			t.Fatal(b, e)
 		}
+	}
+}
+
+func TestRefreshPoliciesRequest(t *testing.T) {
+	names := func(n int) string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf("w%d", i))
+		}
+		b, _ := json.Marshal(Object{"workflows": out})
+		return string(b)
+	}
+	for b, ok := range map[string]bool{
+		names(1): true, names(100): true, names(101): false,
+		`{"workflows":[]}`: false, `{"workflows":["a","a"]}`: false, `{"workflows":["A b"]}`: false, `{}`: false,
+	} {
+		if e := Validate("RefreshPoliciesRequest", []byte(b)); (e == nil) != ok {
+			t.Fatal(b, e)
+		}
+	}
+	if r := Routes()["refresh_policies"]; r.Path != "" || r.Mutation {
+		t.Fatal("not a private hint", r)
 	}
 }
 

@@ -178,7 +178,7 @@ func TestWorkflowValueLimits(t *testing.T) {
 		return e
 	}
 	signal := func(_ string, n int) error {
-		_, e := org.WorkflowSignalRun(t.Context(), wf.SignalRunRequest{RunID: oldArtifact, JobID: newArtifact, At: wf.Occurrence{StepID: "wait", Path: []wf.PathItem{}, Attempt: 1}, ExpectedRevision: "1",
+		_, e := org.WorkflowSignalRun(t.Context(), wf.SignalRunRequest{RunID: oldArtifact, JobID: newArtifact, At: &wf.Occurrence{StepID: "wait", Path: []wf.PathItem{}, Attempt: 1}, ExpectedRevision: "1",
 			Name: "go", Value: json.RawMessage(strconv.Quote(text(n, 0))), IdempotencyKey: "k1"})
 		return e
 	}

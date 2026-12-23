@@ -8,6 +8,60 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: go on after a failed step
+
+A flow can catch a step that failed (`except Failed`). These need a workflow service of generation 3.
+
+- `ListRunsRequest.HandledFailures` lists the runs that ended without failing after a handler took over.
+- The suite assertion `handled` checks the reason that a handler got, and `CaughtFailure` is what the handler reads.
+- New optional fields, absent when they do not apply or when the service is older:
+  - `Run.EndsAs`: the end that a run will have while it is `cancelling` or `needs_resolution`.
+  - `Run.HandledFailures`: how many, and the step and reason of the first. `GraphNode.HandledFailures`: the number for each reason.
+  - `Event`, `Step`, `Trace` and `StepSide`: `Failure`, the reason that the handler got. `HealthEventBody`: `FailedStep`.
+  - `Health`: `HandledFailuresLastHour`, `HandledFailuresLastDay` and `FailureAlertConfigured`, which says whether anybody is told when a run fails.
+  - `FailedInput`: `Reason`, why the input that an approval depends on failed.
+- When nobody knows whether an action happened, `WorkflowReconcileRun` takes the answer of a person to it. The outcome `not_applied` fails the step, and a handler takes over. `applied` goes on, with the fields that the flow reads in `ReconcileRunRequest.Answer`. `Job.AnswerFields` lists these fields with their schemas. `ReconcileRunRequest.Note` adds a note. The permissions are the same as before.
+- `Job.Finding`, `Event.Finding` and `Run.Findings` say who found what. In a suite, `ByPerson` on a fake result says that the answer came from a person.
+- `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked, or than the time of its schedule, the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
+- `Run.LateMS` is the same number on the run. The policy control `Policy.MaxStartDelaySeconds` says how late a run may still begin after the service was away. It is a pointer: 0 means never late, and nil the default of 7200. A rollback keeps the live value, like the other live controls.
+- `ParseWorkflowPolicy` follows the rules that the service has today, and no longer refuses policies that it accepts:
+  - `Capture.Fields` takes any member name, such as `create.json.webUrl` or `input.user.displayName`, unless it names a credential, headers or a body. The rule of `InspectFields` stays narrower.
+  - A monitor may have any one of its settings alone, also `Approvals`, `BacklogRuns`, `QueueDepth` or `LagSeconds`.
+  - `MaxActive` goes up to 50000, and `MaxStartsPerHour` and `Monitor.VolumePerHour` up to 1000000. `InspectStepValues` needs no `InspectFields`.
+- `ParseWorkflowCandidate` refuses a profile `config` that uses the name of a newer policy field, such as `queue` or `keep_releases`, as the service does. The names of removed fields, such as `require_tests`, are free again.
+- `ListRunsRequest` with `State: "failed_any"` and `TopLevel: true` lists the runs that the failure counts of `Health` count. `FailedFromMS` and `FailedUntilMS` are a range of the time of the failure.
+- `State: "needs_person"` with `TopLevel: true` lists the top-level runs that wait for a person now: for an approval, a signal or the outcome of an action, also in a child run. A page can be short or empty and still have a `Cursor`.
+- `Job.Resend` says when the service sends an `http.send@1` again that was answered with 429, and how often it was sent. The step fails with `rate_limited` only when its time is over.
+- A flow can ask a read again until its answer is ready (`w.poll`). While such a step waits, its job is `ready` with the reason `not_ready`, `Job.NextCheckMS` says when it asks again, and `Job.At.Attempt` is the number of that check, up to 1000. A step whose time passed ends with `not_ready`, or with `unknown` when nothing answered. In a suite, `At.Attempt` of a read is the check that got the answer.
+- New reason `NEWER_ENGINE` (`unavailable`, retryable): a newer engine than the one that the region runs now wrote the state of the run. Nothing was done: try again once the region runs that engine again.
+- `Monitor.Approvals` sends a message to the policy's channel when a run starts to wait for a person's approval.
+- `CaseReport.Steps` has the new type `CaseStep`, with `Branch`, `Failure` and `Message`. **Breaking** for code that names the element type `Step`.
+- More optional fields: `GraphNode.DueMS`, `ActivationStatus.RebuildRequired` and `RebuildByMS`, and `ReleaseSummary.Lift` and `BlockingChild`. `Job.ChildWorkflow`, `ApprovalExpiresAtMS` and `Voted` (nil when it is not known whether the caller voted), `GraphNode.ChildWorkflows`, and `Workflow`, `Operation`, `TargetLabel` and `TargetSensor` of an `Obligation`. `Location.Added` marks a step that the compiler added: it says nothing unless `SourceMap.AddedKnown` is true.
+
+### Workflows: answers from outside, calls to other services, and restart of a cloud adapter
+
+The new operations and routes need a workflow service of generation 3.
+
+- `WorkflowAnswer` answers a waiting run by the name that it bound, such as `ticket` and `SEC-42`. `WorkflowSendAnswer` does the same for a service without a LimaCharlie key: it signs the answer with the policy's webhook secret (`WorkflowAnswerWebhook` takes a signed request as it is).
+- **Breaking:** `SignalRunRequest.At` is a pointer, and `JobID`, `At` and `ExpectedRevision` are optional: set all three, or none to give the value to the run's next wait for the name. In your code, change `At: wf.Occurrence{...}` to `At: &wf.Occurrence{...}`.
+- `Receipt.Kept` says that no step waits for the answer or signal yet, and that the run keeps it. The new reasons are `NO_SUCH_WAIT` and `TOO_MANY_WAITING`.
+- `GetCloudAdapterLease` and `RestartCloudAdapter` show who runs a cloud adapter, and restart it without disabling it. A restart is never repeated after an attempt that may have worked: the error then matches `ErrRestartOutcomeUnknown`.
+- `Feedback().CreateChannel` and `Feedback().UpdateChannel` set whether a channel accepts messages whose text the author of a workflow wrote (`FeedbackChannel.AllowWorkflowText`, for `notify.person@2`). An update keeps the settings that this version does not know.
+- The catalog has `http.get@1`, `http.send@1`, `adapter.restart@1`, `cases.update@2`, `mail.message@2` (which answers `Found: false` for an email that is not there) and `notify.person@2`, with their models. `WorkflowSharedConnection` has `IdempotencyHeader`.
+- New optional fields, absent when they are not known or not visible to the caller:
+  - `Lift`: what brings a blocked release back (`approve`, `save` or `release`), in the status, release and fleet answers.
+  - `Job` and `Event`: `Call` (the request to an outside service), `DecidedBy`, `DeniedAt`, `DeniedRunID` and `DetailCode`. `Job`: `ReferenceKinds`.
+  - `ReviewTarget`: `CanDeny` and `HttpCalls`. `ApprovalDetail`: `FieldsWithheld`. `Health`: `OwnWritesSkippedLastHour` and `UnmatchedAnswersLastHour`. A release history page: `Withheld`.
+  - `ApprovalDetail` and `PendingApproval`: `TargetSensor`, the ID of the sensor that an action goes to and the host name that it had when the approval was asked for. A sensor chooses its own name, so show it beside the ID. `PendingApproval.RunID` is the child run with which to decide the approval, and `Run.MoreApprovals` says that the run may wait for more than are listed.
+  - `HttpEndpoint` (`ReviewTarget.HttpCalls`): `TokenHost`, and `Headers` and `Query` of a call that a step makes, or in `CodeChooses` what the code of an activity chooses. An empty `HttpCalls` says that the release makes no such call, and nil that they were not recorded.
+- The catalog has `sensor.list@2`, whose pages hold only sensors that match, the limit `suite_activities` (how many activities a build may start for the whole suite) and `Handlers`, the exceptions that a flow may catch.
+
+### New permissions: cloud adapter lease and restart, answers to a run
+
+- `GetCloudAdapterLease` needs `cloudsensor.get.mtd`. `RestartCloudAdapter` needs `cloudsensor.get.mtd` and `cloudsensor.set.mtd`.
+- `WorkflowAnswer` needs `workflow.run.get` and `workflow.exec`, like `WorkflowSignalRun`.
+- No existing call needs a new permission.
+
 ### Workflows: operations that read and change sensors, cases and detections, and names of people
 
 - The catalog has new operations: sensors (`sensor.get@2`, `sensor.list@1`, `sensor.count@1`, `sensor.isolate@1`, `sensor.rejoin@1`, `sensor.tag@1`), cases (`cases.get@1`, `cases.update@1`, `cases.notes@1`, `cases.note@1`, `cases.link@1`, `cases.note_receipt@1`), `detection.get@1`, `event.around@1`, `search.query@1`, `lookup.get@1`, `ioc.prevalence@1`, `notify.person@1` and `adapter.list@1`, with their models.

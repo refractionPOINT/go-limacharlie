@@ -12,7 +12,7 @@ import (
 const testLater = "a_later_value2"
 
 var testTexts = []string{"x", strings.Repeat("a", 64), "1", "YQ==", strings.Repeat("a", 32), "00000000-0000-4000-8000-000000000000",
-	"2026-12-01T00:00:00Z", "00o" + strings.Repeat("a", 17), "00u" + strings.Repeat("a", 17), "abc"}
+	"2026-12-01T00:00:00Z", "00o" + strings.Repeat("a", 17), "00u" + strings.Repeat("a", 17), "abc", "/v1"}
 
 // least returns the smallest value of a schema.
 func least(t *testing.T, d *shape) any {

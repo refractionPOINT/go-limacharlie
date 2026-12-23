@@ -70,6 +70,11 @@ type WorkflowFleetActivation struct {
 	// until that time. Nil when that is not known.
 	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
 	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
+	// Lift is what brings a blocked release back: "approve" (another person
+	// approves it), "save" (write the policy again) or "release" (only a new
+	// release helps). With BlockingChild it is about that child. Empty when
+	// nothing blocks, or when a revocation must be cleared first.
+	Lift string `json:"lift,omitempty"`
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.

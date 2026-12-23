@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,7 +46,7 @@ func TestWorkflowPolicyParity(t *testing.T) {
 		`"capture":{"fields":["input.value","input.value"],"retention_seconds":60,"required":true}`,
 		`"inspect_fields":["input.headers"],"inspect_seconds":60`, `"inspect_fields":["input.00"],"inspect_seconds":60`,
 		`"shared_connections":{"a":"A"}`, `"tables":{"foo":"admin"}`, `"dr_rules":["*"]`, `"http_hosts":["a.0xff"]`,
-		`"extensions":["bad"]`, `"extensions":["a/b","a/b"]`, `"private_actions":[]`, `"ai_agents":["a"]`, `"max_starts_per_hour":10001`,
+		`"extensions":["bad"]`, `"extensions":["a/b","a/b"]`, `"private_actions":[]`, `"ai_agents":["a"]`, `"max_starts_per_hour":1000001`,
 		`"http_hosts":["example.test"],"connections":{"conn":{"host":"example.test","kind":"bearer","secret":"hive://secret/key"}},"shared_connections":{"conn":"other"}`,
 	} {
 		_, e := ParseWorkflowPolicy(policy(fields), testOID)
@@ -67,6 +69,115 @@ func TestWorkflowPolicyParity(t *testing.T) {
 	require.NoError(t, ValidateWorkflowSharedConnection(c))
 	c.TestSecret = c.Secret
 	require.Error(t, ValidateWorkflowSharedConnection(c))
+}
+
+//go:embed tests/workflow/capture_fields.json
+var workflowCaptureCases []byte
+
+// The case file is the service's own, unchanged: what it says of a field, ParseWorkflowPolicy says too.
+func TestWorkflowPolicyCaptureFields(t *testing.T) {
+	var lists struct {
+		Accepted    []string `json:"accepted"`
+		Refused     []string `json:"refused"`
+		HiveRefused []string `json:"hive_refused"`
+	}
+	require.NoError(t, json.Unmarshal(workflowCaptureCases, &lists))
+	require.NotEmpty(t, lists.Accepted)
+	require.NotEmpty(t, lists.Refused)
+	require.NotEmpty(t, lists.HiveRefused)
+	parse := func(fields ...string) error {
+		raw, err := json.Marshal(Dict{"version": 3, "package_sha256": oldArtifact, "profile": "default", "profile_sha256": newArtifact,
+			"capture": Dict{"fields": fields, "retention_seconds": 60, "required": false}})
+		require.NoError(t, err)
+		p, err := ParseWorkflowPolicy(raw, testOID)
+		if err == nil {
+			require.Equal(t, fields, p.Capture.Fields)
+		}
+		return err
+	}
+	require.NoError(t, parse(lists.Accepted...))
+	for _, field := range lists.Accepted {
+		require.NoError(t, parse(field), field)
+		require.Error(t, parse(field, field), "%s twice", field)
+	}
+	for _, field := range slices.Concat(lists.Refused, lists.HiveRefused) {
+		require.Error(t, parse(field), field)
+		require.Error(t, parse("input.name", field), field)
+	}
+	require.Error(t, parse())
+	many := make([]string, 257)
+	for i := range many {
+		many[i] = fmt.Sprintf("input.f%d", i)
+	}
+	require.NoError(t, parse(many[:256]...))
+	require.Error(t, parse(many...))
+}
+
+func TestWorkflowPolicyControls(t *testing.T) {
+	parse := func(fields string) (wf.Policy, error) {
+		return ParseWorkflowPolicy([]byte(fmt.Sprintf(`{"version":3,"package_sha256":%q,"profile":"default","profile_sha256":%q%s}`, oldArtifact, newArtifact, fields)), testOID)
+	}
+	for fields, ok := range map[string]bool{
+		// Any one of these turns a monitor on. A channel alone, or a false, does not.
+		`,"monitor":{"approvals":true}`:                  true,
+		`,"monitor":{"failures":true}`:                   true,
+		`,"monitor":{"failures":false,"approvals":true}`: true,
+		`,"monitor":{"silence_seconds":300}`:             true,
+		`,"monitor":{"silence_seconds":299}`:             false,
+		`,"monitor":{"slow_seconds":86400}`:              true,
+		`,"monitor":{"slow_seconds":86401}`:              false,
+		`,"monitor":{"volume_per_hour":1000000}`:         true,
+		`,"monitor":{"volume_per_hour":1000001}`:         false,
+		`,"monitor":{"backlog_runs":1000000}`:            true,
+		`,"monitor":{"backlog_runs":0}`:                  false,
+		`,"monitor":{"queue_depth":1}`:                   true,
+		`,"monitor":{"queue_depth":1000001}`:             false,
+		`,"monitor":{"lag_seconds":10}`:                  true,
+		`,"monitor":{"lag_seconds":9}`:                   false,
+		`,"monitor":{}`:                                  false,
+		`,"monitor":{"approvals":false}`:                 false,
+		`,"monitor":{"channel":"soc"}`:                   false,
+		`,"monitor":{"approvals":true,"channel":"soc"}`:  true,
+		`,"monitor":{"approvals":true,"channel":"S"}`:    false,
+
+		`,"max_active":50000`:            true,
+		`,"max_active":50001`:            false,
+		`,"max_starts_per_hour":1000000`: true,
+		`,"max_starts_per_hour":1000001`: false,
+
+		`,"inspect_seconds":60,"inspect_step_values":true`:                                 true,
+		`,"inspect_seconds":60,"inspect_step_values":false`:                                false,
+		`,"inspect_seconds":60,"inspect_step_values":true,"inspect_fields":["input.name"]`: true,
+		`,"inspect_seconds":60,"inspect_step_values":true,"inspect_fields":[]`:             false,
+		`,"inspect_step_values":true,"inspect_fields":["input.name"]`:                      false,
+		`,"inspect_seconds":60,"inspect_fields":["create.json.webUrl"]`:                    false,
+
+		`,"max_start_delay_seconds":1`:     true,
+		`,"max_start_delay_seconds":21600`: true,
+		`,"max_start_delay_seconds":21601`: false,
+		`,"max_start_delay_seconds":-1`:    false,
+		`,"max_start_delay_seconds":1.5`:   false,
+		`,"max_start_delay_seconds":null`:  false,
+		`,"max_start_delay_seconds":"0"`:   false,
+	} {
+		_, err := parse(fields)
+		require.Equal(t, ok, err == nil, fields)
+	}
+
+	// 0 is never late. Absent is the service's default. Neither may turn into the other.
+	never, err := parse(`,"max_start_delay_seconds":0`)
+	require.NoError(t, err)
+	require.NotNil(t, never.MaxStartDelaySeconds)
+	require.Zero(t, *never.MaxStartDelaySeconds)
+	raw, err := json.Marshal(never)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"max_start_delay_seconds":0`)
+	absent, err := parse("")
+	require.NoError(t, err)
+	require.Nil(t, absent.MaxStartDelaySeconds)
+	raw, err = json.Marshal(absent)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "max_start_delay_seconds")
 }
 
 // Reading a connection record and writing it back keeps every field of it.
