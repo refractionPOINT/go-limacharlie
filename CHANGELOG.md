@@ -36,6 +36,7 @@ These need a workflow service of generation 4. An older region says that it does
 - `Event.Ask` is a question to an AI that the event closes: its agent, model and tokens, also when it failed. A question that is asked again is on one event each time. `Job.Ask` is only the last one of the job's current step. `Estimated` says that the tokens are the most it can have used.
 - `RunChange.MakerUnknown` says that a change is there, but that the reply to its request was lost, so nobody knows whether this run made it. `Changed` of `CaseMergeResult` and `CaseEntityResult` is a pointer now, and nil then.
 - `PolicyComparison` keeps every value of `Limits.AITokens`: the platform has no default for it. So the digest of a policy with 1000000 is another than before.
+- `WorkflowRollback` and `WorkflowRollbackPolicy` refuse when the current policy has a field that this version does not know, and name it. Before, a rollback removed such a field without a word.
 - `Stop` of `ActivationStatus`, `FleetActivation` and `Release` says that somebody stopped the workflow, who and why. `State` is then `revoked`: read `Stop` first.
 
 ### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed

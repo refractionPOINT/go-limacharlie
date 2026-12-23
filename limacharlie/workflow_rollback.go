@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
+	"slices"
+	"strings"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -29,10 +32,15 @@ type WorkflowRollbackResult struct {
 // history entry's executable fields (package, profile, grants, review) with
 // the current record's live controls (wf.LiveControls: pause, limits, queue,
 // source orgs, retention, owner, monitor, approvers). A live control the current record
-// leaves out stays out. The result is checked as a complete policy.
+// leaves out stays out. The result is checked as a complete policy. A field of
+// the current record that this version does not know refuses the rollback: it
+// may be a live control, such as who may decide, that would be lost.
 func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid string) (wf.Object, error) {
 	if entry.Policy == nil || entry.Policy["package_sha256"] != entry.PackageSHA256 || entry.Policy["profile"] != entry.Profile {
 		return nil, ErrWorkflowRequest
+	}
+	if later := workflowLaterPolicyFields(current); len(later) > 0 {
+		return nil, workflowRequestError("the current policy has fields that this version does not know, and a rollback could lose them: %s. Update the SDK first", strings.Join(later, ", "))
 	}
 	out := maps.Clone(entry.Policy)
 	for _, k := range wf.LiveControls {
@@ -49,6 +57,24 @@ func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid
 		return nil, err
 	}
 	return out, nil
+}
+
+// workflowLaterPolicyFields returns the fields of a policy that wf.Policy does
+// not have.
+func workflowLaterPolicyFields(policy wf.Object) []string {
+	known := map[string]bool{}
+	for t, i := reflect.TypeFor[wf.Policy](), 0; i < t.NumField(); i++ {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		known[name] = true
+	}
+	var later []string
+	for name := range policy {
+		if !known[name] {
+			later = append(later, name)
+		}
+	}
+	slices.Sort(later)
+	return later
 }
 
 // WorkflowRollback returns the live policy of workflow to a retained release

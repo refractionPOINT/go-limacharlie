@@ -130,6 +130,14 @@ func TestWorkflowRollbackKeepsTheApprovers(t *testing.T) {
 	policy, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, ""), testOID)
 	require.NoError(t, err)
 	require.NotContains(t, policy, "approvers")
+
+	// A control of a later service is not dropped without a word.
+	for _, extra := range []string{`,"new_field":["ana@provider.example"]`, `,"monitor":{"approvals":true,"new_field":1}`} {
+		_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, extra), testOID)
+		require.ErrorIs(t, err, ErrWorkflowRequest, extra)
+	}
+	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"new_field":1`), testOID)
+	require.ErrorContains(t, err, "new_field")
 }
 
 func TestWorkflowProfileAgents(t *testing.T) {
