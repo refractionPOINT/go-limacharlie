@@ -8,6 +8,19 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed
+
+- `ListRunsRequest.ParentRunID` lists the runs that one run started, and goes with no other filter. A page can be empty and still have a cursor: `WorkflowListRunsPages` follows them. `RunPage.NotKept` counts, for its own page, the child runs whose record is no longer kept. The reason `HISTORY_GONE` means that the list of child runs is no longer available. It can come on a later page: the runs before it are not the whole list then.
+- `ListRunsRequest.Order` sorts the runs that wait for a person by when their wait began: `wait_oldest` or `wait_newest`, both with `State: "needs_person"` and `TopLevel: true`. `Run.WaitingSinceMS` then says since when, and `RunPage.Incomplete` that more runs wait than the service sorts.
+- `StaleReference` of `ActivationStatus`, `FleetActivation` and `Release` names the record that changed since a blocked release was prepared. `DisabledBecause` and `ExpiredAtMS` of the first two say whether somebody turned a policy off or it expired.
+- `Job.EndedMS`. For a request to another service whose outcome is not known, `Job.Address` is the path and query that went out. It needs `workflow.approve`: without it the job has `AddressWithheld`. `AddressOmitted` means that the page was full: read it with `Limit: 1`.
+- `GraphNode.ChildRuns` says how many runs a step started. `RunGraph.Incomplete` means that every count is at least what it says, because the oldest history of the run is no longer kept.
+- `WorkflowGetApproval` says why an approval no longer waits, in `WorkflowError.Reason`: `APPROVAL_DECIDED`, `APPROVAL_EXPIRED`, `RUN_CANCELLED` or `RUN_ENDED`. `denied` without a reason can also be a missing permission.
+
+### Sync: a refused record names its code once
+
+- `SyncPushReport.Summary` no longer repeats the code at the end of the message when it already says `refused (CODE)`.
+
 ### Workflows: every value of an approval
 
 - `WorkflowGetApproval` returns the approval of an action whose `Fields` hold lists or objects, such as an outside request, a change of sensor tags, or a case update with tags. It failed with `invalid_response` before. `ApprovalDetail.Fields` can now have any JSON value, not only texts, numbers, booleans and nil.

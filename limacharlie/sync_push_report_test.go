@@ -1,6 +1,7 @@
 package limacharlie
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -500,6 +501,30 @@ func TestSyncPushReportSummaryIsBounded(t *testing.T) {
 	require.Equal(t, maxSummaryRecords+1, strings.Count(sum, "; ")+1)
 	require.Contains(t, sum, "h/1 refused (INVALID): "+strings.Repeat("y", maxSummaryMessageLen)+"...;")
 	require.Less(t, len(sum), maxSummaryRecords*(maxSummaryMessageLen+64))
+}
+
+func TestSyncPushReportSummaryNamesTheCodeOnce(t *testing.T) {
+	const sentence = "Step `batch` writes the column `note`, which the table `scores` does not have."
+	long := strings.Repeat("y", maxSummaryMessageLen)
+	for sent, want := range map[string]string{
+		sentence + " (REFERENCE_INVALID)": sentence,
+		long + " (REFERENCE_INVALID)":     long,
+		sentence + " (ANOTHER)":           sentence + " (ANOTHER)",
+		"(REFERENCE_INVALID) " + sentence: "(REFERENCE_INVALID) " + sentence,
+		"REFERENCE_INVALID":               "REFERENCE_INVALID",
+	} {
+		body, err := json.Marshal(map[string]any{"error": sent, "error_code": "unprocessable", "reason_code": "REFERENCE_INVALID", "retryable": false})
+		require.NoError(t, err)
+		ms, org := setupMock(t)
+		(&hiveReplyLog{}).install(ms, []string{"cloudsec_query"}, func(string, string, string) (int, string) {
+			return http.StatusUnprocessableEntity, string(body)
+		})
+		cfg := OrgConfig{Version: 3, Hives: orgSyncHives{"cloudsec_query": {"a": SyncHiveData{Data: map[string]any{"v": 1}}}}}
+		_, report, err := org.SyncPushWithReport(cfg, continueOpts("cloudsec_query"))
+		require.NoError(t, err)
+		require.Equal(t, "1 record(s) refused and 0 skipped: cloudsec_query/a refused (REFERENCE_INVALID): "+want, report.Summary())
+		require.Equal(t, sent, report.Refused[0].Error, "the report has the message as the API sent it")
+	}
 }
 
 // A push that stops on another failure after refusing records names both.

@@ -40,7 +40,9 @@ func (org *Organization) {name}(ctx context.Context, in wf.{route['request']}) (
         snapshot = page.SnapshotAt
 '''
         first_only = "in.WaitCounts = false\n" if "wait_counts" in schemas[route["request"]]["properties"] else ""
-        note = "// Only the first page asks for the counts and has them.\n" if first_only else ""
+        note = """// Only the first page asks for the counts and has them. NotKept is about its own page: add up those of all pages.
+// With ParentRunID, the reason HISTORY_GONE can come on a later page: the runs before it are not the whole list then.
+""" if first_only else ""
         out += f"""
 // {name}Pages follows even empty pages until the cursor ends or the budget is exhausted.
 {note}func (org *Organization) {name}Pages(ctx context.Context, in wf.{route['request']}, maxPages int, visit func(*wf.{result}) error) error {{

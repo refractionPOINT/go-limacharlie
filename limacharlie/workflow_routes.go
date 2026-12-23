@@ -535,7 +535,8 @@ func (org *Organization) WorkflowListRuns(ctx context.Context, in wf.ListRunsReq
 }
 
 // WorkflowListRunsPages follows even empty pages until the cursor ends or the budget is exhausted.
-// Only the first page asks for the counts and has them.
+// Only the first page asks for the counts and has them. NotKept is about its own page: add up those of all pages.
+// With ParentRunID, the reason HISTORY_GONE can come on a later page: the runs before it are not the whole list then.
 func (org *Organization) WorkflowListRunsPages(ctx context.Context, in wf.ListRunsRequest, maxPages int, visit func(*wf.RunPage) error) error {
 	if visit == nil {
 		return ErrWorkflowRequest
