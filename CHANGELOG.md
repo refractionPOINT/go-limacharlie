@@ -8,6 +8,14 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: what a run waits for
+
+- `ListRunsRequest.WaitsFor` lists only the runs that wait for a person with one of these: `approval`, `signal`, or `outcome` (of an action that nobody knows). `WaitCounts` adds how many runs wait for each kind, in `RunPage.WaitCounts`. Both need `State: "needs_person"` with `TopLevel: true`. `WorkflowListRunsPages` asks for the counts with the first page only, and only that page has them.
+- `Run.WaitsFor` says what a run waits for. `unknown` stands for an approval or a signal when the service does not know which.
+- `Health.BlockingChild` names the child workflow that keeps the release from running.
+- When a region's service is older than a field of the request, `WorkflowError.Message` says `this region does not support waits_for yet`, with the name of the field.
+- `ListRunsRequest` has a list now, so two of them can no longer be compared with `==`.
+
 ### Workflows: go on after a failed step
 
 A flow can catch a step that failed (`except Failed`). These need a workflow service of generation 3.

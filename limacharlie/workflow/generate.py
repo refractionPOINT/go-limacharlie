@@ -39,16 +39,18 @@ func (org *Organization) {name}(ctx context.Context, in wf.{route['request']}) (
             identity_check = '''if snapshot != "" && snapshot != page.SnapshotAt { return "", &WorkflowError{Code: "invalid_response"} }
         snapshot = page.SnapshotAt
 '''
+        first_only = "in.WaitCounts = false\n" if "wait_counts" in schemas[route["request"]]["properties"] else ""
+        note = "// Only the first page asks for the counts and has them.\n" if first_only else ""
         out += f"""
 // {name}Pages follows even empty pages until the cursor ends or the budget is exhausted.
-func (org *Organization) {name}Pages(ctx context.Context, in wf.{route['request']}, maxPages int, visit func(*wf.{result}) error) error {{
+{note}func (org *Organization) {name}Pages(ctx context.Context, in wf.{route['request']}, maxPages int, visit func(*wf.{result}) error) error {{
     if visit == nil {{ return ErrWorkflowRequest }}
     {identity_decl}
     return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {{
         in.Cursor = cursor
         page, err := org.{name}(ctx, in)
         if err != nil {{ return "", err }}
-        {identity_check}
+        {identity_check}{first_only}
         next := page.Cursor
         return next, visit(page)
     }})

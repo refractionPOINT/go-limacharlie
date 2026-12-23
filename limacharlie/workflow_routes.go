@@ -535,6 +535,7 @@ func (org *Organization) WorkflowListRuns(ctx context.Context, in wf.ListRunsReq
 }
 
 // WorkflowListRunsPages follows even empty pages until the cursor ends or the budget is exhausted.
+// Only the first page asks for the counts and has them.
 func (org *Organization) WorkflowListRunsPages(ctx context.Context, in wf.ListRunsRequest, maxPages int, visit func(*wf.RunPage) error) error {
 	if visit == nil {
 		return ErrWorkflowRequest
@@ -546,6 +547,7 @@ func (org *Organization) WorkflowListRunsPages(ctx context.Context, in wf.ListRu
 		if err != nil {
 			return "", err
 		}
+		in.WaitCounts = false
 
 		next := page.Cursor
 		return next, visit(page)
