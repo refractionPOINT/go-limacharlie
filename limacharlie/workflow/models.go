@@ -1048,6 +1048,7 @@ type AgentAnswer struct {
 	Provider     string      `json:"provider,omitempty"`
 	Model        string      `json:"model,omitempty"`
 	Usage        *AgentUsage `json:"usage,omitempty"`
+	UsageUnknown bool        `json:"usage_unknown,omitempty"`
 }
 type CaughtFailure struct {
 	Step       string `json:"step"`
@@ -1823,13 +1824,15 @@ type RunChange struct {
 	SentMS          uint64        `json:"sent_ms"`
 	Undo            *ChangeUndo   `json:"undo,omitempty"`
 	AIAsks          []string      `json:"ai_asks,omitempty"`
+	HostIsolated    bool          `json:"host_isolated,omitempty"`
 }
 type ChangeCounts struct {
-	Applied     uint64 `json:"applied"`
-	NotApplied  uint64 `json:"not_applied"`
-	Unclear     uint64 `json:"unclear"`
-	InProgress  uint64 `json:"in_progress"`
-	AlreadyDone uint64 `json:"already_done"`
+	Applied       uint64 `json:"applied"`
+	NotApplied    uint64 `json:"not_applied"`
+	Unclear       uint64 `json:"unclear"`
+	InProgress    uint64 `json:"in_progress"`
+	AlreadyDone   uint64 `json:"already_done"`
+	HostsIsolated uint64 `json:"hosts_isolated"`
 }
 type RunChanges struct {
 	Complete bool         `json:"complete"`
@@ -2300,6 +2303,31 @@ type FleetStopResult struct {
 type FleetStops struct {
 	Results []FleetStopResult `json:"results"`
 }
+type StopChange struct {
+	OID      string    `json:"oid"`
+	TopRunID string    `json:"top_run_id"`
+	Change   RunChange `json:"change"`
+	At       string    `json:"at"`
+}
+type StopChangePosition struct {
+	HostIsolated bool   `json:"host_isolated"`
+	OID          string `json:"oid"`
+	At           string `json:"at"`
+}
+type StopChangeCounts struct {
+	OID           string `json:"oid"`
+	Runs          uint64 `json:"runs"`
+	HostsIsolated uint64 `json:"hosts_isolated"`
+	Changes       uint64 `json:"changes"`
+	AtLeast       bool   `json:"at_least,omitempty"`
+	Ending        bool   `json:"ending,omitempty"`
+}
+type StopChangePage struct {
+	Items       []StopChange        `json:"items"`
+	Through     *StopChangePosition `json:"through,omitempty"`
+	Counts      []StopChangeCounts  `json:"counts,omitempty"`
+	MissingOids []string            `json:"missing_oids,omitempty"`
+}
 type PlanActivity struct {
 	Entry          string `json:"entry"`
 	Class          string `json:"class"`
@@ -2662,9 +2690,10 @@ type ListRunsRequest struct {
 	Limit           uint64   `json:"limit,omitempty"`
 }
 type ListRunChangesRequest struct {
-	RunID  string `json:"run_id"`
-	Cursor string `json:"cursor,omitempty"`
-	Limit  uint64 `json:"limit,omitempty"`
+	RunID         string `json:"run_id"`
+	HostsIsolated bool   `json:"hosts_isolated,omitempty"`
+	Cursor        string `json:"cursor,omitempty"`
+	Limit         uint64 `json:"limit,omitempty"`
 }
 type ObserveRunsRequest struct {
 	Workflow      string `json:"workflow"`
@@ -2854,6 +2883,16 @@ type FleetStopRequest struct {
 	Workflow      string   `json:"workflow,omitempty"`
 	Reason        string   `json:"reason"`
 	DryRun        bool     `json:"dry_run,omitempty"`
+}
+type FleetStopChangesRequest struct {
+	Oids          []string            `json:"oids"`
+	StopID        string              `json:"stop_id,omitempty"`
+	Scope         string              `json:"scope,omitempty"`
+	PackageSHA256 string              `json:"package_sha256,omitempty"`
+	Workflow      string              `json:"workflow,omitempty"`
+	After         *StopChangePosition `json:"after,omitempty"`
+	Counts        bool                `json:"counts,omitempty"`
+	Limit         uint64              `json:"limit"`
 }
 type GetRunBudgetRequest struct {
 	Period   string `json:"period"`

@@ -8,6 +8,22 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### New permissions: Workflows in many organizations
+
+- `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`.
+- `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
+
+### Workflows: look at and stop many organizations
+
+These need a workflow service of generation 4. An organization in an older region is unknown with `NOT_SUPPORTED`.
+
+- `WorkflowFleetAttention` and `WorkflowFleetAttentionPages` list the runs that failed, wait for a person or have an unclear outcome, in every organization that you can read. When the region of an organization does not answer, the `Pages` call asks for the page again, and `Unknown` names the organizations that stay silent.
+- `WorkflowFleetStop` ends the runs of a workflow, of one version of it or of everything in many organizations, and refuses new ones until `WorkflowFleetLift`. Both have `DryRun`. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice.
+- A stop takes nothing back: hosts that a workflow isolated stay isolated until someone reconnects them. `WorkflowFleetStopChanges` and `WorkflowFleetStopChangesPages` list what stays behind, the isolated hosts first, before a stop or after it.
+- `RunChange.HostIsolated` marks a host that a run left isolated, `ChangeCounts.HostsIsolated` counts them, and `ListRunChangesRequest.HostsIsolated` lists only these.
+- `WorkflowFleetRequest.Health` adds `LastRunMS`, `LastState` and `OpenAlerts` to each activation. `HealthWithheld` and `HealthUnsupported` say why they are missing. An activation also has `Stop`, `StaleReference`, `DisabledBecause` and `ExpiredAtMS`.
+- `ParseWorkflowPolicy` and `WorkflowRollback` refuse a setting that could never have an effect, and the error says what it needs: reminders, an escalation or an approval channel without approvals, reminder times that do not rise, approvers of an escalation without `approvers`, an entry of `approvers` twice in other letters, AI agents without `limits.ai_tokens`, and `ai_max_budget_usd` and `ai_max_steps`. The service refuses the same ones. A policy that is stored already can still be read.
+
 ### Workflows: find a run by its subject, and see what it changed
 
 These need a workflow service of generation 4. An older region says that it does not support them yet.

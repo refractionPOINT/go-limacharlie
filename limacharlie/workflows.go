@@ -328,6 +328,14 @@ func (a *workflowTokenCache) drop(jwt string) {
 	}
 }
 
+// workflowFleetPermissions is what each fleet operation needs in an org.
+var workflowFleetPermissions = map[string]string{
+	"workflows_fleet":              "workflow_policy.get",
+	"workflows_fleet_attention":    "workflow.run.get",
+	"workflows_fleet_stops":        "workflow.revoke",
+	"workflows_fleet_stop_changes": "workflow.run.get",
+}
+
 // workflowScope returns the token cache and the org scope of an operation. A
 // fleet call spans the user's orgs, so with a user API key its token names no
 // org and the service looks up the user's orgs. That token cannot carry the
@@ -337,11 +345,12 @@ func (a *workflowTokenCache) drop(jwt string) {
 // time, so copying them all would race with it.
 func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, error) {
 	c := org.client
-	if op != "workflows_fleet" || c.options.UID == "" {
+	needed, fleet := workflowFleetPermissions[op]
+	if !fleet || c.options.UID == "" {
 		return &org.workflowAuth, c.options.OID, nil
 	}
 	// An empty list is no limit, as in the token exchange of every other call.
-	if p := c.options.Permissions; len(p) > 0 && !slices.Contains(p, "workflow_policy.get") {
+	if p := c.options.Permissions; len(p) > 0 && !slices.Contains(p, needed) {
 		return nil, "", &WorkflowError{Code: "denied", Status: http.StatusForbidden}
 	}
 	return &org.workflowFleetAuth, "-", nil

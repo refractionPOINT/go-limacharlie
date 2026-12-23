@@ -87,7 +87,7 @@ The page helpers follow opaque cursors through short or empty pages. They
 return an error on cycles, incomplete results or exhaustion of the caller's
 page budget. Each request has a deadline and one attempt, including 401,
 429 and 5xx responses. Two calls repeat reads: `Publish` polls its build
-again, and `WorkflowFleetActivationsPages` asks again for orgs that did not
+again, and the `WorkflowFleet...Pages` calls ask again for orgs that did not
 answer. API-key clients keep a separate Workflows token
 cache. A 401 invalidates the matching token for the next explicit call.
 JWT-only clients must supply a fresh credential when it expires.
@@ -167,6 +167,12 @@ An inconsistent create response leaves the outcome unknown.
 - `WorkflowFleetActivationsPages` lists policy status across your
   organizations. An org whose region did not answer is listed with state
   `unknown` and reason `SITE_UNAVAILABLE`.
+- `WorkflowFleetAttentionPages` lists the runs that need a person across your
+  organizations.
+- `WorkflowFleetStop` and `WorkflowFleetLift` stop a workflow in many
+  organizations and bring it back. Use `DryRun` first, and read the result of
+  each organization. `WorkflowFleetStopChangesPages` lists what a stop leaves
+  behind, such as hosts that stay isolated.
 - `WorkflowListReviewQueuePages` lists releases awaiting review.
 - `WorkflowGetRunGraph`, `WorkflowGetStepIo`, `WorkflowGetPlanView`,
   `WorkflowGetHealth`, `WorkflowListHealthPages` and `WorkflowListQueuePages`

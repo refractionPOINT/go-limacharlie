@@ -11,7 +11,8 @@ import (
 // sent it.
 type WorkflowAnswer struct {
 	// Operation is the operation of the contract, such as "get_replay", or
-	// "workflows_fleet" for WorkflowFleetActivations.
+	// "workflows_fleet" for WorkflowFleetActivations, "workflows_fleet_attention",
+	// "workflows_fleet_stops" and "workflows_fleet_stop_changes" for the others.
 	Operation string
 	// Body is the JSON of the answer. In a page whose rows expire one by one
 	// the expired rows are left out, as in the result of the call.
