@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "bda79e9fb2789790eef1f5ae68b1d132996d92ef97ac5f081cd9614d2532283f", "vectors": "2f63af7bd9be99295c0b69fde585d9b698c85c0170ae0b452eebda8887cc3b61"}
+	hashes := map[string]string{"schema": "7e1ce24d4a6f7f0b93c7660f3ba479156125209c08d8ba189b68fa5885a41401", "vectors": "2f63af7bd9be99295c0b69fde585d9b698c85c0170ae0b452eebda8887cc3b61"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -34,7 +34,8 @@ func TestWorkflowWireParity(t *testing.T) {
 		name := "Workflow" + strings.TrimSuffix(r.Request, "Request")
 		m, ok := typ.MethodByName(name)
 		if r.Path == "" {
-			require.False(t, ok)
+			// The API asks every region these. The SDK has the call to the API.
+			require.True(t, !ok || strings.HasPrefix(m.Type.In(2).Name(), "WorkflowFleet"), name)
 			continue
 		}
 		count++

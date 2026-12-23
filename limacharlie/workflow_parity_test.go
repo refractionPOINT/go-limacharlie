@@ -29,7 +29,7 @@ func TestWorkflowPolicyParity(t *testing.T) {
 		`"identity":"hive://secret/key","max_active":1000,"owner":"ops","operations":["sensor.get@1"]`,
 		`"inspect_seconds":60,"inspect_fields":["input.items.0.state"],"capture":{"fields":["input.value"],"retention_seconds":60,"required":false}`,
 		`"http_hosts":["example.test"],"connections":{"conn":{"host":"example.test","kind":"bearer","header":"","secret":"hive://secret/key"}}`,
-		`"extensions":["Case/Set.status"],"ai_agents":["agent"],"ai_max_budget_usd":0.01,"ai_max_steps":1,"private_actions":["isolate"]`,
+		`"extensions":["Case/Set.status"],"ai_agents":["agent"],"limits":{"ai_tokens":1},"private_actions":["isolate"]`,
 		`"monitor":{"failures":false,"slow_seconds":1},"require_review":false,"max_starts_per_hour":10000`,
 	} {
 		raw := policy(fields)
@@ -145,9 +145,10 @@ func TestWorkflowPolicyControls(t *testing.T) {
 		`,"monitor":{"approval_channel":"leads"}`:                                                                              false,
 		`,"monitor":{"approvals":true,"approval_channel":"leads","approval_reminders_seconds":[600,3600]}`:                     true,
 		`,"monitor":{"approvals":true,"approval_reminders_seconds":[3600,600]}`:                                                false,
-		`,"monitor":{"approvals":true,"approval_escalation":{"after_seconds":3600,"channel":"leads","approvers":["key:k-1"]}}`: true,
-		`,"monitor":{"approvals":true,"approval_escalation":{"after_seconds":3600}}`:                                           false,
-		`,"approvers":["ana@provider.example","key:k-1"]`:                                                                      true,
+		`,"monitor":{"approvals":true,"approval_escalation":{"after_seconds":3600,"channel":"leads","approvers":["key:k-1"]}}`: false,
+		`,"approvers":["ana@provider.example"],"monitor":{"approvals":true,"approval_escalation":{"after_seconds":3600,"channel":"leads","approvers":["key:k-1"]}}`: true,
+		`,"monitor":{"approvals":true,"approval_escalation":{"after_seconds":3600}}`:                                                                                false,
+		`,"approvers":["ana@provider.example","key:k-1"]`:                                                                                                           true,
 		`,"approvers":["ana"]`: false,
 		`,"approvers":[]`:      false,
 
@@ -156,7 +157,7 @@ func TestWorkflowPolicyControls(t *testing.T) {
 		`,"ai_agents":["a/b"],"limits":{"ai_tokens":200000}`:                     false,
 		`,"ai_agents":[],"limits":{"ai_tokens":200000}`:                          false,
 		`,"ai_agents":["triage"],"ai_max_steps":1,"limits":{"ai_tokens":200000}`: false,
-		`,"ai_agents":["triage"],"ai_max_steps":1,"ai_max_budget_usd":1`:         true,
+		`,"ai_agents":["triage"],"ai_max_steps":1,"ai_max_budget_usd":1`:         false,
 		`,"ai_max_steps":1,"ai_max_budget_usd":1,"limits":{"ai_tokens":200000}`:  false,
 
 		`,"max_active":50000`:            true,
@@ -197,6 +198,55 @@ func TestWorkflowPolicyControls(t *testing.T) {
 	raw, err = json.Marshal(absent)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "max_start_delay_seconds")
+}
+
+//go:embed tests/workflow/policy_settings.json
+var workflowSettingCases []byte
+
+// policy_settings.json is the same file in the Python SDK, and the service
+// gives the same answers to it.
+func TestWorkflowPolicySettingsWithoutEffect(t *testing.T) {
+	require.Equal(t, "24e99ad659c5f1d341e199207a355c67b8f9befd9869d1e7a88de4cc3d3774eb", wf.Hash(workflowSettingCases), "a change belongs in the other copy too")
+	var cases struct {
+		Accepted, Refused []struct {
+			Name, Says string
+			Policy     Dict
+		}
+	}
+	require.NoError(t, json.Unmarshal(workflowSettingCases, &cases))
+	require.Len(t, cases.Accepted, 17)
+	require.Len(t, cases.Refused, 52)
+	parse := func(policy Dict) error {
+		policy["version"], policy["package_sha256"], policy["profile"], policy["profile_sha256"] = 3, oldArtifact, "default", newArtifact
+		raw, err := json.Marshal(policy)
+		require.NoError(t, err)
+		_, err = ParseWorkflowPolicy(raw, testOID)
+		return err
+	}
+	for _, c := range cases.Accepted {
+		require.NoError(t, parse(c.Policy), c.Name)
+	}
+	for _, c := range cases.Refused {
+		err := parse(c.Policy)
+		require.ErrorIs(t, err, ErrWorkflowRequest, c.Name)
+		require.ErrorContains(t, err, c.Says, c.Name)
+	}
+}
+
+// A record from before a rule can still be read, and is refused when it is written.
+func TestWorkflowPolicyOfBeforeARuleIsReadable(t *testing.T) {
+	stored := Dict{"version": 3, "package_sha256": oldArtifact, "profile": "default", "profile_sha256": newArtifact,
+		"ai_agents": []string{"triage"}, "ai_max_steps": 1, "ai_max_budget_usd": 1, "monitor": Dict{"failures": true, "approval_channel": "leads"}}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		return workflowResponse(200, Dict{"data": stored, "sys_mtd": readSysMtd("etag-1", "v1"), "usr_mtd": Dict{"enabled": true}})
+	})
+	got, err := org.WorkflowGetPolicy("contain")
+	require.NoError(t, err)
+	require.Equal(t, "leads", got.Data.Monitor.ApprovalChannel)
+	raw, err := json.Marshal(stored)
+	require.NoError(t, err)
+	_, err = ParseWorkflowPolicy(raw, testOID)
+	require.ErrorContains(t, err, "monitor.approval_channel needs")
 }
 
 // Reading a connection record and writing it back keeps every field of it.

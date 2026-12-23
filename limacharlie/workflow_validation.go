@@ -150,3 +150,93 @@ func workflowSettings(p wf.Policy, obj wf.Object) bool {
 	}
 	return p.Capture == nil || len(p.Capture.Fields) > 0 && workflowListValid(p.Capture.Fields, 256, workflowCaptureField) && p.Capture.RetentionSeconds >= 60 && p.Capture.RetentionSeconds <= 2592000
 }
+
+// workflowApprover is an entry of approvers as the service compares it: the
+// case of the letters a-z in an address does not count.
+func workflowApprover(entry string) string {
+	if strings.HasPrefix(entry, "key:") {
+		return entry
+	}
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, entry)
+}
+
+func workflowOnce(field string, entries []string, key func(string) string) error {
+	seen := map[string]int{}
+	for i, entry := range entries {
+		if first, repeated := seen[key(entry)]; repeated {
+			return workflowRequestError("%s[%d] repeats %s[%d]", field, i, field, first)
+		}
+		seen[key(entry)] = i
+	}
+	return nil
+}
+
+// workflowEffectiveSettings refuses the settings of a policy to write that
+// could never have an effect, as the service does, and says what they need. The
+// policy fits its schema. tests/workflow/policy_settings.json has the cases.
+func workflowEffectiveSettings(p wf.Policy) error {
+	const later = "monitor.approval_escalation.approvers"
+	if m := p.Monitor; m != nil {
+		if !m.Failures && !m.Approvals && len(m.Questions) == 0 && m.SilenceSeconds == 0 && m.SlowSeconds == 0 && m.VolumePerHour == 0 &&
+			m.BacklogRuns == 0 && m.QueueDepth == 0 && m.LagSeconds == 0 {
+			return workflowRequestError("monitor must turn on at least one of failures, approvals, questions, silence_seconds, slow_seconds, volume_per_hour, backlog_runs, queue_depth or lag_seconds (omit monitor for none)")
+		}
+		if m.ApprovalChannel != "" && !m.Approvals && len(m.Questions) == 0 {
+			return workflowRequestError("monitor.approval_channel needs monitor.approvals or monitor.questions, whose messages it takes")
+		}
+		if len(m.ApprovalRemindersSeconds) > 0 && !m.Approvals {
+			return workflowRequestError("monitor.approval_reminders_seconds needs monitor.approvals: true, the message that it repeats")
+		}
+		for i := 1; i < len(m.ApprovalRemindersSeconds); i++ {
+			if m.ApprovalRemindersSeconds[i] <= m.ApprovalRemindersSeconds[i-1] {
+				return workflowRequestError("monitor.approval_reminders_seconds[%d] must be more than the entry before it: each counts from when the approval was asked for", i)
+			}
+		}
+		if e := m.ApprovalEscalation; e != nil {
+			if !m.Approvals {
+				return workflowRequestError("monitor.approval_escalation needs monitor.approvals: true")
+			}
+			if err := workflowOnce(later, e.Approvers, workflowApprover); err != nil {
+				return err
+			}
+			if len(e.Approvers) > 0 && len(p.Approvers) == 0 {
+				return workflowRequestError("%s needs approvers: without that list everybody who holds workflow.approve may decide from the start", later)
+			}
+		}
+	}
+	if err := workflowOnce("approvers", p.Approvers, workflowApprover); err != nil {
+		return err
+	}
+	if p.AIMaxBudgetUsd != 0 {
+		return workflowRequestError("ai_max_budget_usd is not supported: most AI providers do not report a price; bound the AI agents of a workflow with limits.ai_tokens")
+	}
+	if p.AIMaxSteps != 0 {
+		return workflowRequestError("ai_max_steps is not supported: bound the AI agents of a workflow with limits.ai_tokens")
+	}
+	if p.AIAgents == nil {
+		return nil
+	}
+	if len(p.AIAgents) == 0 {
+		return workflowRequestError("ai_agents must hold from 1 to 16 entries (omit it for none)")
+	}
+	if len(p.AIAgents) > 16 {
+		return workflowRequestError("ai_agents must hold at most 16 entries")
+	}
+	for i, name := range p.AIAgents {
+		if !workflowAgentName(name) {
+			return workflowRequestError("ai_agents[%d] must be the name of an ai_agent record: 1 to 256 bytes without a slash or a control character", i)
+		}
+	}
+	if err := workflowOnce("ai_agents", p.AIAgents, strings.Clone); err != nil {
+		return err
+	}
+	if p.Limits == nil || p.Limits.AITokens == 0 {
+		return workflowRequestError("limits.ai_tokens is required with ai_agents: how many tokens one run may use")
+	}
+	return nil
+}

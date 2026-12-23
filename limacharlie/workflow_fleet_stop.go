@@ -1,0 +1,566 @@
+package limacharlie
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+)
+
+// WorkflowFleetMaxRows is the most rows of a page of WorkflowFleetAttention
+// and WorkflowFleetStopChanges.
+const WorkflowFleetMaxRows = 500
+
+// WorkflowFleetUnknownOrg is an org without an answer for a page. Its rows and
+// numbers are missing there, which does not mean that there are none.
+type WorkflowFleetUnknownOrg struct {
+	OID  string `json:"oid"`
+	Name string `json:"name,omitempty"`
+	// Reason is SITE_UNAVAILABLE when the same request can get an answer
+	// later. With NOT_SUPPORTED or ORG_NOT_IN_REGION it does not help.
+	Reason string `json:"reason"`
+}
+
+// WorkflowFleetAttentionRequest selects the runs that need a person. Every
+// field is optional. Without OIDs or GroupID it is about every org the caller
+// can see; orgs where the caller lacks workflow.run.get are left out.
+type WorkflowFleetAttentionRequest struct {
+	// Kinds are any of failed, waiting (for an approval or an answer) and
+	// unclear (a change whose outcome a person must settle). None is all.
+	Kinds []string `json:"kinds,omitempty"`
+	// Workflow keeps only this workflow.
+	Workflow string `json:"workflow,omitempty"`
+	// SinceMS is since when to list failed runs; 0 is the last 24 hours. What
+	// waits or is unclear is listed however old it is.
+	SinceMS uint64   `json:"since_ms,omitempty"`
+	GroupID string   `json:"group_id,omitempty"`
+	OIDs    []string `json:"oids,omitempty"`
+	// Cursor is the previous page's Cursor. Send the other fields unchanged,
+	// also a SinceMS of 0: the cursor keeps the time of the first page.
+	Cursor string `json:"cursor,omitempty"`
+	// Limit is the number of rows per page, up to WorkflowFleetMaxRows.
+	Limit int `json:"limit,omitempty"`
+}
+
+// WorkflowFleetAttentionItem is a run that needs a person.
+type WorkflowFleetAttentionItem struct {
+	Name string `json:"name,omitempty"`
+	wf.AttentionItem
+}
+
+// WorkflowFleetAttentionOrg has the numbers of an org, for all kinds.
+type WorkflowFleetAttentionOrg struct {
+	Name string `json:"name,omitempty"`
+	wf.AttentionCounts
+}
+
+// WorkflowFleetAttentionTotals are the sums over the orgs that answered. With
+// AtLeast there are more than were counted.
+type WorkflowFleetAttentionTotals struct {
+	Failed  uint64 `json:"failed"`
+	Waiting uint64 `json:"waiting"`
+	Unclear uint64 `json:"unclear"`
+	AtLeast bool   `json:"at_least"`
+}
+
+// WorkflowFleetAttentionPage lists one kind after the other, each with the
+// newest first. A page may hold no items and still carry a Cursor.
+type WorkflowFleetAttentionPage struct {
+	// Totals and Orgs come with the first page only.
+	Totals  *WorkflowFleetAttentionTotals `json:"totals,omitempty"`
+	Orgs    []WorkflowFleetAttentionOrg   `json:"orgs,omitempty"`
+	Items   []WorkflowFleetAttentionItem  `json:"items"`
+	Unknown []WorkflowFleetUnknownOrg     `json:"unknown"`
+	SinceMS uint64                        `json:"since_ms"`
+	// AsOfMS is when the first page was read. What came later may be missing.
+	AsOfMS uint64 `json:"as_of_ms"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// WorkflowFleetTarget is what a stop is about: exactly one of the three.
+type WorkflowFleetTarget struct {
+	// PackageSHA256 is one version: every workflow made from this package.
+	PackageSHA256 string
+	// Workflow is all versions of this workflow.
+	Workflow string
+	// Everything is every workflow.
+	Everything bool
+}
+
+// WorkflowFleetStopRequest stops a target in many orgs.
+type WorkflowFleetStopRequest struct {
+	// StopID is a UUID that the caller chooses for a new stop. Sending the
+	// same request with it again does nothing twice, and it lifts the stop.
+	StopID string
+	Target WorkflowFleetTarget
+	// Reason is one line of 1 to 1000 bytes. Everybody who can see the status
+	// of the workflow sees it.
+	Reason string
+	// GroupID or OIDs is needed. An org that joins the group later is not
+	// covered.
+	GroupID string
+	OIDs    []string
+	// DryRun changes nothing. Each result is what it would be, and Runs is how
+	// many runs would end.
+	DryRun bool
+	// Cursor is the previous answer's Cursor. Nothing was done yet in the orgs
+	// that follow it. Send the other fields unchanged.
+	Cursor string
+	// Limit is the number of orgs per call, up to WorkflowFleetMaxLimit.
+	Limit int
+}
+
+// WorkflowFleetLiftRequest lifts one stop in many orgs. The fields are those
+// of WorkflowFleetStopRequest.
+type WorkflowFleetLiftRequest struct {
+	StopID  string
+	Reason  string
+	GroupID string
+	OIDs    []string
+	DryRun  bool
+	Cursor  string
+	Limit   int
+}
+
+// WorkflowFleetStopResult is what a stop or a lift did in one org.
+//
+// Result of a stop is stopped, already_stopped (Stop says which stop holds,
+// and only its StopID lifts it), lifted (this StopID was used and lifted
+// before: take a new one), not_allowed or unknown. Result of a lift is lifted,
+// not_stopped, other_stop (another stop still holds), not_allowed or unknown.
+type WorkflowFleetStopResult struct {
+	Name string `json:"name,omitempty"`
+	wf.FleetStopResult
+}
+
+// MaybeDone reports whether nobody knows what became of the request in the
+// org. Send the same request again: nothing is done twice. An unknown result
+// with another reason was not done, and the same request does not help.
+func (r WorkflowFleetStopResult) MaybeDone() bool {
+	return r.Result == "unknown" && (r.Reason == "" || r.Reason == "SITE_UNAVAILABLE")
+}
+
+// WorkflowFleetStopPage has one result for each org, by org ID.
+type WorkflowFleetStopPage struct {
+	StopID  string                    `json:"stop_id"`
+	Results []WorkflowFleetStopResult `json:"results"`
+	Cursor  string                    `json:"cursor,omitempty"`
+}
+
+// WorkflowFleetStopChangesRequest asks what a stop leaves behind: one that was
+// made (StopID) or one that was not (Target), never both.
+type WorkflowFleetStopChangesRequest struct {
+	StopID string
+	Target WorkflowFleetTarget
+	// GroupID or OIDs is needed.
+	GroupID string
+	OIDs    []string
+	// Cursor is the previous page's Cursor. Send the other fields unchanged.
+	Cursor string
+	// Limit is the number of rows per page, up to WorkflowFleetMaxRows.
+	Limit int
+}
+
+// WorkflowFleetStopChange is a change that a stop does not take back.
+// Change.HostIsolated says that the host stays isolated until someone
+// reconnects it.
+type WorkflowFleetStopChange struct {
+	OID  string `json:"oid"`
+	Name string `json:"name,omitempty"`
+	// TopRunID is the run to open.
+	TopRunID string       `json:"top_run_id"`
+	Change   wf.RunChange `json:"change"`
+}
+
+// WorkflowFleetStopChangeOrg has the numbers of an org.
+type WorkflowFleetStopChangeOrg struct {
+	Name string `json:"name,omitempty"`
+	wf.StopChangeCounts
+}
+
+// WorkflowFleetStopChangeTotals are the sums over the orgs that answered. With
+// AtLeast there are more than were counted. With Ending the stop is still
+// ending runs: ask again.
+type WorkflowFleetStopChangeTotals struct {
+	Runs          uint64 `json:"runs"`
+	HostsIsolated uint64 `json:"hosts_isolated"`
+	Changes       uint64 `json:"changes"`
+	AtLeast       bool   `json:"at_least"`
+	Ending        bool   `json:"ending"`
+}
+
+// WorkflowFleetStopChangesPage lists the hosts that stay isolated in all orgs
+// first, then every other change. A page may hold no items and still carry a
+// Cursor. Hosts can be isolated in the orgs of Unknown and NotAllowed too: only
+// when both are empty is the list about all of the orgs.
+type WorkflowFleetStopChangesPage struct {
+	// Totals, Orgs and NotAllowed come with the first page only.
+	Totals *WorkflowFleetStopChangeTotals `json:"totals,omitempty"`
+	Orgs   []WorkflowFleetStopChangeOrg   `json:"orgs,omitempty"`
+	// NotAllowed are the orgs where the caller lacks workflow.run.get.
+	NotAllowed []string                  `json:"not_allowed,omitempty"`
+	Items      []WorkflowFleetStopChange `json:"items"`
+	Unknown    []WorkflowFleetUnknownOrg `json:"unknown"`
+	Cursor     string                    `json:"cursor,omitempty"`
+}
+
+var workflowAttentionKinds = []string{"failed", "waiting", "unclear"}
+
+// workflowFleetSelection checks the fields that every fleet request has.
+func workflowFleetSelection(groupID string, oids []string, cursor string, limit, maxLimit int, needed bool) error {
+	if needed && groupID == "" && len(oids) == 0 {
+		return workflowRequestError("name the organizations: GroupID, OIDs or both")
+	}
+	if limit < 0 || limit > maxLimit {
+		return workflowRequestError("Limit is 1 to %d", maxLimit)
+	}
+	if !(WorkflowFleetRequest{GroupID: groupID, OIDs: oids, Cursor: cursor}).valid() {
+		return workflowRequestError("GroupID and OIDs hold at most %d IDs, each once, and Cursor is that of the previous page", WorkflowFleetMaxOIDs)
+	}
+	return nil
+}
+
+// fields returns the target as the fields of a request.
+func (t WorkflowFleetTarget) fields() (Dict, error) {
+	switch {
+	case t.PackageSHA256 != "" && t.Workflow == "" && !t.Everything && workflowSHA256Re.MatchString(t.PackageSHA256):
+		return Dict{"package_sha256": t.PackageSHA256}, nil
+	case t.Workflow != "" && t.PackageSHA256 == "" && !t.Everything && ValidWorkflowName(t.Workflow):
+		return Dict{"workflow": t.Workflow}, nil
+	case t.Everything && t.PackageSHA256 == "" && t.Workflow == "":
+		return Dict{"scope": "everything"}, nil
+	}
+	return nil, workflowRequestError("Target is exactly one of PackageSHA256, Workflow and Everything")
+}
+
+func workflowFleetBody(body Dict, groupID string, oids []string, cursor string, limit int) Dict {
+	if groupID != "" {
+		body["group_id"] = groupID
+	}
+	if len(oids) > 0 {
+		body["oids"] = oids
+	}
+	if cursor != "" {
+		body["cursor"] = cursor
+	}
+	if limit > 0 {
+		body["limit"] = limit
+	}
+	return body
+}
+
+// workflowFleetPost sends a fleet request once and reads the answer. valid
+// checks it against the request, with the answer as it came.
+func workflowFleetPost[P any](ctx context.Context, org *Organization, op, path string, body any, write bool, valid func(*P, wf.Object) bool) (*P, error) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, ErrWorkflowRequest
+	}
+	raw, err = org.workflowHTTP(ctx, op, "POST", "workflows-fleet/"+path, raw, nil, 8<<20, write, 200)
+	if err != nil {
+		return nil, err
+	}
+	var page P
+	unknown, err := workflowReplyDecodeUnknown(raw, &page)
+	if err == nil {
+		parsed, _ := wf.Parse(raw)
+		if answer, ok := parsed.(wf.Object); ok && valid(&page, answer) {
+			workflowAnswered(ctx, op, raw, unknown)
+			return &page, nil
+		}
+	}
+	return nil, &WorkflowError{Code: "invalid_response", Status: 200, Unknown: write}
+}
+
+// workflowFleetRows holds the rows of an answer to a model of the contract,
+// without the org name that the API adds.
+func workflowFleetRows(rows any, model string) bool {
+	list, ok := rows.([]any)
+	for _, x := range list {
+		row, isObject := x.(wf.Object)
+		if !isObject {
+			return false
+		}
+		named := make(wf.Object, len(row))
+		for k, v := range row {
+			if k != "name" {
+				named[k] = v
+			}
+		}
+		if !workflowFleetModel(named, model) {
+			return false
+		}
+	}
+	return ok
+}
+
+func workflowFleetModel(v any, model string) bool {
+	raw, err := wf.Canonical(v)
+	if err != nil {
+		return false
+	}
+	_, _, err = wf.ProjectAnswer(model, raw)
+	return err == nil
+}
+
+func workflowFleetHas(v any, names ...string) bool {
+	object, ok := v.(wf.Object)
+	return ok && !slices.ContainsFunc(names, func(name string) bool { return object[name] == nil })
+}
+
+// workflowFleetOrgs reports whether every org is valid and was asked for.
+func workflowFleetOrgs(groupID string, asked []string, oids ...string) bool {
+	requested := make(map[string]bool, len(asked))
+	for _, oid := range asked {
+		requested[oid] = true
+	}
+	return !slices.ContainsFunc(oids, func(oid string) bool {
+		return !ValidWorkflowOID(oid) || groupID == "" && len(asked) > 0 && !requested[oid]
+	})
+}
+
+func workflowFleetNext(cursor, sent string) bool {
+	return cursor == "" || validFleetCursor(cursor) && cursor != sent
+}
+
+func workflowFleetUnknown(rows []WorkflowFleetUnknownOrg) (oids []string, ok bool) {
+	for _, row := range rows {
+		if !workflowCodeRe.MatchString(row.Reason) {
+			return nil, false
+		}
+		oids = append(oids, row.OID)
+	}
+	return oids, rows != nil
+}
+
+// WorkflowFleetAttention sends POST /workflows-fleet/attention once: the runs
+// that failed, wait for a person or have an unclear outcome, in many orgs.
+// Requires workflow.run.get in each. As with WorkflowFleetActivations, the
+// organization only supplies the credentials.
+func (org *Organization) WorkflowFleetAttention(ctx context.Context, in WorkflowFleetAttentionRequest) (*WorkflowFleetAttentionPage, error) {
+	if err := workflowFleetSelection(in.GroupID, in.OIDs, in.Cursor, in.Limit, WorkflowFleetMaxRows, false); err != nil {
+		return nil, err
+	}
+	if in.Workflow != "" && !ValidWorkflowName(in.Workflow) {
+		return nil, workflowRequestError("Workflow is not a workflow name")
+	}
+	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), func(s string) bool { return slices.Contains(workflowAttentionKinds, s) }) {
+		return nil, workflowRequestError("Kinds are failed, waiting and unclear, each at most once")
+	}
+	if in.SinceMS > 1<<53-1 {
+		return nil, workflowRequestError("SinceMS is a time in milliseconds since 1970")
+	}
+	return workflowFleetPost(ctx, org, "workflows_fleet_attention", "attention", in, false, func(p *WorkflowFleetAttentionPage, answer wf.Object) bool {
+		oids, ok := workflowFleetUnknown(p.Unknown)
+		first := in.Cursor == ""
+		if !ok || !workflowFleetRows(answer["items"], "AttentionItem") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
+			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) ||
+			first && !workflowFleetHas(answer["totals"], append([]string{"at_least"}, workflowAttentionKinds...)...) ||
+			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
+			return false
+		}
+		for i, row := range p.Items {
+			if len(in.Kinds) > 0 && !slices.Contains(in.Kinds, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow ||
+				!slices.Contains(workflowAttentionKinds, row.Kind) || i > 0 && compareWorkflowAttention(p.Items[i-1], row) >= 0 {
+				return false
+			}
+			oids = append(oids, row.OID)
+		}
+		for _, row := range p.Orgs {
+			oids = append(oids, row.OID)
+		}
+		return workflowFleetOrgs(in.GroupID, in.OIDs, oids...)
+	})
+}
+
+// compareWorkflowAttention is the order of the rows: by kind, the newest first.
+func compareWorkflowAttention(a, b WorkflowFleetAttentionItem) int {
+	return cmp.Or(cmp.Compare(slices.Index(workflowAttentionKinds, a.Kind), slices.Index(workflowAttentionKinds, b.Kind)),
+		cmp.Compare(b.AtMS, a.AtMS), cmp.Compare(a.OID, b.OID), cmp.Compare(a.RunID, b.RunID))
+}
+
+// WorkflowFleetStop sends POST /workflows-fleet/stops once: it ends the open
+// runs of the target in many orgs and refuses new ones until WorkflowFleetLift.
+// Requires workflow.revoke in each.
+//
+// A stop takes nothing back: what a workflow already did stays done, and hosts
+// that it isolated stay isolated until someone reconnects them.
+// WorkflowFleetStopChanges lists that, before the stop and after it.
+//
+// The call is not all or nothing: read every result, and follow the Cursor.
+// After a WorkflowError with Unknown, and for a result with MaybeDone, send the
+// same request again.
+func (org *Organization) WorkflowFleetStop(ctx context.Context, in WorkflowFleetStopRequest) (*WorkflowFleetStopPage, error) {
+	body, err := in.Target.fields()
+	if err != nil {
+		return nil, err
+	}
+	body["action"] = "stop"
+	return org.workflowFleetStops(ctx, body, in)
+}
+
+// WorkflowFleetLift sends POST /workflows-fleet/stops once: it lifts the stop
+// with this StopID in many orgs, and no other. New runs start at once, on the
+// same release. Runs that the stop ended do not come back. Requires
+// workflow.revoke in each org. Read the results as for WorkflowFleetStop.
+func (org *Organization) WorkflowFleetLift(ctx context.Context, in WorkflowFleetLiftRequest) (*WorkflowFleetStopPage, error) {
+	return org.workflowFleetStops(ctx, Dict{"action": "lift"}, WorkflowFleetStopRequest{
+		StopID: in.StopID, Reason: in.Reason, GroupID: in.GroupID, OIDs: in.OIDs, DryRun: in.DryRun, Cursor: in.Cursor, Limit: in.Limit,
+	})
+}
+
+func (org *Organization) workflowFleetStops(ctx context.Context, body Dict, in WorkflowFleetStopRequest) (*WorkflowFleetStopPage, error) {
+	if err := workflowFleetSelection(in.GroupID, in.OIDs, in.Cursor, in.Limit, WorkflowFleetMaxLimit, true); err != nil {
+		return nil, err
+	}
+	if !ValidWorkflowOID(in.StopID) {
+		return nil, workflowRequestError("StopID is a UUID in lowercase")
+	}
+	if reason, err := json.Marshal(in.Reason); err != nil || wf.Validate("stop_reason", reason) != nil {
+		return nil, workflowRequestError("Reason is one line of 1 to 1000 bytes")
+	}
+	body["stop_id"], body["reason"] = in.StopID, in.Reason
+	if in.DryRun {
+		body["dry_run"] = true
+	}
+	workflowFleetBody(body, in.GroupID, in.OIDs, in.Cursor, in.Limit)
+	return workflowFleetPost(ctx, org, "workflows_fleet_stops", "stops", body, !in.DryRun, func(p *WorkflowFleetStopPage, answer wf.Object) bool {
+		if p.StopID != in.StopID || !workflowFleetRows(answer["results"], "FleetStopResult") || !workflowFleetNext(p.Cursor, in.Cursor) {
+			return false
+		}
+		oids := make([]string, len(p.Results))
+		for i, row := range p.Results {
+			oids[i] = row.OID
+			if i > 0 && oids[i-1] >= row.OID {
+				return false
+			}
+		}
+		return workflowFleetOrgs(in.GroupID, in.OIDs, oids...)
+	})
+}
+
+// WorkflowFleetStopChanges sends POST /workflows-fleet/stop-changes once: what
+// a stop leaves behind in many orgs. With StopID it is what the runs changed
+// that the stop ended, also after its lift. With Target it is what the open
+// runs changed so far that such a stop would end now. Requires
+// workflow.run.get in each org, and workflow.approve to see the targets. A
+// client with ClientOptions.UID that limits its Permissions needs both there.
+func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in WorkflowFleetStopChangesRequest) (*WorkflowFleetStopChangesPage, error) {
+	if err := workflowFleetSelection(in.GroupID, in.OIDs, in.Cursor, in.Limit, WorkflowFleetMaxRows, true); err != nil {
+		return nil, err
+	}
+	body := Dict{"stop_id": in.StopID}
+	if in.StopID == "" {
+		var err error
+		if body, err = in.Target.fields(); err != nil {
+			return nil, err
+		}
+	} else if !ValidWorkflowOID(in.StopID) || in.Target != (WorkflowFleetTarget{}) {
+		return nil, workflowRequestError("give StopID, a UUID in lowercase, for a stop that was made, or Target, not both")
+	}
+	workflowFleetBody(body, in.GroupID, in.OIDs, in.Cursor, in.Limit)
+	return workflowFleetPost(ctx, org, "workflows_fleet_stop_changes", "stop-changes", body, false, func(p *WorkflowFleetStopChangesPage, answer wf.Object) bool {
+		oids, ok := workflowFleetUnknown(p.Unknown)
+		rows, isList := answer["items"].([]any)
+		first := in.Cursor == ""
+		if !ok || !isList || len(rows) > cmp.Or(in.Limit, WorkflowFleetMaxRows) || !workflowFleetNext(p.Cursor, in.Cursor) ||
+			first && (!workflowFleetHas(answer["totals"], "runs", "hosts_isolated", "changes", "at_least", "ending") || p.NotAllowed == nil) ||
+			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "StopChangeCounts") {
+			return false
+		}
+		for i, row := range p.Items {
+			if !workflowFleetModel(rows[i].(wf.Object)["change"], "RunChange") || !workflowSHA256Re.MatchString(row.TopRunID) {
+				return false
+			}
+			// The isolated hosts of all orgs come first.
+			if i > 0 {
+				before := p.Items[i-1]
+				if before.Change.HostIsolated == row.Change.HostIsolated && before.OID > row.OID || !before.Change.HostIsolated && row.Change.HostIsolated {
+					return false
+				}
+			}
+			oids = append(oids, row.OID)
+		}
+		for _, row := range p.Orgs {
+			oids = append(oids, row.OID)
+		}
+		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+	})
+}
+
+// workflowFleetPageWaits is how long to wait before each new request for a page
+// that misses the rows of an org whose region did not answer.
+var workflowFleetPageWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// workflowFleetPages follows the cursor. The page after one with a silent org
+// starts after the rows of that org, so the same page is asked for again
+// first. An org that stays silent is waited for once in a walk.
+func workflowFleetPages[P any](ctx context.Context, maxPages int, cursor string, ask func(cursor string) (*P, error), read func(*P) (string, []WorkflowFleetUnknownOrg), visit func(*P) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	givenUp := map[string]bool{}
+	silent := func(page *P) (oids []string) {
+		_, unknown := read(page)
+		for _, row := range unknown {
+			if row.Reason == "SITE_UNAVAILABLE" && !givenUp[row.OID] {
+				oids = append(oids, row.OID)
+			}
+		}
+		return oids
+	}
+	return workflowPages(maxPages, cursor, func(cursor string) (string, error) {
+		page, err := ask(cursor)
+		if err != nil {
+			return "", err
+		}
+		for _, wait := range workflowFleetPageWaits {
+			if len(silent(page)) == 0 {
+				break
+			}
+			if waitForRetry(ctx, wait) != nil {
+				break // visit gets the page that is there
+			}
+			again, err := ask(cursor)
+			if err != nil {
+				break // the page that is there says what is missing
+			}
+			if len(silent(again)) <= len(silent(page)) {
+				page = again
+			}
+		}
+		for _, oid := range silent(page) {
+			givenUp[oid] = true
+		}
+		next, _ := read(page)
+		return next, visit(page)
+	})
+}
+
+// WorkflowFleetAttentionPages follows the cursor of WorkflowFleetAttention
+// until the last page. visit gets at most maxPages pages; when more remain, the
+// call returns ErrWorkflowIncomplete and the last visited page's Cursor resumes
+// the walk.
+//
+// When the region of an org does not answer, the page is asked for again after
+// 1, 2 and 4 seconds. An org that stays silent is in Unknown of that page and
+// can answer on the next: add up Unknown over all pages before you call the
+// list complete.
+func (org *Organization) WorkflowFleetAttentionPages(ctx context.Context, in WorkflowFleetAttentionRequest, maxPages int, visit func(*WorkflowFleetAttentionPage) error) error {
+	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetAttentionPage, error) {
+		in.Cursor = cursor
+		return org.WorkflowFleetAttention(ctx, in)
+	}, func(p *WorkflowFleetAttentionPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+}
+
+// WorkflowFleetStopChangesPages follows the cursor of WorkflowFleetStopChanges
+// until the last page, as WorkflowFleetAttentionPages does.
+func (org *Organization) WorkflowFleetStopChangesPages(ctx context.Context, in WorkflowFleetStopChangesRequest, maxPages int, visit func(*WorkflowFleetStopChangesPage) error) error {
+	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopChangesPage, error) {
+		in.Cursor = cursor
+		return org.WorkflowFleetStopChanges(ctx, in)
+	}, func(p *WorkflowFleetStopChangesPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+}

@@ -144,7 +144,22 @@ func workflowPolicyRefs(p wf.Object, oid string) bool {
 	return true
 }
 
+// ParseWorkflowPolicy checks a complete policy to write, with the constraints
+// of the service. A setting that could never have an effect is refused too, and
+// the error says what it needs. One that is stored already can be older than
+// that rule: WorkflowGetPolicy reads it.
 func ParseWorkflowPolicy(raw []byte, oid string) (wf.Policy, error) {
+	if len(raw) <= 1<<20 {
+		if p, e := wf.Decode[wf.Policy](raw); e == nil {
+			if e := workflowEffectiveSettings(p); e != nil {
+				return wf.Policy{}, e
+			}
+		}
+	}
+	return parseStoredWorkflowPolicy(raw, oid)
+}
+
+func parseStoredWorkflowPolicy(raw []byte, oid string) (wf.Policy, error) {
 	if len(raw) > 1<<20 {
 		return wf.Policy{}, ErrWorkflowRequest
 	}
@@ -203,7 +218,7 @@ func workflowPolicy(data Dict, oid string) (wf.Policy, error) {
 	if e != nil {
 		return wf.Policy{}, ErrWorkflowRequest
 	}
-	return ParseWorkflowPolicy(raw, oid)
+	return parseStoredWorkflowPolicy(raw, oid)
 }
 
 func workflowHivePath(org *Organization, hive, name string) string {
@@ -232,7 +247,7 @@ func (org *Organization) workflowRead(ctx context.Context, hive, name string) (*
 	case WorkflowHive:
 		_, e = ParseWorkflowCandidate(data.Data, org.GetOID())
 	case WorkflowPolicyHive:
-		_, e = ParseWorkflowPolicy(data.Data, org.GetOID())
+		_, e = parseStoredWorkflowPolicy(data.Data, org.GetOID())
 	}
 	if e != nil {
 		return nil, ErrWorkflowIncomplete

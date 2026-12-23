@@ -35,6 +35,10 @@ type WorkflowFleetRequest struct {
 	// Limit is the number of orgs per page (1 to WorkflowFleetMaxLimit; 0 for
 	// the service default).
 	Limit int `json:"limit,omitempty"`
+	// Health adds LastRunMS, LastState and OpenAlerts to each item. They need
+	// workflow.run.get in the org too. A client with ClientOptions.UID whose
+	// Permissions lack it is refused.
+	Health bool `json:"health,omitempty"`
 }
 
 // WorkflowFleetActivation is one org's policy status. State "unknown" with
@@ -75,6 +79,26 @@ type WorkflowFleetActivation struct {
 	// release helps). With BlockingChild it is about that child. Empty when
 	// nothing blocks, or when a revocation must be cleared first.
 	Lift string `json:"lift,omitempty"`
+	// StaleReference is the record that changed since a release that is
+	// blocked with STALE_REFERENCES was prepared.
+	StaleReference *wf.StaleReference `json:"stale_reference,omitempty"`
+	// DisabledBecause is turned_off or expired, and ExpiredAtMS when a policy
+	// expired.
+	DisabledBecause string `json:"disabled_because,omitempty"`
+	ExpiredAtMS     uint64 `json:"expired_at_ms,omitempty"`
+	// Stop says that somebody stopped the workflow. State is then revoked, and
+	// only WorkflowFleetLift with its StopID brings the workflow back.
+	Stop *wf.Stop `json:"stop,omitempty"`
+	// LastRunMS is when the last run was created, LastState its state and
+	// OpenAlerts how many alerts of the workflow are open. They come with
+	// Health. Without the permission the item has HealthWithheld instead, and
+	// from a region that cannot tell yet HealthUnsupported: a missing last run
+	// then does not mean that the workflow never ran.
+	LastRunMS         uint64  `json:"last_run_ms,omitempty"`
+	LastState         string  `json:"last_state,omitempty"`
+	OpenAlerts        *uint64 `json:"open_alerts,omitempty"`
+	HealthWithheld    bool    `json:"health_withheld,omitempty"`
+	HealthUnsupported bool    `json:"health_unsupported,omitempty"`
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
@@ -141,6 +165,11 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 	if !in.valid() {
 		return nil, ErrWorkflowRequest
 	}
+	if in.Health && org != nil && org.client != nil {
+		if err := org.workflowFleetLimit("workflow.run.get"); err != nil {
+			return nil, err
+		}
+	}
 	body, err := json.Marshal(in)
 	if err != nil {
 		return nil, ErrWorkflowRequest
@@ -182,7 +211,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 		if item.State == "unknown" {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
-				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 {
+				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.LastRunMS != 0 || item.OpenAlerts != nil {
 				return false
 			}
 			continue
@@ -191,7 +221,9 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.PackageSHA256 != "" && !workflowSHA256Re.MatchString(item.PackageSHA256) || item.ReleaseSHA256 != "" && !workflowSHA256Re.MatchString(item.ReleaseSHA256) ||
 			item.Reason != "" && !workflowCodeRe.MatchString(item.Reason) || item.Profile != "" && !ValidWorkflowName(item.Profile) ||
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
-			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) {
+			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
+			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
+			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") {
 			return false
 		}
 	}

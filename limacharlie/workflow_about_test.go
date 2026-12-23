@@ -51,7 +51,8 @@ func TestWorkflowListRunChanges(t *testing.T) {
 	}
 	below := change
 	below.ChangeID, below.RunID, below.Workflow, below.State = "c2", newArtifact, "tell", "unclear"
-	counts := wf.ChangeCounts{Applied: 1, Unclear: 1}
+	change.HostIsolated = true
+	counts := wf.ChangeCounts{Applied: 1, Unclear: 1, HostsIsolated: 1}
 	pages := []wf.RunChanges{
 		{Complete: true, Counts: counts, Items: []wf.RunChange{change}, Cursor: "c1"},
 		{Complete: true, Counts: counts, Items: []wf.RunChange{below}},
@@ -59,16 +60,27 @@ func TestWorkflowListRunChanges(t *testing.T) {
 	calls := 0
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		require.True(t, strings.HasSuffix(r.URL.Path, "/runs/"+oldArtifact+"/changes"), r.URL.Path)
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(raw), `"hosts_isolated":true`)
 		calls++
 		return workflowResponse(200, pages[calls-1])
 	})
 	var got []wf.RunChanges
-	err := org.WorkflowListRunChangesPages(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact}, 5, func(p *wf.RunChanges) error {
+	err := org.WorkflowListRunChangesPages(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact, HostsIsolated: true}, 5, func(p *wf.RunChanges) error {
 		got = append(got, *p)
 		return nil
 	})
 	require.NoError(t, err, "a run that this one started has an ID of its own")
 	require.Equal(t, pages, got)
+
+	// A row without a usable run is not shown.
+	change.RunID = "r1"
+	org = workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		return workflowResponse(200, wf.RunChanges{Complete: true, Counts: counts, Items: []wf.RunChange{change}})
+	})
+	_, err = org.WorkflowListRunChanges(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact})
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 
 	// Only this list has rows of other runs.
 	org = workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
