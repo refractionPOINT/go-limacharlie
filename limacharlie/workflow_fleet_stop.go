@@ -45,7 +45,9 @@ type WorkflowFleetAttentionRequest struct {
 	Limit int `json:"limit,omitempty"`
 }
 
-// WorkflowFleetAttentionItem is a run that needs a person.
+// WorkflowFleetAttentionItem is a run that needs a person. About is what the run
+// is about. Its texts can come from outside: escape them before you print them
+// to a terminal.
 type WorkflowFleetAttentionItem struct {
 	Name string `json:"name,omitempty"`
 	wf.AttentionItem

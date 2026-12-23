@@ -17,7 +17,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 These need a workflow service of generation 4. An organization in an older region is unknown with `NOT_SUPPORTED`.
 
-- `WorkflowFleetAttention` and `WorkflowFleetAttentionPages` list the runs that failed, wait for a person or have an unclear outcome, in every organization that you can read. When the region of an organization does not answer, the `Pages` call asks for the page again, and `Unknown` names the organizations that stay silent.
+- `WorkflowFleetAttention` and `WorkflowFleetAttentionPages` list the runs that failed, wait for a person or have an unclear outcome, in every organization that you can read. `About` of an item is what its run is about: its subject, sensor, detection and case. When the region of an organization does not answer, the `Pages` call asks for the page again, and `Unknown` names the organizations that stay silent.
 - `WorkflowFleetStop` ends the runs of a workflow, of one version of it or of everything in many organizations, and refuses new ones until `WorkflowFleetLift`. Both have `DryRun`. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice.
 - A stop takes nothing back: hosts that a workflow isolated stay isolated until someone reconnects them. `WorkflowFleetStopChanges` and `WorkflowFleetStopChangesPages` list what stays behind, the isolated hosts first, before a stop or after it.
 - `RunChange.HostIsolated` marks a host that a run left isolated, `ChangeCounts.HostsIsolated` counts them, and `ListRunChangesRequest.HostsIsolated` lists only these.

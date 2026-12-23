@@ -88,6 +88,7 @@ func asDict(t *testing.T, v any) Dict {
 
 func TestWorkflowFleetAttention(t *testing.T) {
 	first := testAttentionPage(true, "c1", testAttention("failed", 2, 1500), testAttention("failed", 1, 1400), testAttention("waiting", 1, 9000))
+	first.Items[0].About = &wf.RunAbout{Subject: "Isolate ws-14", SubjectFrom: "workflow", Sensor: &wf.RunSensor{Sid: testOID, Hostname: "ws-14", From: "event"}}
 	second := testAttentionPage(false, "")
 	g := &testFleetGateway{replies: []any{later(t, first, "", "items"), second}}
 	var got []WorkflowFleetAttentionPage
