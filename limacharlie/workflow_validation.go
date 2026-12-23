@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -19,6 +20,11 @@ var (
 	// workflowCaptureRefused are whole member names, in any case, that a policy may not capture either.
 	workflowCaptureRefused = []string{"response", "passphrase", "jwt"}
 )
+
+// workflowAgentName is the contract's rule for the name of an AI agent record.
+func workflowAgentName(s string) bool {
+	return s != "" && len(s) <= 256 && utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f || r == '/' })
+}
 
 func workflowListValid(list []string, limit int, valid func(string) bool) bool {
 	if len(list) > limit {
@@ -109,17 +115,24 @@ func workflowSettings(p wf.Policy, obj wf.Object) bool {
 	}
 	if m := p.Monitor; m != nil {
 		fields := obj["monitor"].(wf.Object)
-		if !m.Failures && !m.Approvals && m.SilenceSeconds == 0 && m.SlowSeconds == 0 && m.VolumePerHour == 0 &&
+		if !m.Failures && !m.Approvals && len(m.Questions) == 0 && m.SilenceSeconds == 0 && m.SlowSeconds == 0 && m.VolumePerHour == 0 &&
 			m.BacklogRuns == 0 && m.QueueDepth == 0 && m.LagSeconds == 0 ||
 			!workflowRange(fields, "silence_seconds", 300, 2592000) || !workflowRange(fields, "slow_seconds", 1, 86400) ||
 			!workflowRange(fields, "volume_per_hour", 1, 1000000) || !workflowRange(fields, "backlog_runs", 1, 1000000) ||
 			!workflowRange(fields, "queue_depth", 1, 1000000) || !workflowRange(fields, "lag_seconds", 10, 86400) ||
+			!slices.IsSorted(m.ApprovalRemindersSeconds) ||
 			fields["channel"] != nil && !ValidWorkflowName(m.Channel) {
 			return false
 		}
 	}
-	if obj["ai_agents"] != nil || obj["ai_max_steps"] != nil || obj["ai_max_budget_usd"] != nil {
-		if len(p.AIAgents) == 0 || !workflowListValid(p.AIAgents, 16, ValidWorkflowName) || p.AIMaxBudgetUsd <= 0 || p.AIMaxBudgetUsd > 100 || p.AIMaxSteps < 1 || p.AIMaxSteps > 16 {
+	// Questions to an AI need a limit of tokens. An older service wants a budget and a number of steps instead.
+	budget := obj["ai_max_steps"] != nil || obj["ai_max_budget_usd"] != nil
+	if budget && (p.AIMaxBudgetUsd <= 0 || p.AIMaxBudgetUsd > 100 || p.AIMaxSteps < 1 || p.AIMaxSteps > 16) {
+		return false
+	}
+	if obj["ai_agents"] != nil || budget {
+		limits, _ := obj["limits"].(wf.Object)
+		if len(p.AIAgents) == 0 || !workflowListValid(p.AIAgents, 16, workflowAgentName) || !budget && limits["ai_tokens"] == nil {
 			return false
 		}
 	}

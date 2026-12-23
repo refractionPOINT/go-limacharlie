@@ -60,6 +60,7 @@ func TestPolicyComparisonFields(t *testing.T) {
 	want := digest(base)
 	local := Object{"paused": true, "max_active": 3, "max_starts_per_hour": 4, "max_events_per_hour": 5, "max_events_per_source_hour": 6,
 		"queue": Object{"max_total": 10}, "source_orgs": []any{oid}, "keep_releases": 4, "max_start_delay_seconds": 60, "owner": "team", "monitor": Object{"failures": true},
+		"approvers":      []any{"ana@provider.example"},
 		"package_sha256": Hash([]byte("y")), "profile": "other", "profile_sha256": Hash([]byte("z"))}
 	counts := Object{"allow_manual": true, "dr_rules": []any{"general.a"}, "identity": "hive://secret/a", "http_hosts": []any{"a.example.com"},
 		"extensions": []any{"ext-a"}, "allow_schedule": true, "allow_subflow": true, "webhook_secret": "hive://secret/a",

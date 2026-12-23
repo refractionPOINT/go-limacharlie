@@ -16,7 +16,7 @@ const SourceFormat = "limacharlie.workflow-source"
 // the frozen release, so they are outside the intent digest.
 // Hive's sameWorkflowIntent uses the same list.
 var LiveControls = []string{"paused", "max_active", "max_starts_per_hour", "max_events_per_hour",
-	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "max_start_delay_seconds", "owner", "monitor"}
+	"max_events_per_source_hour", "queue", "source_orgs", "keep_releases", "max_start_delay_seconds", "owner", "monitor", "approvers"}
 
 // PackageID returns P, the portable source package ID: SHA-256 of
 // ["wf.source.v1", SourceFormat, entries] with entries sorted by role, path and

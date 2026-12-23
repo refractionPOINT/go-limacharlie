@@ -8,6 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: find a run by its subject, and see what it changed
+
+These need a workflow service of generation 4. An older region says that it does not support them yet.
+
+- `ListRunsRequest.Find` finds runs by their subject or a word of it, or by a whole host name, sensor ID, key, detection ID, case number, rule or person. `FindIn` looks in one of them only. `RunPage.FindFromMS` says that runs created before it may be missing. `Run.About` is what a run is about: its subject, sensor, detection and case.
+- `WorkflowListRunChanges` and `WorkflowListRunChangesPages` list what a run and its child runs changed, what nobody knows about, and what will be undone. They need `workflow.run.get`, and `workflow.approve` to see the targets.
+- `ApprovalDetail.Reason` is why the workflow asks, and `Deciders` who may decide. The text can hold data of an event: escape it before you print it to a terminal.
+- `Policy.Approvers` says who may decide the approvals of a workflow. It is a live control: a rollback keeps the current list. `Monitor` has a channel, reminders and an escalation for approvals, and `Questions`, the signals whose waits send a message.
+- `Profile.Agents` and `Capabilities.Asks` are the questions of a workflow to the AI agents of the organization. `ParseWorkflowPolicy` takes `AIAgents` with `Limits.AITokens`, without `AIMaxSteps` and `AIMaxBudgetUsd`, and any name that an AI agent can have.
+- `Stop` of `ActivationStatus`, `FleetActivation` and `Release` says that somebody stopped the workflow, who and why. `State` is then `revoked`: read `Stop` first.
+
 ### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed
 
 - `ListRunsRequest.ParentRunID` lists the runs that one run started, and goes with no other filter. A page can be empty and still have a cursor: `WorkflowListRunsPages` follows them. `RunPage.NotKept` counts, for its own page, the child runs whose record is no longer kept. The reason `HISTORY_GONE` means that the list of child runs is no longer available. It can come on a later page: the runs before it are not the whole list then.

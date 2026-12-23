@@ -28,7 +28,7 @@ type WorkflowRollbackResult struct {
 // WorkflowRollbackPolicy builds the policy record a rollback writes: the
 // history entry's executable fields (package, profile, grants, review) with
 // the current record's live controls (wf.LiveControls: pause, limits, queue,
-// source orgs, retention, owner, monitor). A live control the current record
+// source orgs, retention, owner, monitor, approvers). A live control the current record
 // leaves out stays out. The result is checked as a complete policy.
 func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid string) (wf.Object, error) {
 	if entry.Policy == nil || entry.Policy["package_sha256"] != entry.PackageSHA256 || entry.Policy["profile"] != entry.Profile {

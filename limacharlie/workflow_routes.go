@@ -529,6 +529,29 @@ func (org *Organization) WorkflowListRevocationsPages(ctx context.Context, in wf
 	})
 }
 
+// WorkflowListRunChanges sends POST /runs/{run_id}/changes once. Requires workflow.run.get.
+func (org *Organization) WorkflowListRunChanges(ctx context.Context, in wf.ListRunChangesRequest) (*wf.RunChanges, error) {
+	return workflowCall[wf.RunChanges](ctx, org, "list_run_changes", in)
+}
+
+// WorkflowListRunChangesPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListRunChangesPages(ctx context.Context, in wf.ListRunChangesRequest, maxPages int, visit func(*wf.RunChanges) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListRunChanges(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowListRuns sends POST /runs/search once. Requires workflow.run.get.
 func (org *Organization) WorkflowListRuns(ctx context.Context, in wf.ListRunsRequest) (*wf.RunPage, error) {
 	return workflowCall[wf.RunPage](ctx, org, "list_runs", in)

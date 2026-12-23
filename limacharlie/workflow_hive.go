@@ -83,7 +83,7 @@ func ParseWorkflowCandidate(raw []byte, oid string) (WorkflowCandidate, error) {
 				return fail()
 			}
 			switch k {
-			case "connections", "tables", "targets", "children":
+			case "connections", "tables", "targets", "children", "agents":
 			case "config":
 				if !workflowSafeAuthoring(obj, true, false, true) {
 					return fail()
@@ -97,6 +97,12 @@ func ParseWorkflowCandidate(raw []byte, oid string) (WorkflowCandidate, error) {
 				if !ValidWorkflowName(alias) || !ValidWorkflowName(record) {
 					return fail()
 				}
+			}
+		}
+		// The schema checked the names of the records. An AI agent may have any name, such as "Triage 1".
+		for alias := range p.Agents {
+			if !ValidWorkflowName(alias) {
+				return fail()
 			}
 		}
 		for alias, target := range p.Targets {
