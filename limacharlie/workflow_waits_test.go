@@ -51,20 +51,25 @@ func TestWorkflowListRunsByWait(t *testing.T) {
 }
 
 func TestWorkflowFieldOfALaterService(t *testing.T) {
-	for sentence, want := range map[string]string{
-		"waits_for is not a known field; the known fields are state and workflow": "this region does not support waits_for yet",
-		"waits_for needs state needs_person":                                      "waits_for needs state needs_person",
+	for _, tc := range []struct{ field, sentence, want string }{
+		{"waits_for", "waits_for is not a known field; the known fields are state and workflow", "this region does not support waits_for yet"},
+		{"waits_for", "waits_for needs state needs_person", "waits_for needs state needs_person"},
+		{"waits_for", "another is not a known field", "another is not a known field"},
+		{"", "a field whose name is not shown is not a known field", "a field whose name is not shown is not a known field"},
+		{"input.hots", "input.hots is not a known field; did you mean host?", "input.hots is not a known field; did you mean host?"},
 	} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-			return workflowResponse(400, map[string]any{
-				"error_code": "invalid", "retryable": false, "reason_code": "REQUEST_INVALID", "field": "waits_for", "message": sentence,
-			})
+			body := map[string]any{"error_code": "invalid", "retryable": false, "reason_code": "REQUEST_INVALID", "message": tc.sentence}
+			if tc.field != "" {
+				body["field"] = tc.field
+			}
+			return workflowResponse(400, body)
 		})
 		_, err := org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{WaitsFor: []string{"signal"}})
 		var refused *WorkflowError
 		require.ErrorAs(t, err, &refused)
-		require.Equal(t, want, refused.Message)
-		require.Equal(t, []string{"invalid", "REQUEST_INVALID", "waits_for"}, []string{refused.Code, refused.Reason, refused.Field})
+		require.Equal(t, tc.want, refused.Message)
+		require.Equal(t, []string{"invalid", "REQUEST_INVALID", tc.field}, []string{refused.Code, refused.Reason, refused.Field})
 	}
 }
 

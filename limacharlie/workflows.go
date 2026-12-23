@@ -113,8 +113,6 @@ var (
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
 	workflowPermissionRe = regexp.MustCompile(`^unauthorized: missing permission ([a-z][a-z0-9_.]{0,63})$`)
 	workflowOldVerdictRe = regexp.MustCompile(`: workflow(?:_[a-z]+)?: `)
-	// What a service says about a field that came after it.
-	workflowNotKnownRe = regexp.MustCompile(`^\S+ is not a known field\b`)
 )
 
 // workflowVerdictWords removes what a refusal may quote or refer to: the
@@ -205,8 +203,9 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 		}
 	}
 	if x, unknown, message, refused, err := workflowErrorBody(op, status, body); err == nil {
-		if x.ReasonCode == "REQUEST_INVALID" && x.Field != "" && workflowNotKnownRe.MatchString(message) {
-			// Every request is checked against the contract of this version before it is sent.
+		if x.ReasonCode == "REQUEST_INVALID" && x.Field != "" && !strings.ContainsAny(x.Field, ".[") && strings.HasPrefix(message, x.Field+" is not a known field") {
+			// The fields of every request are checked against the contract of this version before it
+			// is sent, so this one came after the service. A name inside a field can be a typo.
 			message = "this region does not support " + x.Field + " yet"
 		}
 		want := map[string]int{"invalid": 400, "unprocessable": 422, "denied": 403, "not_found": 404, "conflict": 409, "incomplete": 409, "outcome_unknown": 409, "budget_exceeded": 429, "unavailable": 503}
