@@ -33,6 +33,7 @@ These need a workflow service of generation 4. An older region says that it does
 - `ApprovalDetail.Reason` is why the workflow asks, and `Deciders` who may decide. The text can hold data of an event: escape it before you print it to a terminal.
 - `Policy.Approvers` says who may decide the approvals of a workflow. It is a live control: a rollback keeps the current list. `Monitor` has a channel, reminders and an escalation for approvals, and `Questions`, the signals whose waits send a message.
 - `Profile.Agents` and `Capabilities.Asks` are the questions of a workflow to the AI agents of the organization. `ParseWorkflowPolicy` takes `AIAgents` with `Limits.AITokens`, without `AIMaxSteps` and `AIMaxBudgetUsd`, and any name that an AI agent can have.
+- `Event.Ask` is a question to an AI that the event closes: its agent, model and tokens, also when it failed. A question that is asked again is on one event each time. `Job.Ask` is only the last one of the job's current step. `Estimated` says that the tokens are the most it can have used.
 - `Stop` of `ActivationStatus`, `FleetActivation` and `Release` says that somebody stopped the workflow, who and why. `State` is then `revoked`: read `Stop` first.
 
 ### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed

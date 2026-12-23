@@ -1981,6 +1981,7 @@ type Event struct {
 	Call           *OutsideCall `json:"call,omitempty"`
 	Failure        string       `json:"failure,omitempty"`
 	CommittedAt    string       `json:"committed_at"`
+	Ask            *JobAsk      `json:"ask,omitempty"`
 }
 type Obligation struct {
 	ObligationID string        `json:"obligation_id"`

@@ -148,3 +148,17 @@ func TestWorkflowProfileAgents(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkflowEventsKeepTheQuestionsToAnAI(t *testing.T) {
+	at := wf.Occurrence{StepID: "judge", Path: []wf.PathItem{}, Attempt: 1}
+	page := wf.EventPage{Items: []wf.Event{
+		{JobID: oldArtifact, Seq: "1", At: at, State: "ready", Reason: "ai_unavailable", CommittedAt: "2026-12-23T18:04:05Z",
+			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", InputTokens: 3248, OutputTokens: 400, Estimated: true}},
+		{JobID: oldArtifact, Seq: "2", At: at, State: "completed", CommittedAt: "2026-12-23T18:04:06Z",
+			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", Model: "a-model"}},
+	}}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+	got, err := org.WorkflowListEvents(t.Context(), wf.ListEventsRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, page, *got)
+}
