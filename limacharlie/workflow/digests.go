@@ -161,9 +161,10 @@ var comparisonOwn = []string{"package_sha256", "profile", "profile_sha256"}
 // limitDefaults is what an omitted field of limits stands for: the platform's
 // own cap. A policy can only lower it, so a higher value is the default too.
 // run_seconds is the exception: its default is a day and 30 days are allowed.
+// ai_tokens has no cap of the platform, so every value of it is its own.
 var limitDefaults = map[string]uint64{"max_logical_operations": 4096, "max_parallel_jobs": 16, "max_activity_attempts": 4,
 	"cpu_ms": 3600000, "memory_mib_ms": 4096 * 3600000, "provider_calls": 4096, "storage_bytes": 1 << 30,
-	"egress_bytes": 1 << 30, "ai_tokens": 1000000}
+	"egress_bytes": 1 << 30}
 
 // DefaultRunSeconds is the longest that a run takes without limits.run_seconds.
 const DefaultRunSeconds = 86400

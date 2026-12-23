@@ -874,7 +874,7 @@ type CaseMergeInput struct {
 type CaseMergeResult struct {
 	CaseNumber    uint64   `json:"case_number"`
 	Merged        []uint64 `json:"merged"`
-	Changed       bool     `json:"changed"`
+	Changed       *bool    `json:"changed,omitempty"`
 	LastUpdatedAt string   `json:"last_updated_at"`
 }
 type CaseEntityQuery struct {
@@ -904,7 +904,7 @@ type CaseEntityResult struct {
 	Type       string `json:"type"`
 	Value      string `json:"value"`
 	Verdict    string `json:"verdict,omitempty"`
-	Changed    bool   `json:"changed"`
+	Changed    *bool  `json:"changed,omitempty"`
 }
 type CaseReceiptRecord struct {
 	Found         bool         `json:"found"`
@@ -1825,6 +1825,7 @@ type RunChange struct {
 	Undo            *ChangeUndo   `json:"undo,omitempty"`
 	AIAsks          []string      `json:"ai_asks,omitempty"`
 	HostIsolated    bool          `json:"host_isolated,omitempty"`
+	MakerUnknown    bool          `json:"maker_unknown,omitempty"`
 }
 type ChangeCounts struct {
 	Applied       uint64 `json:"applied"`
@@ -2289,10 +2290,11 @@ type AttentionPosition struct {
 	RunID string `json:"run_id"`
 }
 type AttentionPage struct {
-	Items   []AttentionItem    `json:"items"`
-	Through *AttentionPosition `json:"through,omitempty"`
-	Counts  []AttentionCounts  `json:"counts,omitempty"`
-	AsOfMS  uint64             `json:"as_of_ms"`
+	Items       []AttentionItem    `json:"items"`
+	Through     *AttentionPosition `json:"through,omitempty"`
+	Counts      []AttentionCounts  `json:"counts,omitempty"`
+	AsOfMS      uint64             `json:"as_of_ms"`
+	MissingOids []string           `json:"missing_oids,omitempty"`
 }
 type FleetStopResult struct {
 	OID         string  `json:"oid"`

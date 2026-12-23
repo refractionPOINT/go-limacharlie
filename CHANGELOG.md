@@ -34,6 +34,8 @@ These need a workflow service of generation 4. An older region says that it does
 - `Policy.Approvers` says who may decide the approvals of a workflow. It is a live control: a rollback keeps the current list. `Monitor` has a channel, reminders and an escalation for approvals, and `Questions`, the signals whose waits send a message.
 - `Profile.Agents` and `Capabilities.Asks` are the questions of a workflow to the AI agents of the organization. `ParseWorkflowPolicy` takes `AIAgents` with `Limits.AITokens`, without `AIMaxSteps` and `AIMaxBudgetUsd`, and any name that an AI agent can have.
 - `Event.Ask` is a question to an AI that the event closes: its agent, model and tokens, also when it failed. A question that is asked again is on one event each time. `Job.Ask` is only the last one of the job's current step. `Estimated` says that the tokens are the most it can have used.
+- `RunChange.MakerUnknown` says that a change is there, but that the reply to its request was lost, so nobody knows whether this run made it. `Changed` of `CaseMergeResult` and `CaseEntityResult` is a pointer now, and nil then.
+- `PolicyComparison` keeps every value of `Limits.AITokens`: the platform has no default for it. So the digest of a policy with 1000000 is another than before.
 - `Stop` of `ActivationStatus`, `FleetActivation` and `Release` says that somebody stopped the workflow, who and why. `State` is then `revoked`: read `Stop` first.
 
 ### Workflows: child runs, the longest wait first, and why something is blocked, disabled or closed

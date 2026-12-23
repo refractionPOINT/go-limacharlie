@@ -162,3 +162,19 @@ func TestWorkflowEventsKeepTheQuestionsToAnAI(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, page, *got)
 }
+
+// A change whose reply was lost is there, and nobody knows who made it.
+func TestWorkflowRunChangesSayThatTheMakerIsNotKnown(t *testing.T) {
+	page := wf.RunChanges{Complete: true, Items: []wf.RunChange{
+		{ChangeID: "c1", RunID: oldArtifact, Workflow: "tidy", At: wf.Occurrence{StepID: "merge", Path: []wf.PathItem{}, Attempt: 1},
+			Operation: "cases.merge@1", State: "applied", SentMS: 1, MakerUnknown: true},
+	}}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+	got, err := org.WorkflowListRunChanges(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, page, *got)
+
+	merged, err := wf.Decode[wf.CaseMergeResult]([]byte(`{"case_number":7,"merged":[8],"last_updated_at":"2026-12-23T18:04:05Z"}`))
+	require.NoError(t, err)
+	require.Nil(t, merged.Changed)
+}

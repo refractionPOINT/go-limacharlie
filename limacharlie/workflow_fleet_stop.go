@@ -60,7 +60,7 @@ type WorkflowFleetAttentionOrg struct {
 }
 
 // WorkflowFleetAttentionTotals are the sums over the orgs that answered. With
-// AtLeast there are more than were counted.
+// AtLeast there may be more than were counted, also when a number is 0.
 type WorkflowFleetAttentionTotals struct {
 	Failed  uint64 `json:"failed"`
 	Waiting uint64 `json:"waiting"`
@@ -184,8 +184,8 @@ type WorkflowFleetStopChangeOrg struct {
 }
 
 // WorkflowFleetStopChangeTotals are the sums over the orgs that answered. With
-// AtLeast there are more than were counted. With Ending the stop is still
-// ending runs: ask again.
+// AtLeast there may be more than were counted, also when a number is 0. With
+// Ending the stop is still ending runs: ask again.
 type WorkflowFleetStopChangeTotals struct {
 	Runs          uint64 `json:"runs"`
 	HostsIsolated uint64 `json:"hosts_isolated"`
