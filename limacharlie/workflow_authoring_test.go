@@ -36,6 +36,17 @@ func TestWorkflowAuthoringFieldClassification(t *testing.T) {
 	}
 }
 
+// A profile's config may not look like a policy: it uses none of the names of the policy's own fields.
+func TestWorkflowConfigReservedNames(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"package_sha256": false, "profile": false, "source_orgs": false, "queue": false, "Keep_Releases": false,
+		"max_start_delay_seconds": false, "inspect_step_values": false, "require_tests": true, "queue_name": true,
+	} {
+		_, err := ParseWorkflowCandidate([]byte(fmt.Sprintf(`{"version":3,"package_sha256":%q,"profiles":{"default":{"config":{%q:1}}}}`, newArtifact, name)), testOID)
+		require.Equal(t, ok, err == nil, name)
+	}
+}
+
 func TestWorkflowLibraryEmptyEnclosingKey(t *testing.T) {
 	for _, raw := range []string{`{"":{"source":"step"}}`, `{"":[{"source":"step"}]}`} {
 		require.Error(t, ValidateWorkflowLibraryItem("example", WorkflowLibraryItem{Kind: WorkflowLibraryTemplate, Content: raw}))
