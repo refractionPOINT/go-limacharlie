@@ -14,14 +14,15 @@ A flow can catch a step that failed (`except Failed`). These need a workflow ser
 
 - `ListRunsRequest.HandledFailures` lists the runs that ended without failing after a handler took over.
 - The suite assertion `handled` checks the reason that a handler got, and `CaughtFailure` is what the handler reads.
-- New optional fields, absent when no handler took over or when the service is older:
+- New optional fields, absent when they do not apply or when the service is older:
+  - `Run.EndsAs`: the end that a run will have while it is `cancelling` or `needs_resolution`.
   - `Run.HandledFailures`: how many, and the step and reason of the first. `GraphNode.HandledFailures`: the number for each reason.
   - `Event`, `Step`, `Trace` and `StepSide`: `Failure`, the reason that the handler got. `HealthEventBody`: `FailedStep`.
   - `Health`: `HandledFailuresLastHour`, `HandledFailuresLastDay` and `FailureAlertConfigured`, which says whether anybody is told when a run fails.
   - `FailedInput`: `Reason`, why the input that an approval depends on failed.
 - When nobody knows whether an action happened, `WorkflowReconcileRun` takes the answer of a person to it. The outcome `not_applied` fails the step, and a handler takes over. `applied` goes on, with the fields that the flow reads in `ReconcileRunRequest.Answer`. `Job.AnswerFields` lists these fields with their schemas. `ReconcileRunRequest.Note` adds a note. The permissions are the same as before.
 - `Job.Finding`, `Event.Finding` and `Run.Findings` say who found what. In a suite, `ByPerson` on a fake result says that the answer came from a person.
-- `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
+- `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked, or than the time of its schedule, the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
 - `Run.LateMS` is the same number on the run. The policy control `Policy.MaxStartDelaySeconds` says how late a run may still begin after the service was away. It is a pointer: 0 means never late, and nil the default of 7200. A rollback keeps the live value, like the other live controls.
 - `ParseWorkflowPolicy` follows the rules that the service has today, and no longer refuses policies that it accepts:
   - `Capture.Fields` takes any member name, such as `create.json.webUrl` or `input.user.displayName`, unless it names a credential, headers or a body. The rule of `InspectFields` stays narrower.

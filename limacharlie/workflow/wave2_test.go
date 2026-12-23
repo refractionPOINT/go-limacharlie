@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -288,6 +289,28 @@ func TestFleetRequestCursor(t *testing.T) {
 		if e := Validate("FleetActivationStatusRequest", []byte(b)); (e == nil) != ok {
 			t.Fatal(b, e)
 		}
+	}
+}
+
+func TestRefreshPoliciesRequest(t *testing.T) {
+	names := func(n int) string {
+		var out []string
+		for i := range n {
+			out = append(out, fmt.Sprintf("w%d", i))
+		}
+		b, _ := json.Marshal(Object{"workflows": out})
+		return string(b)
+	}
+	for b, ok := range map[string]bool{
+		names(1): true, names(100): true, names(101): false,
+		`{"workflows":[]}`: false, `{"workflows":["a","a"]}`: false, `{"workflows":["A b"]}`: false, `{}`: false,
+	} {
+		if e := Validate("RefreshPoliciesRequest", []byte(b)); (e == nil) != ok {
+			t.Fatal(b, e)
+		}
+	}
+	if r := Routes()["refresh_policies"]; r.Path != "" || r.Mutation {
+		t.Fatal("not a private hint", r)
 	}
 }
 

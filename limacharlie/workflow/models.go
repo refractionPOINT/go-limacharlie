@@ -1472,6 +1472,7 @@ type Run struct {
 	LateMS           uint64            `json:"late_ms,omitempty"`
 	HandledFailures  *HandledFailures  `json:"handled_failures,omitempty"`
 	Findings         *Findings         `json:"findings,omitempty"`
+	EndsAs           string            `json:"ends_as,omitempty"`
 }
 type RunHealthPage struct {
 	Workflow         string `json:"workflow"`
@@ -2081,6 +2082,12 @@ type CheckPolicyWriteRequest struct {
 	Workflow string `json:"workflow"`
 	Policy   Object `json:"policy"`
 	DryRun   bool   `json:"dry_run,omitempty"`
+}
+type RefreshPoliciesReply struct {
+	Accepted bool `json:"accepted"`
+}
+type RefreshPoliciesRequest struct {
+	Workflows []string `json:"workflows"`
 }
 type GetActivationStatusRequest struct {
 	Workflow string `json:"workflow"`
