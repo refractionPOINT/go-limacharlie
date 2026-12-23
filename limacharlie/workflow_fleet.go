@@ -43,7 +43,9 @@ type WorkflowFleetRequest struct {
 
 // WorkflowFleetActivation is one org's policy status. State "unknown" with
 // Reason "SITE_UNAVAILABLE" means the org's region did not answer: the org is
-// listed, its status is not known.
+// listed, its status is not known. With "NOT_SUPPORTED" its region does not
+// have Workflows, and with "ORG_NOT_IN_REGION" the region does not have the
+// org: asking again does not help.
 type WorkflowFleetActivation struct {
 	OID           string `json:"oid"`
 	Name          string `json:"name,omitempty"`

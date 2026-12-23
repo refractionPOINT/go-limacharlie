@@ -560,6 +560,11 @@ func (org *Organization) WorkflowFleetAttentionPages(ctx context.Context, in Wor
 
 // WorkflowFleetStopChangesPages follows the cursor of WorkflowFleetStopChanges
 // until the last page, as WorkflowFleetAttentionPages does.
+//
+// All pages show the moment of the first, for less than an hour. After that
+// the Cursor is refused with a WorkflowError (code "invalid", field "cursor").
+// Start again without it, and drop the rows you have: they are from another
+// moment.
 func (org *Organization) WorkflowFleetStopChangesPages(ctx context.Context, in WorkflowFleetStopChangesRequest, maxPages int, visit func(*WorkflowFleetStopChangesPage) error) error {
 	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopChangesPage, error) {
 		in.Cursor = cursor
