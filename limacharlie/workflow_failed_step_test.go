@@ -96,3 +96,13 @@ func TestJobAnswerFields(t *testing.T) {
 	require.Equal(t, []wf.AnswerField{{Pointer: "/id", Required: true, Schema: json.RawMessage(`{"type":"string"}`)}}, job.AnswerFields)
 	require.Equal(t, &wf.Finding{Outcome: "applied", By: "u1", AtMS: 5, EvidenceRef: "SEC-42", Fields: []string{"/id"}, Contradicted: true}, job.Finding)
 }
+
+func TestWorkflowListFailedRuns(t *testing.T) {
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(r.Body)
+		require.JSONEq(t, `{"state":"failed_any","top_level":true,"failed_from_ms":5,"failed_until_ms":9}`, string(body))
+		return workflowResponse(200, wf.RunPage{Items: []wf.Run{}})
+	})
+	_, err := org.WorkflowListRuns(t.Context(), wf.ListRunsRequest{State: "failed_any", TopLevel: true, FailedFromMS: 5, FailedUntilMS: 9})
+	require.NoError(t, err)
+}

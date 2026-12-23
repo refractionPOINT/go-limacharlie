@@ -22,6 +22,9 @@ A flow can catch a step that failed (`except Failed`). These need a workflow ser
 - When nobody knows whether an action happened, `WorkflowReconcileRun` takes the answer of a person to it. The outcome `not_applied` fails the step, and a handler takes over. `applied` goes on, with the fields that the flow reads in `ReconcileRunRequest.Answer`. `Job.AnswerFields` lists these fields with their schemas. `ReconcileRunRequest.Note` adds a note. The permissions are the same as before.
 - `Job.Finding`, `Event.Finding` and `Run.Findings` say who found what. In a suite, `ByPerson` on a fake result says that the answer came from a person.
 - `TriggerEnv.LateMS` and `CaseTrigger.LateMS`: how many milliseconds later than its rule asked the run began. A flow reads it as `trigger["late_ms"]`, and 0 when it was on time.
+- `Run.LateMS` is the same number on the run. The policy control `Policy.MaxStartDelaySeconds` says how late a run may still begin after the service was away. It is a pointer: 0 means never late, and nil the default of 7200. A rollback keeps the live value, like the other live controls.
+- `ListRunsRequest` with `State: "failed_any"` and `TopLevel: true` lists the runs that the failure counts of `Health` count. `FailedFromMS` and `FailedUntilMS` are a range of the time of the failure.
+- `Job.Resend` says when the service sends an `http.send@1` again that was answered with 429, and how often it was sent. The step fails with `rate_limited` only when its time is over.
 - `Monitor.Approvals` sends a message to the policy's channel when a run starts to wait for a person's approval.
 - `CaseReport.Steps` has the new type `CaseStep`, with `Branch`, `Failure` and `Message`. **Breaking** for code that names the element type `Step`.
 - More optional fields: `GraphNode.DueMS`, `ActivationStatus.RebuildRequired` and `RebuildByMS`, and `ReleaseSummary.Lift` and `BlockingChild`.
