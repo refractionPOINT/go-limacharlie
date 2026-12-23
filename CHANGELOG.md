@@ -86,6 +86,16 @@ The new operations and routes need a workflow service of generation 3.
 - `SyncPush` no longer writes a `workflow_policy` record again on every run when its `dr_rules` name a rule without the namespace, such as `my-rule`. The API stores the full name `general.my-rule`, and sync now compares both as the same rule. Both forms stay valid in a configuration.
 - `MockServer` stores the full name, like the API.
 
+### Sync: records that the API stores in another form than they are written
+
+- `SyncPush` no longer writes these records again, and no longer reports them as changed, on every run (a dry run neither):
+  - `lookup`: a lookup with only `lookup_data`, or one written as `newline_content` or `yaml_content`.
+  - `cloud_sensor`: a sensor that leaves settings out, for which the API stores an empty value, `0` or `false`; one with the identity of another organization, which the API replaces; and Google Cloud credentials with spaces or line breaks around them.
+  - `dr-general`, `dr-managed` and `dr-service`: a rule whose `acl_scopes` have capitals, spaces or duplicates, and one to which the API added a `pivot_stamp`.
+  - `ai_memory`: a record that names only some of the stored memories, or removes one with `null`. The API merges such a write, so the memories that it does not name stay.
+- What sync sends has not changed: it is the record as you wrote it.
+- A rule with `*` in its `acl_scopes` and without the right `acl_scopes_author` is still written on every run. The write is what makes the key of the sync the one that `*` stands for.
+
 ### Sync: organizations without outputs
 
 - `Outputs` returns an empty map for an organization that has no outputs. Before, it returned `ErrorResourceNotFound`. Because of that, `SyncPush` could not add the first output to an organization, and `SyncFetch` with `SyncOutputs` failed for one that had none. A refusal, such as a missing `output.list` permission, is still an error. If your code matched `ErrorResourceNotFound` to detect "no outputs", check for an empty map instead.

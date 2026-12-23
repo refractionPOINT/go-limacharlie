@@ -271,8 +271,8 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 				// exported before sync knew them, for example) leaves the
 				// stored ones alone.
 				ncd.UsrMtd.UIActions = keptUIActions(ncd.UsrMtd.UIActions, curData.UsrMtd.UIActions)
-				desired := ncd.inStoredForm(hiveName)
-				equals, err := desired.Equals(curData.inStoredForm(hiveName))
+				desired := ncd.inStoredForm(hiveName, curData.Data)
+				equals, err := desired.Equals(curData.inStoredForm(hiveName, nil))
 				if err != nil {
 					return orgOps, err
 				}

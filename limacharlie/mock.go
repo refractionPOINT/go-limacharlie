@@ -1249,7 +1249,9 @@ func (ms *MockServer) handleHive(w http.ResponseWriter, r *http.Request) {
 			guid = prior.SysMtd.GUID
 		}
 		usrMtd.Tags = mockStampServerTags(hiveName, data, usrMtd.Tags)
-		data = SyncHiveData{Data: data}.inStoredForm(hiveName).Data
+		if hiveName == WorkflowPolicyHive {
+			data = storedWorkflowPolicy(data, nil)
+		}
 
 		ms.HiveStore[storeKey][key] = HiveData{
 			Data:   data,
