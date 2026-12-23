@@ -1078,20 +1078,27 @@ type ReviewTarget struct {
 	DynamicTags   bool           `json:"dynamic_tags,omitempty"`
 	HttpCalls     []HttpEndpoint `json:"http_calls,omitzero"`
 }
+type StaleReference struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
 type ActivationStatus struct {
-	Workflow        string `json:"workflow"`
-	State           string `json:"state"`
-	Reason          string `json:"reason,omitempty"`
-	ReleaseSHA256   string `json:"release_sha256,omitempty"`
-	IntentSHA256    string `json:"intent_sha256,omitempty"`
-	PackageSHA256   string `json:"package_sha256,omitempty"`
-	Author          string `json:"author,omitempty"`
-	AuthorLabel     string `json:"author_label,omitempty"`
-	Revision        string `json:"revision,omitempty"`
-	Lift            string `json:"lift,omitempty"`
-	BlockingChild   string `json:"blocking_child,omitempty"`
-	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
-	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
+	Workflow        string          `json:"workflow"`
+	State           string          `json:"state"`
+	Reason          string          `json:"reason,omitempty"`
+	ReleaseSHA256   string          `json:"release_sha256,omitempty"`
+	IntentSHA256    string          `json:"intent_sha256,omitempty"`
+	PackageSHA256   string          `json:"package_sha256,omitempty"`
+	Author          string          `json:"author,omitempty"`
+	AuthorLabel     string          `json:"author_label,omitempty"`
+	Revision        string          `json:"revision,omitempty"`
+	Lift            string          `json:"lift,omitempty"`
+	BlockingChild   string          `json:"blocking_child,omitempty"`
+	RebuildRequired *bool           `json:"rebuild_required,omitempty"`
+	RebuildByMS     uint64          `json:"rebuild_by_ms,omitempty"`
+	StaleReference  *StaleReference `json:"stale_reference,omitempty"`
+	DisabledBecause string          `json:"disabled_because,omitempty"`
+	ExpiredAtMS     uint64          `json:"expired_at_ms,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -1379,6 +1386,7 @@ type Release struct {
 	Reviews        []ReviewDecision      `json:"reviews,omitempty"`
 	Lift           string                `json:"lift,omitempty"`
 	BlockingChild  string                `json:"blocking_child,omitempty"`
+	StaleReference *StaleReference       `json:"stale_reference,omitempty"`
 }
 type Fence struct {
 	RevocationID string `json:"revocation_id"`
@@ -1474,6 +1482,7 @@ type Run struct {
 	Findings         *Findings         `json:"findings,omitempty"`
 	EndsAs           string            `json:"ends_as,omitempty"`
 	WaitsFor         []string          `json:"waits_for,omitempty"`
+	WaitingSinceMS   uint64            `json:"waiting_since_ms,omitempty"`
 }
 type WaitCount struct {
 	Runs       uint64 `json:"runs"`
@@ -1490,6 +1499,8 @@ type RunPage struct {
 	Items      []Run       `json:"items"`
 	Cursor     string      `json:"cursor,omitempty"`
 	WaitCounts *WaitCounts `json:"wait_counts,omitempty"`
+	Incomplete bool        `json:"incomplete,omitempty"`
+	NotKept    uint64      `json:"not_kept,omitempty"`
 }
 type RunHealthPage struct {
 	Workflow         string `json:"workflow"`
@@ -1565,6 +1576,11 @@ type AnswerField struct {
 	Required bool            `json:"required"`
 	Schema   json.RawMessage `json:"schema"`
 }
+type AddressPart struct {
+	Text   string `json:"text"`
+	Filled bool   `json:"filled,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
 type Job struct {
 	JobID               string         `json:"job_id"`
 	ParentID            string         `json:"parent_id,omitempty"`
@@ -1596,6 +1612,10 @@ type Job struct {
 	NextCheckMS         uint64         `json:"next_check_ms,omitempty"`
 	AnswerFields        []AnswerField  `json:"answer_fields,omitempty"`
 	Resend              *Resend        `json:"resend,omitempty"`
+	Address             []AddressPart  `json:"address,omitempty"`
+	AddressWithheld     bool           `json:"address_withheld,omitempty"`
+	AddressOmitted      bool           `json:"address_omitted,omitempty"`
+	EndedMS             uint64         `json:"ended_ms,omitempty"`
 }
 type Event struct {
 	JobID          string       `json:"job_id"`
@@ -1864,23 +1884,26 @@ type ReleaseHistoryPage struct {
 	Withheld uint64                `json:"withheld,omitempty"`
 }
 type FleetActivation struct {
-	OID             string `json:"oid"`
-	Workflow        string `json:"workflow"`
-	State           string `json:"state"`
-	Reason          string `json:"reason,omitempty"`
-	ReleaseSHA256   string `json:"release_sha256,omitempty"`
-	PackageSHA256   string `json:"package_sha256,omitempty"`
-	Author          string `json:"author,omitempty"`
-	AuthorLabel     string `json:"author_label,omitempty"`
-	Revision        string `json:"revision,omitempty"`
-	SelectedMS      uint64 `json:"selected_ms,omitempty"`
-	Profile         string `json:"profile,omitempty"`
-	ProfileSHA256   string `json:"profile_sha256,omitempty"`
-	PolicySHA256    string `json:"policy_sha256,omitempty"`
-	BlockingChild   string `json:"blocking_child,omitempty"`
-	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
-	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
-	Lift            string `json:"lift,omitempty"`
+	OID             string          `json:"oid"`
+	Workflow        string          `json:"workflow"`
+	State           string          `json:"state"`
+	Reason          string          `json:"reason,omitempty"`
+	ReleaseSHA256   string          `json:"release_sha256,omitempty"`
+	PackageSHA256   string          `json:"package_sha256,omitempty"`
+	Author          string          `json:"author,omitempty"`
+	AuthorLabel     string          `json:"author_label,omitempty"`
+	Revision        string          `json:"revision,omitempty"`
+	SelectedMS      uint64          `json:"selected_ms,omitempty"`
+	Profile         string          `json:"profile,omitempty"`
+	ProfileSHA256   string          `json:"profile_sha256,omitempty"`
+	PolicySHA256    string          `json:"policy_sha256,omitempty"`
+	BlockingChild   string          `json:"blocking_child,omitempty"`
+	RebuildRequired *bool           `json:"rebuild_required,omitempty"`
+	RebuildByMS     uint64          `json:"rebuild_by_ms,omitempty"`
+	Lift            string          `json:"lift,omitempty"`
+	StaleReference  *StaleReference `json:"stale_reference,omitempty"`
+	DisabledBecause string          `json:"disabled_because,omitempty"`
+	ExpiredAtMS     uint64          `json:"expired_at_ms,omitempty"`
 }
 type FleetActivationPage struct {
 	Items  []FleetActivation `json:"items"`
@@ -1926,11 +1949,13 @@ type GraphNode struct {
 	ChildWorkflows  map[string]string `json:"child_workflows,omitempty"`
 	ValuesAvailable bool              `json:"values_available"`
 	HandledFailures map[string]uint64 `json:"handled_failures,omitempty"`
+	ChildRuns       uint64            `json:"child_runs,omitempty"`
 }
 type RunGraph struct {
-	RunID  string      `json:"run_id"`
-	Items  []GraphNode `json:"items"`
-	Cursor string      `json:"cursor,omitempty"`
+	RunID      string      `json:"run_id"`
+	Items      []GraphNode `json:"items"`
+	Cursor     string      `json:"cursor,omitempty"`
+	Incomplete bool        `json:"incomplete,omitempty"`
 }
 type StepIO struct {
 	RunID           string          `json:"run_id"`
@@ -2238,6 +2263,8 @@ type ListRunsRequest struct {
 	HandledFailures bool     `json:"handled_failures,omitempty"`
 	WaitsFor        []string `json:"waits_for,omitempty"`
 	WaitCounts      bool     `json:"wait_counts,omitempty"`
+	Order           string   `json:"order,omitempty"`
+	ParentRunID     string   `json:"parent_run_id,omitempty"`
 	Cursor          string   `json:"cursor,omitempty"`
 	Limit           uint64   `json:"limit,omitempty"`
 }

@@ -77,6 +77,11 @@ type WorkflowError struct {
 	// Reason and Field in code, and expect reasons that this version does not
 	// list. When Publish ends on "unavailable", it is this package's own
 	// sentence, with the build ID.
+	//
+	// WorkflowGetApproval of an approval that no longer waits is "denied" with
+	// the reason APPROVAL_DECIDED, APPROVAL_EXPIRED, RUN_CANCELLED or RUN_ENDED.
+	// "denied" without a reason does not say that it is closed: the caller may
+	// lack a permission.
 	Message      string
 	Retryable    bool
 	RetryAfterMS uint64
@@ -814,7 +819,7 @@ func workflowScalars(x any, table bool) bool {
 }
 
 func workflowEcho(m, out wf.Object) bool {
-	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "step_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms"} {
+	for _, k := range []string{"artifact_sha256", "bindings_sha256", "release_sha256", "proof_sha256", "sha256", "offset", "approval_id", "job_id", "step_id", "run_id", "evidence_id", "export_id", "replay_id", "revocation_id", "build_id", "session_id", "workflow", "period", "policy_etag", "table", "key", "action", "connection", "delivery_id", "at", "from_ms", "until_ms", "parent_run_id"} {
 		want, has := m[k]
 		got, ok := out[k]
 		if has && ok && !reflect.DeepEqual(want, got) {
@@ -1000,8 +1005,8 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			}
 		}
 	case *wf.Inspection:
-		// An approval may show lists and objects too, such as the tags of a
-		// sensor or the query of a request.
+		// An inspection shows single values only. An approval is not checked here:
+		// it may show lists and objects, such as the tags of a sensor.
 		return workflowScalars(out["fields"], false)
 	}
 	return true

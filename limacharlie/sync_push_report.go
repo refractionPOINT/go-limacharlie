@@ -161,7 +161,7 @@ func (r SyncPushReport) Summary() string {
 		if len(parts) == maxSummaryRecords {
 			break
 		}
-		msg := rr.Error
+		msg := strings.TrimSuffix(rr.Error, " ("+rr.Code+")") // the API may repeat the code at the end
 		if len(msg) > maxSummaryMessageLen {
 			msg = strings.ToValidUTF8(msg[:maxSummaryMessageLen], "") + "..."
 		}
