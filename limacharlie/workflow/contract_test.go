@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 
 	"testing"
@@ -173,9 +174,13 @@ func TestConnectionPresence(t *testing.T) {
 }
 
 func TestAdapterEffects(t *testing.T) {
-	for _, name := range []string{"adapter.disable@1", "adapter.enable@1"} {
+	for _, name := range []string{"adapter.disable@1", "adapter.disable@2", "adapter.enable@1", "adapter.enable@2"} {
 		op := DefaultCatalog().Operations[name]
-		op.Description = ""
+		// Only version 2 says why it refused.
+		if strings.HasSuffix(name, "@2") != slices.Contains(op.Refusals, "adapter_not_found") {
+			t.Fatal("unexpected refusals", name, op.Refusals)
+		}
+		op.Description, op.Refusals = "", nil
 		if !reflect.DeepEqual(op, AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
 			t.Fatal("unexpected operation descriptor", name)
 		}
