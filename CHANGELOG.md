@@ -23,6 +23,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - `Publish` and `WorkflowCreateUpload` with `targets` other than your own organization work with a user API key. They sent a token of your organization alone, and the service refused it. They now send the token of a call about many organizations, so one package can go to 2,048 of them. A client with a list of `Permissions` needs `workflow.set` in it, as before. This needs a workflow service of generation 6; an earlier one still refuses the call.
 - An empty list of `Permissions` is no longer sent when a token is requested. It is no limit, as before.
+- A client that you give a `JWT` and no `APIKey` uses that JWT for every Workflows call, also when the environment or the credentials file has an API key. Before, the calls went out with a token of that key, which can be another person's. When the JWT expires, the calls fail with `authentication_failed`: create the client again with a new one, or give it your `APIKey`.
 
 ### Workflows: look at and stop many organizations
 

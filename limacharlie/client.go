@@ -45,6 +45,10 @@ type Client struct {
 	rateLimitRetryDelay time.Duration
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
+	// givenJWT is the JWT of a caller who gave no API key. A key that a loader
+	// found may belong to someone else, so the Workflows calls never use a
+	// token of that key instead. RefreshJWT replaces options.JWT, but not this.
+	givenJWT string
 }
 
 // ClientOptions holds all options for Client
@@ -224,10 +228,15 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	}
 	userAgent := buildClientUserAgent(inOpt.UserAgent)
 
+	given := ""
+	if isEmpty(inOpt.APIKey) {
+		given = inOpt.JWT
+	}
+
 	errMin := inOpt.validateMinimumRequirements()
 	errVal := inOpt.validate()
 	if errMin == nil && errVal == nil {
-		return &Client{options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL), userAgentHeader: userAgent}, nil
+		return &Client{givenJWT: given, options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL), userAgentHeader: userAgent}, nil
 	}
 
 	loaderCount := len(optsLoaders)
@@ -262,6 +271,7 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	opt.BeforeDecode = inOpt.BeforeDecode
 
 	return &Client{
+		givenJWT:        given,
 		options:         opt,
 		logger:          logger,
 		httpClient:      getHTTPClient(),

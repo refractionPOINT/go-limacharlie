@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -12,6 +13,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -917,6 +920,8 @@ func TestWorkflowTargetsToken(t *testing.T) {
 	const org, wide = testOID, "-"
 	denied := Dict{"error_code": "denied", "reason_code": "NOT_ALLOWED", "field": "targets", "retryable": false}
 	other := Dict{"error_code": "denied", "reason_code": "NOT_ALLOWED", "retryable": false}
+	later := Dict{"error_code": "a_later_code", "reason_code": "NOT_ALLOWED", "field": "targets", "retryable": false}
+	both, limit := []string{"workflow.get", "workflow.set"}, "workflow.get,workflow.set"
 	build := wf.CompileProjectRequest{ProjectSHA256: oldArtifact, LockSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "python", UploadID: "up", IdempotencyKey: "k"}
 	file := []wf.UploadFile{{Kind: "source", SHA256: oldArtifact, Size: 3}}
 	compile := func(o *Organization) error {
@@ -934,18 +939,28 @@ func TestWorkflowTargetsToken(t *testing.T) {
 		perms   []string
 		call    func(*Organization) error
 		refusal Dict // of the token of the client's org
+		status  int  // of the refusal, 403 when 0
+		again   bool // the other token is refused too
 		used    []string
 		ok      bool
+		unknown bool
 	}{
-		"upload":                 {uid: "user", call: upload(), refusal: other, used: []string{org}},
-		"upload with targets":    {uid: "user", call: upload(workflowTestOID(2)), used: []string{wide}},
-		"upload with an org key": {call: upload(workflowTestOID(2)), refusal: denied, used: []string{org}},
-		"upload, not permitted":  {uid: "user", perms: []string{"workflow.get"}, call: upload(workflowTestOID(2))},
-		"build":                  {uid: "user", call: compile, used: []string{org}, ok: true},
-		"build for others":       {uid: "user", call: compile, refusal: denied, used: []string{org, wide}, ok: true},
-		"build, other refusal":   {uid: "user", call: compile, refusal: other, used: []string{org}},
-		"build with an org key":  {call: compile, refusal: denied, used: []string{org}},
-		"build, not permitted":   {uid: "user", perms: []string{"workflow.get"}, call: compile, refusal: denied, used: []string{org}},
+		"upload":                    {uid: "user", call: upload(), used: []string{org}, ok: true},
+		"upload with targets":       {uid: "user", call: upload(workflowTestOID(2)), used: []string{wide}, ok: true},
+		"upload for its own org":    {uid: "user", call: upload(testOID), used: []string{org}, ok: true},
+		"upload for both":           {uid: "user", call: upload(testOID, workflowTestOID(2)), used: []string{wide}, ok: true},
+		"upload with an org key":    {call: upload(workflowTestOID(2)), refusal: denied, used: []string{org}},
+		"upload with a limited key": {uid: "user", perms: both, call: upload(workflowTestOID(2)), used: []string{wide + limit}, ok: true},
+		"upload, not permitted":     {uid: "user", perms: []string{"workflow.get"}, call: upload(workflowTestOID(2))},
+		"build":                     {uid: "user", call: compile, used: []string{org}, ok: true},
+		"build for others":          {uid: "user", call: compile, refusal: denied, used: []string{org, wide}, ok: true},
+		"build with a limited key":  {uid: "user", perms: both, call: compile, refusal: denied, used: []string{org + limit, wide + limit}, ok: true},
+		"build, refused twice":      {uid: "user", call: compile, refusal: denied, again: true, used: []string{org, wide}},
+		"build, other refusal":      {uid: "user", call: compile, refusal: other, used: []string{org}},
+		"build, other status":       {uid: "user", call: compile, refusal: denied, status: 408, used: []string{org}, unknown: true},
+		"build, later refusal":      {uid: "user", call: compile, refusal: later, status: 409, used: []string{org}},
+		"build with an org key":     {call: compile, refusal: denied, used: []string{org}},
+		"build, not permitted":      {uid: "user", perms: []string{"workflow.set"}, call: compile, refusal: denied, used: []string{org + "workflow.set"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var used, bodies []string
@@ -954,15 +969,20 @@ func TestWorkflowTargetsToken(t *testing.T) {
 				if r.URL.Host == "jwt.invalid" {
 					form, err := url.ParseQuery(string(raw))
 					require.NoError(t, err)
-					return workflowResponse(200, Dict{"jwt": form.Get("oid")})
+					return workflowResponse(200, Dict{"jwt": form.Get("oid") + form.Get("perms")})
 				}
 				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 				used, bodies = append(used, token), append(bodies, string(raw))
 				switch {
-				case token == org && tc.refusal != nil:
-					return workflowResponse(403, tc.refusal)
+				case tc.refusal != nil && (tc.again || strings.HasPrefix(token, org)):
+					return workflowResponse(cmp.Or(tc.status, 403), tc.refusal)
 				case strings.HasSuffix(r.URL.Path, "/uploads"):
-					return workflowResponse(403, other)
+					var asked wf.CreateUploadRequest
+					require.NoError(t, json.Unmarshal(raw, &asked))
+					return workflowResponse(int(workflowRoutes["create_upload"].SuccessStatus), wf.Upload{
+						UploadID: "up", ExpiresAtMS: uint64(time.Now().Add(time.Minute).UnixMilli()), Targets: asked.Targets,
+						Slots: []wf.Slot{{Slot: "slot", SHA256: oldArtifact, Size: 3, URL: "https://storage.googleapis.com/bucket/object?signature=x"}},
+					})
 				}
 				return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
 			})
@@ -973,12 +993,61 @@ func TestWorkflowTargetsToken(t *testing.T) {
 			if tc.ok {
 				require.NoError(t, err)
 			} else {
-				require.Equal(t, "denied", WorkflowErrorCode(err))
-				require.False(t, IsWorkflowOutcomeUnknown(err))
+				require.Error(t, err)
+				require.Equal(t, tc.unknown, IsWorkflowOutcomeUnknown(err))
 			}
 			if len(bodies) == 2 {
 				require.Equal(t, bodies[0], bodies[1])
 			}
+		})
+	}
+}
+
+// A caller's JWT is the identity. A key that a loader finds may be another person's.
+func TestWorkflowKeepsAGivenJWT(t *testing.T) {
+	denied := Dict{"error_code": "denied", "reason_code": "NOT_ALLOWED", "field": "targets", "retryable": false}
+	build := wf.CompileProjectRequest{ProjectSHA256: oldArtifact, LockSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "python", UploadID: "up", IdempotencyKey: "k"}
+	config := filepath.Join(t.TempDir(), "credentials")
+	require.NoError(t, os.WriteFile(config, []byte("oid: "+testOID+"\nuid: ambient\napi_key: "+workflowTestOID(8)+"\n"), 0o600))
+	t.Setenv("LC_CURRENT_ENV", "")
+	t.Setenv("LC_OID", testOID)
+	t.Setenv("LC_UID", "ambient")
+	t.Setenv("LC_API_KEY", workflowTestOID(8))
+	for name, tc := range map[string]struct {
+		in     ClientOptions
+		loader ClientOptionLoader
+		token  string
+	}{
+		"key from the environment": {ClientOptions{JWT: "given"}, &EnvironmentClientOptionLoader{}, "given"},
+		"key from a file":          {ClientOptions{JWT: "given"}, NewFileClientOptionLoader(config), "given"},
+		"no key":                   {ClientOptions{JWT: "given", OID: testOID}, &EnvironmentClientOptionLoader{}, "given"},
+		"key of the caller":        {ClientOptions{JWT: "given", OID: testOID, UID: "own", APIKey: workflowTestOID(9)}, &EnvironmentClientOptionLoader{}, "of own"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, err := NewClientFromLoader(tc.in, &LCLoggerEmpty{}, tc.loader)
+			require.NoError(t, err)
+			used := map[string]bool{}
+			client.jwtURL, client.baseURL = "https://jwt.invalid", "https://workflow.invalid"
+			client.httpClient = &http.Client{Transport: workflowRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "jwt.invalid" {
+					raw, _ := io.ReadAll(r.Body)
+					form, err := url.ParseQuery(string(raw))
+					require.NoError(t, err)
+					return workflowResponse(200, Dict{"jwt": "of " + form.Get("uid")})
+				}
+				used[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] = true
+				return workflowResponse(403, denied)
+			})}
+			org := &Organization{client: client}
+			// The generic client may replace its own JWT meanwhile.
+			client.options.JWT = "replaced"
+			_, err = org.WorkflowCreateUpload(t.Context(), wf.CreateUploadRequest{Files: []wf.UploadFile{{Kind: "source", SHA256: oldArtifact, Size: 3}}, Targets: []string{workflowTestOID(2)}, IdempotencyKey: "k"})
+			require.Equal(t, "denied", WorkflowErrorCode(err))
+			_, err = org.WorkflowCompileProject(t.Context(), build)
+			require.Equal(t, "denied", WorkflowErrorCode(err))
+			_, err = org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+			require.Equal(t, "denied", WorkflowErrorCode(err))
+			require.Equal(t, map[string]bool{tc.token: true}, used)
 		})
 	}
 }

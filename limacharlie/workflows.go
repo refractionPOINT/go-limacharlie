@@ -350,13 +350,18 @@ func (org *Organization) workflowHTTPFor(ctx context.Context, in any, op, method
 	send := func(scope string) ([]byte, error) {
 		return org.workflowHTTPAs(ctx, scope, op, method, path, body, headers, limit, write, want)
 	}
-	if upload, ok := in.(wf.CreateUploadRequest); ok && len(upload.Targets) != 0 {
+	if upload, ok := in.(wf.CreateUploadRequest); ok && slices.ContainsFunc(upload.Targets, func(oid string) bool { return oid != org.GetOID() }) {
 		return send(workflowTargets)
 	}
 	raw, err := send(op)
 	var refused *WorkflowError
-	if op != "compile_project" || !errors.As(err, &refused) || refused.Reason != "NOT_ALLOWED" || refused.Field != "targets" ||
-		org.client.options.UID == "" || org.client.options.APIKey == "" || org.workflowFleetLimit(workflowFleetPermissions[workflowTargets]...) != nil {
+	if op != "compile_project" || !errors.As(err, &refused) || refused.Unknown || refused.Status != http.StatusForbidden ||
+		refused.Code != "denied" || refused.Reason != "NOT_ALLOWED" || refused.Field != "targets" {
+		return raw, err
+	}
+	// Without a user API key of the caller's own there is no other token to get.
+	c := org.client
+	if c.options.UID == "" || c.options.APIKey == "" || c.givenJWT != "" || org.workflowFleetLimit("workflow.get", "workflow.set") != nil {
 		return raw, err
 	}
 	return send(workflowTargets)
@@ -401,6 +406,9 @@ func (org *Organization) workflowScope(op string) (*workflowTokenCache, string, 
 // waiter can leave without disrupting an exchange for another caller.
 func (org *Organization) workflowToken(ctx context.Context, auth *workflowTokenCache, scope string) (string, error) {
 	c := org.client
+	if c.givenJWT != "" {
+		return c.givenJWT, nil
+	}
 	if c.options.APIKey == "" {
 		if c.options.JWT == "" {
 			return "", &WorkflowError{Code: "authentication_failed"}
