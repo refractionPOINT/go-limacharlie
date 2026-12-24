@@ -168,6 +168,75 @@ func TestWorkflowWritesNeverLoseLaterFields(t *testing.T) {
 	}
 }
 
+// Metadata from the caller replaces all that is stored. What the caller does
+// not mention or cannot know is kept, or the write is refused.
+func TestWorkflowWritesNeverLoseLaterMetadata(t *testing.T) {
+	table := WorkflowTable{Columns: map[string]string{"n": "number"}}
+	connection := WorkflowSharedConnection{WorkflowConnection: WorkflowConnection{Host: "example.test", Kind: "bearer", Secret: "hive://secret/key"}}
+	item := WorkflowLibraryItem{Kind: "template", Content: "{}"}
+	candidate := WorkflowCandidate{Version: 3, PackageSHA256: oldArtifact, Profiles: map[string]WorkflowProfile{"default": {}}}
+	action := Dict{"label": "Open", "location": "https://example.test"}
+	for hive, tc := range map[string]struct {
+		stored any
+		write  func(*Organization, *UsrMtd) error
+	}{
+		WorkflowTableHive: {table, func(o *Organization, m *UsrMtd) error { return o.WorkflowPutTable("r", table, "etag-1", m) }},
+		WorkflowConnectionHive: {connection, func(o *Organization, m *UsrMtd) error {
+			return o.WorkflowPutSharedConnection("r", connection, "etag-1", m)
+		}},
+		WorkflowLibraryHive: {item, func(o *Organization, m *UsrMtd) error { return o.WorkflowPutLibraryItem("r", item, "etag-1", m) }},
+		WorkflowHive: {candidate, func(o *Organization, m *UsrMtd) error {
+			return o.WorkflowPutCandidate(t.Context(), "r", candidate, "etag-1", "wv-1", m)
+		}},
+	} {
+		put := func(stored Dict, mtd *UsrMtd) (sent []url.Values, err error) {
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodGet {
+					return workflowResponse(200, Dict{"data": tc.stored, "sys_mtd": readSysMtd("etag-1", "wv-1"), "usr_mtd": stored})
+				}
+				raw, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				form, err := url.ParseQuery(string(raw))
+				require.NoError(t, err)
+				sent = append(sent, form)
+				record := Dict{"guid": testOID, "name": "r", "hive": Dict{"name": hive, "partition": testOID}}
+				if hive == WorkflowHive {
+					return workflowResponse(200, Dict{"record_id": record, "etag": "etag-2", "write_version": "wv-2"})
+				}
+				return workflowResponse(200, record)
+			})
+			return sent, tc.write(org, mtd)
+		}
+		stored := Dict{"enabled": true, "comment": "old", "ui_actions": []Dict{action}}
+		for want, mtd := range map[string]*UsrMtd{
+			`{"enabled":true,"expiry":0,"tags":[],"comment":"new","ui_actions":[{"label":"Open","location":"https://example.test"}]}`: {Enabled: true, Comment: "new"},
+			`{"enabled":true,"expiry":0,"tags":[],"comment":"new"}`:                                                                   {Enabled: true, Comment: "new", UIActions: []UIAction{}},
+		} {
+			before := *mtd
+			sent, err := put(stored, mtd)
+			require.NoError(t, err, hive)
+			require.Len(t, sent, 1, hive)
+			require.JSONEq(t, want, sent[0].Get("usr_mtd"), hive)
+			require.Equal(t, before, *mtd, "the caller's metadata stays as it is")
+		}
+
+		later := Dict{"enabled": true, "new_field": "secret value", "ui_actions": []Dict{{"label": "Open", "location": "x", "color": "red"}}}
+		sent, err := put(later, &UsrMtd{Enabled: true})
+		require.ErrorIs(t, err, ErrWorkflowRequest, hive)
+		var refused *WorkflowLaterFieldsError
+		require.ErrorAs(t, err, &refused, hive)
+		require.Equal(t, []string{"usr_mtd.new_field", "usr_mtd.ui_actions.*.color"}, refused.Fields, hive)
+		require.NotContains(t, err.Error(), "secret value")
+		require.Empty(t, sent, hive)
+
+		// The service keeps the metadata of a write that sends none.
+		sent, err = put(later, nil)
+		require.NoError(t, err, hive)
+		require.Len(t, sent, 1, hive)
+		require.False(t, sent[0].Has("usr_mtd"), hive)
+	}
+}
+
 // The caller can see what the service sent, and which fields of it are new.
 func TestWorkflowAnswersShowUnknownFields(t *testing.T) {
 	var seen []WorkflowAnswer

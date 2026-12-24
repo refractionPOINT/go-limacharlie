@@ -20,7 +20,10 @@ type WorkflowFleetUnknownOrg struct {
 	OID  string `json:"oid"`
 	Name string `json:"name,omitempty"`
 	// Reason is SITE_UNAVAILABLE when the same request can get an answer
-	// later. With NOT_SUPPORTED or ORG_NOT_IN_REGION it does not help.
+	// later. With the others it does not help. NOT_SUPPORTED: the region
+	// cannot answer this yet, so the org may have rows that nobody read.
+	// ORG_NOT_IN_REGION: the region does not have the org. NOT_OPEN: Workflows
+	// is not open in the region, so nothing is missing.
 	Reason string `json:"reason"`
 }
 
@@ -143,7 +146,11 @@ type WorkflowFleetStopResult struct {
 
 // MaybeDone reports whether nobody knows what became of the request in the
 // org. Send the same request again: nothing is done twice. An unknown result
-// with another reason was not done, and the same request does not help.
+// with another reason was not done, and the same request does not help:
+// NOT_SUPPORTED (the region cannot do this yet, and what runs there goes on),
+// KEY_REUSED (the StopID belongs to a stop of something else), LIMIT_REACHED
+// (too many stops are in force there) or NOT_OPEN (Workflows is not open in the
+// region, so there is nothing to stop).
 func (r WorkflowFleetStopResult) MaybeDone() bool {
 	return r.Result == "unknown" && (r.Reason == "" || r.Reason == "SITE_UNAVAILABLE")
 }
@@ -199,8 +206,9 @@ type WorkflowFleetStopChangeTotals struct {
 
 // WorkflowFleetStopChangesPage lists the hosts that stay isolated in all orgs
 // first, then every other change. A page may hold no items and still carry a
-// Cursor. Hosts can be isolated in the orgs of Unknown and in the
-// NotAllowedCount orgs too: only without both is the list about all of the orgs.
+// Cursor. Hosts can be isolated in the NotAllowedCount orgs too, and in the
+// orgs of Unknown with another Reason than NOT_OPEN: only without both is the
+// list about all of the orgs.
 type WorkflowFleetStopChangesPage struct {
 	// WorkflowFleetReach is about workflow.run.get. An older service has only
 	// NotAllowed.

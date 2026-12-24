@@ -231,39 +231,69 @@ func workflowHivePath(org *Organization, hive, name string) string {
 }
 
 func (org *Organization) workflowRead(ctx context.Context, hive, name string) (*HiveData, error) {
+	hd, _, e := org.workflowReadStored(ctx, hive, name)
+	return hd, e
+}
+
+// workflowStoredMetadata is the usr_mtd of a record as the service sent it,
+// also with what UsrMtd does not have.
+type workflowStoredMetadata map[string]any
+
+func (org *Organization) workflowReadStored(ctx context.Context, hive, name string) (*HiveData, workflowStoredMetadata, error) {
 	if !ValidWorkflowName(name) || !isWorkflowHive(hive) {
-		return nil, ErrWorkflowRequest
+		return nil, nil, ErrWorkflowRequest
 	}
 	b, e := org.workflowHTTP(ctx, "hive", "GET", workflowHivePath(org, hive, name), nil, nil, 5<<20, false, 200)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	var hd HiveData
 	if !workflowObject(b) || json.Unmarshal(b, &hd) != nil || hd.Data == nil || hd.SysMtd.Etag == "" || hd.SysMtd.Etag == "0" {
-		return nil, ErrWorkflowIncomplete
+		return nil, nil, ErrWorkflowIncomplete
 	}
-	var data struct {
-		Data json.RawMessage `json:"data"`
+	var stored struct {
+		Data   json.RawMessage        `json:"data"`
+		UsrMtd workflowStoredMetadata `json:"usr_mtd"`
 	}
-	if json.Unmarshal(b, &data) != nil {
-		return nil, ErrWorkflowIncomplete
+	if json.Unmarshal(b, &stored) != nil {
+		return nil, nil, ErrWorkflowIncomplete
 	}
 	switch hive {
 	case WorkflowHive:
 		if e := workflowLaterFields(ErrWorkflowIncomplete, "workflow", hd.Data, reflect.TypeFor[WorkflowCandidate]()); e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		_, e = ParseWorkflowCandidate(data.Data, org.GetOID())
+		_, e = ParseWorkflowCandidate(stored.Data, org.GetOID())
 	case WorkflowPolicyHive:
 		if e := workflowLaterFields(ErrWorkflowIncomplete, "policy", hd.Data, reflect.TypeFor[wf.Policy]()); e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		_, e = parseStoredWorkflowPolicy(data.Data, org.GetOID())
+		_, e = parseStoredWorkflowPolicy(stored.Data, org.GetOID())
 	}
 	if e != nil {
-		return nil, ErrWorkflowIncomplete
+		return nil, nil, ErrWorkflowIncomplete
 	}
-	return &hd, nil
+	return &hd, stored.UsrMtd, nil
+}
+
+// workflowKeepMetadata returns the metadata for a write that replaces a
+// record. A write replaces all of the metadata, so UI actions that the caller
+// does not mention are sent back, and a stored field that this version does not
+// know refuses the write. Without metadata from the caller the service keeps
+// what it has.
+func workflowKeepMetadata(what string, mtd *UsrMtd, record *HiveData, stored workflowStoredMetadata) (*UsrMtd, error) {
+	if mtd == nil {
+		return nil, nil
+	}
+	type metadata struct {
+		UsrMtd UsrMtd `json:"usr_mtd"`
+	}
+	if e := workflowLaterFields(ErrWorkflowRequest, what, map[string]any{"usr_mtd": map[string]any(stored)}, reflect.TypeFor[metadata]()); e != nil {
+		return nil, e
+	}
+	kept := *mtd
+	kept.UIActions = keptUIActions(mtd.UIActions, record.UsrMtd.UIActions)
+	return &kept, nil
 }
 
 func (org *Organization) workflowGet(hive, name string) (*HiveData, error) {
@@ -396,7 +426,7 @@ func (org *Organization) workflowSave(ctx context.Context, hive, name string, da
 		mtd = &UsrMtd{Enabled: true}
 	}
 	if etag != "" {
-		h, e := org.workflowRead(ctx, hive, name)
+		h, stored, e := org.workflowReadStored(ctx, hive, name)
 		if e != nil {
 			return e
 		}
@@ -404,6 +434,9 @@ func (org *Organization) workflowSave(ctx context.Context, hive, name string, da
 			return ErrWorkflowRecordChanged
 		}
 		if e := workflowLaterFields(ErrWorkflowRequest, "record", h.Data, typ); e != nil {
+			return e
+		}
+		if mtd, e = workflowKeepMetadata("record", mtd, h, stored); e != nil {
 			return e
 		}
 	}
@@ -429,12 +462,15 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 		mtd = &UsrMtd{Enabled: true}
 	}
 	if etag != "" {
-		h, err := org.workflowRead(ctx, WorkflowHive, name)
+		h, stored, err := org.workflowReadStored(ctx, WorkflowHive, name)
 		if err != nil {
 			return err
 		}
 		if h.SysMtd.Etag != etag || h.SysMtd.WriteVersion != expectedVersion {
 			return ErrWorkflowRecordChanged
+		}
+		if mtd, err = workflowKeepMetadata("workflow", mtd, h, stored); err != nil {
+			return err
 		}
 	}
 	_, e = org.workflowVersionedCAS(ctx, WorkflowHive, name, c, etag, expectedVersion, mtd)

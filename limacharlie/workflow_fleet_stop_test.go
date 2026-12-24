@@ -178,6 +178,14 @@ func TestWorkflowFleetPagesAskAgain(t *testing.T) {
 	require.Equal(t, []any{nil, nil, nil, nil, "c1"}, cursors)
 	require.Len(t, pages[0].Unknown, 1)
 
+	// A region that cannot answer is not asked again.
+	closed := testAttentionPage(true, "")
+	closed.Unknown = []WorkflowFleetUnknownOrg{{OID: workflowTestOID(2), Reason: "NOT_OPEN"}, {OID: workflowTestOID(3), Reason: "NOT_SUPPORTED"}}
+	pages, cursors, err = walk(t.Context(), 5, closed)
+	require.NoError(t, err)
+	require.Equal(t, []any{nil}, cursors)
+	require.Equal(t, closed.Unknown, pages[0].Unknown)
+
 	// The page that is there stays when the next request fails, or ctx ends.
 	pages, _, err = walk(t.Context(), 1, silent(one, 2), 500)
 	require.ErrorIs(t, err, ErrWorkflowIncomplete)
@@ -205,7 +213,7 @@ func TestWorkflowFleetStopAndLift(t *testing.T) {
 	ends := result(1, "stopped", "")
 	runs := uint64(3)
 	ends.Runs, ends.RunsAtLeast = &runs, true
-	page := WorkflowFleetStopPage{StopID: testStopID, Results: []WorkflowFleetStopResult{ends, held, result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_allowed", "")}, Cursor: "c1"}
+	page := WorkflowFleetStopPage{StopID: testStopID, Results: []WorkflowFleetStopResult{ends, held, result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_allowed", ""), result(6, "unknown", "NOT_OPEN"), result(7, "unknown", "NOT_SUPPORTED"), result(8, "unknown", "SITE_UNAVAILABLE")}, Cursor: "c1"}
 	g := &testFleetGateway{replies: []any{page, page}}
 	in := WorkflowFleetStopRequest{StopID: testStopID, Target: WorkflowFleetTarget{Workflow: "contain"}, Reason: "It tags the wrong hosts.", GroupID: testGroupID, DryRun: true, Limit: 5}
 	got, err := g.org(t).WorkflowFleetStop(t.Context(), in)
@@ -216,9 +224,9 @@ func TestWorkflowFleetStopAndLift(t *testing.T) {
 	for _, row := range got.Results {
 		maybe = append(maybe, row.MaybeDone())
 	}
-	require.Equal(t, []bool{false, false, true, false, false}, maybe)
+	require.Equal(t, []bool{false, false, true, false, false, false, false, true}, maybe)
 
-	_, err = g.org(t).WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, Reason: "Fixed.", OIDs: []string{workflowTestOID(1), workflowTestOID(2), workflowTestOID(3), workflowTestOID(4), workflowTestOID(5)}, Cursor: "c0"})
+	_, err = g.org(t).WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, Reason: "Fixed.", OIDs: []string{workflowTestOID(1), workflowTestOID(2), workflowTestOID(3), workflowTestOID(4), workflowTestOID(5), workflowTestOID(6), workflowTestOID(7), workflowTestOID(8)}, Cursor: "c0"})
 	require.NoError(t, err)
 	require.Equal(t, "lift", g.sent[1]["action"])
 	require.NotContains(t, g.sent[1], "scope")
