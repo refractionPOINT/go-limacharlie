@@ -294,6 +294,8 @@ type shape struct {
 	UniqueItems                                                bool
 	pattern                                                    *regexp.Regexp
 	extra                                                      *shape
+	// closed is a list of closedLists: no reply may have another value there.
+	closed bool
 }
 
 var definitions map[string]*shape
@@ -304,7 +306,7 @@ func init() {
 	}
 	mustJSON(schema, &s)
 	definitions = s.Defs
-	maps.Copy(definitions, laterDefinitions())
+	maps.Copy(definitions, answerDefinitions())
 	var prepare func(*shape)
 	prepare = func(d *shape) {
 		if d == nil {
@@ -329,14 +331,24 @@ func init() {
 	for _, d := range definitions {
 		prepare(d)
 	}
+	for _, at := range closedLists {
+		model, field, _ := strings.Cut(at, ".")
+		definitions[model].Properties[field].closed = true
+	}
 }
-func (d *shape) check(v any, p string) error {
+func (d *shape) check(v any, p string) error { return d.match(v, p, false) }
+
+// match is check, or for a reply what check is with values that an engine with
+// a later contract may have in its lists (see Project).
+func (d *shape) match(v any, p string, reply bool) error {
 	bad := func() error { return fmt.Errorf("%w at %s", Invalid, p) }
 	if d == nil {
 		return bad()
 	}
+	reply = reply && !d.closed
 	if d.Ref != "" {
-		if e := definitions[strings.TrimPrefix(d.Ref, "#/$defs/")].check(v, p); e != nil {
+		name := strings.TrimPrefix(d.Ref, "#/$defs/")
+		if e := definitions[name].match(v, p, reply && !unprojected[name]); e != nil {
 			return e
 		}
 		// The only keywords that the schema puts next to a $ref
@@ -351,10 +363,11 @@ func (d *shape) check(v any, p string) error {
 	}
 	if d.Enum != nil {
 		s, ok := v.(string)
-		if !ok || !slices.Contains(d.Enum, s) {
+		if !ok || !slices.Contains(d.Enum, s) && !(reply && laterValue.MatchString(s)) {
 			return bad()
 		}
 	}
+	// A list inside an alternative can be what tells it from the others.
 	if d.OneOf != nil {
 		count := 0
 		for _, a := range d.OneOf {
@@ -378,7 +391,7 @@ func (d *shape) check(v any, p string) error {
 			}
 		}
 		for k, x := range m {
-			if d.PropertyNames != nil && d.PropertyNames.check(k, p) != nil {
+			if d.PropertyNames != nil && d.PropertyNames.match(k, p, reply) != nil {
 				return bad()
 			}
 			sub := d.Properties[k]
@@ -390,7 +403,7 @@ func (d *shape) check(v any, p string) error {
 				sub = d.extra
 				path = p + "/*"
 			}
-			if e := sub.check(x, path); e != nil {
+			if e := sub.match(x, path, reply); e != nil {
 				return e
 			}
 		}
@@ -401,7 +414,7 @@ func (d *shape) check(v any, p string) error {
 		}
 		seen := map[string]bool{}
 		for i, x := range a {
-			if e := d.Items.check(x, p+"/"+strconv.Itoa(i)); e != nil {
+			if e := d.Items.match(x, p+"/"+strconv.Itoa(i), reply); e != nil {
 				return e
 			}
 			if d.UniqueItems {
@@ -442,11 +455,14 @@ func (d *shape) check(v any, p string) error {
 
 // Full resolver results have relationships between fields that the scalar
 // schema cannot express. Recorded projections are validated separately.
-func validateModel(name string, v any) error {
-	if err := definitions[name].check(v, ""); err != nil {
+func validateModel(name string, v any) error { return validateAs(name, v, false) }
+
+// validateAs is validateModel, with a match for a reply.
+func validateAs(name string, v any, reply bool) error {
+	if err := (&shape{Ref: "#/$defs/" + name}).match(v, "", reply); err != nil {
 		return err
 	}
-	switch strings.TrimPrefix(name, laterPrefix) {
+	switch strings.TrimPrefix(name, answerPrefix) {
 	case "StartRunRequest", "StartDrRunRequest":
 		obj := v.(Object)
 		if obj["delay_seconds"] != nil && obj["start_at_ms"] != nil {
