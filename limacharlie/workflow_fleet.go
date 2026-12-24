@@ -95,14 +95,11 @@ type WorkflowFleetActivation struct {
 	Stop *wf.Stop `json:"stop,omitempty"`
 	// LastRunMS is when the last run was created, LastState its state and
 	// OpenAlerts how many alerts of the workflow are open. They come with
-	// Health. Without the permission the item has HealthWithheld instead, and
-	// from a region that cannot tell yet HealthUnsupported: a missing last run
-	// then does not mean that the workflow never ran.
-	LastRunMS         uint64  `json:"last_run_ms,omitempty"`
-	LastState         string  `json:"last_state,omitempty"`
-	OpenAlerts        *uint64 `json:"open_alerts,omitempty"`
-	HealthWithheld    bool    `json:"health_withheld,omitempty"`
-	HealthUnsupported bool    `json:"health_unsupported,omitempty"`
+	// Health. Without the permission the item has HealthWithheld instead.
+	LastRunMS      uint64  `json:"last_run_ms,omitempty"`
+	LastState      string  `json:"last_state,omitempty"`
+	OpenAlerts     *uint64 `json:"open_alerts,omitempty"`
+	HealthWithheld bool    `json:"health_withheld,omitempty"`
 }
 
 // WorkflowFleetReach says which orgs a list is about. It comes with the first

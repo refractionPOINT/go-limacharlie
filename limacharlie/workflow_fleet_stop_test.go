@@ -164,7 +164,7 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 		return row
 	}
 	waits := testAttentionPage(true, "", wait(2, 10, 100), wait(1, 20, 200))
-	waits.Unknown = []WorkflowFleetUnknownOrg{{OID: workflowTestOID(3), Reason: "NOT_SUPPORTED", Option: "order"}}
+	waits.Unknown = []WorkflowFleetUnknownOrg{{OID: workflowTestOID(3), Reason: "NOT_SUPPORTED"}}
 	waits.Incomplete = []WorkflowFleetNamedOrg{{OID: workflowTestOID(1), Name: "Tenant"}}
 	in := WorkflowFleetAttentionRequest{Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting"}}
 	page, sent, err := ask(in, waits)
@@ -539,7 +539,7 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	stale := testFleetItem(workflowTestOID(2), "contain", "blocked")
 	stale.StaleReference, stale.HealthWithheld = &wf.StaleReference{Kind: "ai_agent", Name: "SOC triage"}, true
 	off := testFleetItem(workflowTestOID(3), "contain", "disabled")
-	off.DisabledBecause, off.ExpiredAtMS, off.HealthUnsupported = "expired", 5, true
+	off.DisabledBecause, off.ExpiredAtMS = "expired", 5
 	page := WorkflowFleetPage{Items: []WorkflowFleetActivation{item, stale, off}}
 	g := &testFleetGateway{replies: []any{page}}
 	got, err := g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Health: true})

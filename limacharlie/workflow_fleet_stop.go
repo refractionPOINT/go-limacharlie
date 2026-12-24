@@ -25,10 +25,6 @@ type WorkflowFleetUnknownOrg struct {
 	// ORG_NOT_IN_REGION: the region does not have the org. NOT_OPEN: Workflows
 	// is not open in the region, so nothing is missing.
 	Reason string `json:"reason"`
-	// Option is order or by_workflow, with NOT_SUPPORTED: the region only does
-	// not know this option of WorkflowFleetAttentionRequest. The numbers of the
-	// org are there. For its rows, ask again without the option.
-	Option string `json:"option,omitempty"`
 }
 
 // WorkflowFleetNamedOrg is an org by its ID, and its name when it is known.
