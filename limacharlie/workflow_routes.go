@@ -41,7 +41,7 @@ func (org *Organization) WorkflowCatalog(ctx context.Context, in wf.CatalogReque
 	return workflowCall[wf.Catalog](ctx, org, "catalog", in)
 }
 
-// WorkflowChangeRecords sends POST /records/change once. Requires workflow_policy.get, workflow_policy.set.
+// WorkflowChangeRecords sends POST /records/change once. Requires workflow_policy.get, workflow_policy.set, workflow.evidence.get.
 func (org *Organization) WorkflowChangeRecords(ctx context.Context, in wf.ChangeRecordsRequest) (*wf.RecordChanges, error) {
 	return workflowCall[wf.RecordChanges](ctx, org, "change_records", in)
 }
@@ -705,7 +705,7 @@ func (org *Organization) WorkflowSearchEvidencePages(ctx context.Context, in wf.
 	})
 }
 
-// WorkflowSearchRecords sends POST /records/search once. Requires workflow_policy.get.
+// WorkflowSearchRecords sends POST /records/search once. Requires workflow_policy.get, workflow.evidence.get.
 func (org *Organization) WorkflowSearchRecords(ctx context.Context, in wf.SearchRecordsRequest) (*wf.RecordPage, error) {
 	return workflowCall[wf.RecordPage](ctx, org, "search_records", in)
 }

@@ -25,7 +25,23 @@ type WorkflowFleetUnknownOrg struct {
 	// ORG_NOT_IN_REGION: the region does not have the org. NOT_OPEN: Workflows
 	// is not open in the region, so nothing is missing.
 	Reason string `json:"reason"`
+	// Option is order or by_workflow, with NOT_SUPPORTED: the region only does
+	// not know this option of WorkflowFleetAttentionRequest. The numbers of the
+	// org are there. For its rows, ask again without the option.
+	Option string `json:"option,omitempty"`
 }
+
+// WorkflowFleetNamedOrg is an org by its ID, and its name when it is known.
+type WorkflowFleetNamedOrg struct {
+	OID  string `json:"oid"`
+	Name string `json:"name,omitempty"`
+}
+
+// The orders of WorkflowFleetAttention.
+const (
+	WorkflowFleetNewest    = "newest"
+	WorkflowFleetEndsFirst = "ends_first"
+)
 
 // WorkflowFleetAttentionRequest selects the runs that need a person. Every
 // field is optional. Without OIDs or GroupID it is about every org the caller
@@ -39,9 +55,21 @@ type WorkflowFleetAttentionRequest struct {
 	Workflow string `json:"workflow,omitempty"`
 	// SinceMS is since when to list failed runs; 0 is the last 24 hours. What
 	// waits or is unclear is listed however old it is.
-	SinceMS uint64   `json:"since_ms,omitempty"`
-	GroupID string   `json:"group_id,omitempty"`
-	OIDs    []string `json:"oids,omitempty"`
+	SinceMS uint64 `json:"since_ms,omitempty"`
+	// Order is empty or WorkflowFleetNewest for the newest first, or
+	// WorkflowFleetEndsFirst for the wait that ends first, only with the kind
+	// waiting alone. When the wait of a run ends between two pages, the run can
+	// come again with the end of its next wait: the later row is the right one.
+	Order string `json:"order,omitempty"`
+	// ByWorkflow lists one row for each org and workflow, its newest failed run,
+	// with the number of them in Runs, only with the kind failed alone.
+	ByWorkflow bool `json:"by_workflow,omitempty"`
+	// CountKinds are the kinds whose numbers the first page has, whatever Kinds
+	// is: nil is all three, and an empty list none. Counting takes the regions
+	// time, so leave out what you do not show.
+	CountKinds []string `json:"count_kinds,omitzero"`
+	GroupID    string   `json:"group_id,omitempty"`
+	OIDs       []string `json:"oids,omitempty"`
 	// Cursor is the previous page's Cursor. Send the other fields unchanged,
 	// also a SinceMS of 0: the cursor keeps the time of the first page.
 	Cursor string `json:"cursor,omitempty"`
@@ -57,23 +85,30 @@ type WorkflowFleetAttentionItem struct {
 	wf.AttentionItem
 }
 
-// WorkflowFleetAttentionOrg has the numbers of an org, for all kinds.
+// WorkflowFleetAttentionOrg has the numbers of an org. A kind that was not
+// counted has none, which is not 0.
 type WorkflowFleetAttentionOrg struct {
 	Name string `json:"name,omitempty"`
 	wf.AttentionCounts
 }
 
 // WorkflowFleetAttentionTotals are the sums over the orgs that answered. With
-// AtLeast there may be more than were counted, also when a number is 0.
+// AtLeast there may be more than were counted, also when a number is 0. A kind
+// that was not counted has no number.
 type WorkflowFleetAttentionTotals struct {
-	Failed  uint64 `json:"failed"`
-	Waiting uint64 `json:"waiting"`
-	Unclear uint64 `json:"unclear"`
-	AtLeast bool   `json:"at_least"`
+	Failed  *uint64 `json:"failed,omitempty"`
+	Waiting *uint64 `json:"waiting,omitempty"`
+	Unclear *uint64 `json:"unclear,omitempty"`
+	AtLeast bool    `json:"at_least"`
+	// Workflows is the number of rows of the whole list with ByWorkflow, and
+	// with WorkflowsAtLeast there may be more.
+	Workflows        *uint64 `json:"workflows,omitempty"`
+	WorkflowsAtLeast bool    `json:"workflows_at_least,omitempty"`
 }
 
 // WorkflowFleetAttentionPage lists one kind after the other, each with the
-// newest first. A page may hold no items and still carry a Cursor.
+// newest first unless the request has another Order. A page may hold no items
+// and still carry a Cursor.
 type WorkflowFleetAttentionPage struct {
 	// WorkflowFleetReach is about workflow.run.get.
 	WorkflowFleetReach
@@ -82,7 +117,11 @@ type WorkflowFleetAttentionPage struct {
 	Orgs    []WorkflowFleetAttentionOrg   `json:"orgs,omitempty"`
 	Items   []WorkflowFleetAttentionItem  `json:"items"`
 	Unknown []WorkflowFleetUnknownOrg     `json:"unknown"`
-	SinceMS uint64                        `json:"since_ms"`
+	// Incomplete are the orgs with more runs than a region reads for a list with
+	// Order or ByWorkflow: their rows are right, but others may be missing, also
+	// one that belongs at the top. Add them up over all pages, as Unknown.
+	Incomplete []WorkflowFleetNamedOrg `json:"incomplete,omitempty"`
+	SinceMS    uint64                  `json:"since_ms"`
 	// AsOfMS is when the first page was read. What came later may be missing.
 	AsOfMS uint64 `json:"as_of_ms"`
 	Cursor string `json:"cursor,omitempty"`
@@ -361,8 +400,26 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	if in.Workflow != "" && !ValidWorkflowName(in.Workflow) {
 		return nil, workflowRequestError("Workflow is not a workflow name")
 	}
-	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), func(s string) bool { return slices.Contains(workflowAttentionKinds, s) }) {
-		return nil, workflowRequestError("Kinds are failed, waiting and unclear, each at most once")
+	isKind := func(s string) bool { return slices.Contains(workflowAttentionKinds, s) }
+	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), isKind) || !workflowListValid(in.CountKinds, len(workflowAttentionKinds), isKind) {
+		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting and unclear, each at most once")
+	}
+	endsFirst := in.Order == WorkflowFleetEndsFirst
+	switch {
+	case in.Order != "" && in.Order != WorkflowFleetNewest && !endsFirst:
+		return nil, workflowRequestError("Order is WorkflowFleetNewest or WorkflowFleetEndsFirst")
+	case endsFirst && !slices.Equal(in.Kinds, []string{"waiting"}):
+		return nil, workflowRequestError("WorkflowFleetEndsFirst needs the kind waiting alone")
+	case in.ByWorkflow && !slices.Equal(in.Kinds, []string{"failed"}):
+		return nil, workflowRequestError("ByWorkflow needs the kind failed alone")
+	}
+	counted := in.CountKinds
+	if counted == nil {
+		counted = workflowAttentionKinds
+	}
+	var totals []string
+	if len(counted) > 0 || in.ByWorkflow {
+		totals = append([]string{"at_least"}, counted...)
 	}
 	if in.SinceMS > 1<<53-1 {
 		return nil, workflowRequestError("SinceMS is a time in milliseconds since 1970")
@@ -372,13 +429,21 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		first := in.Cursor == ""
 		if !ok || !workflowFleetRows(answer["items"], "AttentionItem") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
 			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) ||
-			first && !workflowFleetHas(answer["totals"], append([]string{"at_least"}, workflowAttentionKinds...)...) ||
-			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
+			first && totals != nil && !workflowFleetHas(answer["totals"], totals...) ||
+			(first && len(counted) > 0 || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
 			return false
 		}
+		type group struct{ oid, workflow string }
+		groups := map[group]bool{}
 		for i, row := range p.Items {
+			if of := (group{row.OID, row.Workflow}); in.ByWorkflow {
+				if row.Runs == 0 || groups[of] {
+					return false
+				}
+				groups[of] = true
+			}
 			if len(in.Kinds) > 0 && !slices.Contains(in.Kinds, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow ||
-				!slices.Contains(workflowAttentionKinds, row.Kind) || i > 0 && compareWorkflowAttention(p.Items[i-1], row) >= 0 {
+				!slices.Contains(workflowAttentionKinds, row.Kind) || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {
 				return false
 			}
 			oids = append(oids, row.OID)
@@ -386,14 +451,22 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		for _, row := range p.Orgs {
 			oids = append(oids, row.OID)
 		}
+		for _, row := range p.Incomplete {
+			oids = append(oids, row.OID)
+		}
 		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
 	})
 }
 
-// compareWorkflowAttention is the order of the rows: by kind, the newest first.
-func compareWorkflowAttention(a, b WorkflowFleetAttentionItem) int {
+// compareWorkflowAttention is the order of the rows: by kind, and the newest or
+// the wait that ends first.
+func compareWorkflowAttention(a, b WorkflowFleetAttentionItem, endsFirst bool) int {
+	when := cmp.Compare(b.AtMS, a.AtMS)
+	if endsFirst {
+		when = cmp.Compare(a.ExpiresAtMS, b.ExpiresAtMS)
+	}
 	return cmp.Or(cmp.Compare(slices.Index(workflowAttentionKinds, a.Kind), slices.Index(workflowAttentionKinds, b.Kind)),
-		cmp.Compare(b.AtMS, a.AtMS), cmp.Compare(a.OID, b.OID), cmp.Compare(a.RunID, b.RunID))
+		when, cmp.Compare(a.OID, b.OID), cmp.Compare(a.RunID, b.RunID))
 }
 
 // WorkflowFleetStop sends POST /workflows-fleet/stops once: it ends the open

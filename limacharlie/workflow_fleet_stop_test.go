@@ -54,8 +54,9 @@ func testAttention(kind string, n int, at uint64) WorkflowFleetAttentionItem {
 func testAttentionPage(first bool, cursor string, items ...WorkflowFleetAttentionItem) WorkflowFleetAttentionPage {
 	p := WorkflowFleetAttentionPage{Items: append([]WorkflowFleetAttentionItem{}, items...), Unknown: []WorkflowFleetUnknownOrg{}, SinceMS: 1000, AsOfMS: 2000, Cursor: cursor}
 	if first {
-		p.Totals = &WorkflowFleetAttentionTotals{Failed: 3, AtLeast: true}
-		p.Orgs = []WorkflowFleetAttentionOrg{{Name: "Tenant", AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), Failed: 3, AtLeast: true}}}
+		failed, none := uint64(3), uint64(0)
+		p.Totals = &WorkflowFleetAttentionTotals{Failed: &failed, Waiting: &none, Unclear: &none, AtLeast: true}
+		p.Orgs = []WorkflowFleetAttentionOrg{{Name: "Tenant", AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), Failed: &failed, Waiting: &none, Unclear: &none, AtLeast: true}}}
 	}
 	return p
 }
@@ -113,6 +114,9 @@ func TestWorkflowFleetAttention(t *testing.T) {
 	for name, in := range map[string]WorkflowFleetAttentionRequest{
 		"kind": {Kinds: []string{"slow"}}, "kind twice": {Kinds: []string{"failed", "failed"}}, "workflow": {Workflow: "A"},
 		"limit": {Limit: 501}, "org": {OIDs: []string{"x"}}, "cursor": {Cursor: "a b"}, "time": {SinceMS: 1 << 60},
+		"order": {Order: "oldest"}, "order of all": {Order: WorkflowFleetEndsFirst}, "counted": {CountKinds: []string{"slow"}},
+		"order of two": {Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting", "failed"}},
+		"by workflow":  {ByWorkflow: true, Kinds: []string{"waiting"}},
 	} {
 		_, err := g.org(t).WorkflowFleetAttention(t.Context(), in)
 		require.ErrorIs(t, err, ErrWorkflowRequest, name)
@@ -126,7 +130,7 @@ func TestWorkflowFleetAttention(t *testing.T) {
 		"no totals":    func(d Dict) { delete(d, "totals") },
 		"half totals":  func(d Dict) { delete(d["totals"].(map[string]any), "unclear") },
 		"no orgs":      func(d Dict) { delete(d, "orgs") },
-		"half an org":  func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "unclear") },
+		"half an org":  func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "oid") },
 		"no unknown":   func(d Dict) { delete(d, "unknown") },
 		"no items":     func(d Dict) { delete(d, "items") },
 		"unknown org":  func(d Dict) { d["unknown"] = []Dict{{"oid": workflowTestOID(3), "reason": "SITE_UNAVAILABLE"}} },
@@ -142,6 +146,76 @@ func TestWorkflowFleetAttention(t *testing.T) {
 		_, err = (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetAttention(t.Context(), in)
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
 	}
+}
+
+// The options put the most urgent rows first, and a kind that nobody counted
+// has no number.
+func TestWorkflowFleetAttentionOptions(t *testing.T) {
+	ask := func(in WorkflowFleetAttentionRequest, page any) (*WorkflowFleetAttentionPage, Dict, error) {
+		g := &testFleetGateway{replies: []any{page}}
+		out, err := g.org(t).WorkflowFleetAttention(t.Context(), in)
+		require.Len(t, g.sent, 1)
+		return out, g.sent[0], err
+	}
+	wait := func(n int, at, ends uint64) WorkflowFleetAttentionItem {
+		row := testAttention("waiting", n, at)
+		row.ExpiresAtMS = ends
+		return row
+	}
+	waits := testAttentionPage(true, "", wait(2, 10, 100), wait(1, 20, 200))
+	waits.Unknown = []WorkflowFleetUnknownOrg{{OID: workflowTestOID(3), Reason: "NOT_SUPPORTED", Option: "order"}}
+	waits.Incomplete = []WorkflowFleetNamedOrg{{OID: workflowTestOID(1), Name: "Tenant"}}
+	in := WorkflowFleetAttentionRequest{Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting"}}
+	page, sent, err := ask(in, waits)
+	require.NoError(t, err)
+	require.Equal(t, &waits, page)
+	require.Equal(t, Dict{"order": "ends_first", "kinds": []any{"waiting"}}, sent)
+	waits.Items[0], waits.Items[1] = waits.Items[1], waits.Items[0]
+	_, _, err = ask(in, waits)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	in.OIDs = []string{workflowTestOID(2), workflowTestOID(3)}
+	alone := testAttentionPage(false, "", wait(2, 10, 100))
+	in.Cursor = "c1"
+	_, _, err = ask(in, alone)
+	require.NoError(t, err)
+	alone.Incomplete = []WorkflowFleetNamedOrg{{OID: workflowTestOID(1)}}
+	_, _, err = ask(in, alone)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "an org that nobody asked for")
+
+	group := func(n int, at, runs uint64) WorkflowFleetAttentionItem {
+		row := testAttention("failed", n, at)
+		row.Runs = runs
+		return row
+	}
+	rows := uint64(2)
+	in = WorkflowFleetAttentionRequest{ByWorkflow: true, Kinds: []string{"failed"}}
+	groups := testAttentionPage(true, "", group(2, 20, 100), group(1, 10, 1))
+	groups.Items[0].RunsAtLeast, groups.Totals.Workflows = true, &rows
+	page, _, err = ask(in, groups)
+	require.NoError(t, err)
+	require.Equal(t, &groups, page)
+	for name, items := range map[string][]WorkflowFleetAttentionItem{
+		"no number": {group(2, 20, 0)}, "one workflow twice": {group(2, 20, 1), group(2, 10, 1)},
+	} {
+		_, _, err = ask(in, testAttentionPage(true, "", items...))
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+	}
+
+	// Nil counts every kind, and an empty list none.
+	in = WorkflowFleetAttentionRequest{CountKinds: []string{"waiting"}}
+	some := testAttentionPage(true, "")
+	some.Totals.Failed, some.Totals.Unclear, some.Orgs[0].Failed, some.Orgs[0].Unclear = nil, nil, nil, nil
+	page, sent, err = ask(in, some)
+	require.NoError(t, err)
+	require.Nil(t, page.Totals.Failed)
+	require.Equal(t, Dict{"count_kinds": []any{"waiting"}}, sent)
+	_, sent, err = ask(WorkflowFleetAttentionRequest{}, some)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a kind that was asked for has no number")
+	require.Empty(t, sent)
+	page, sent, err = ask(WorkflowFleetAttentionRequest{CountKinds: []string{}}, testAttentionPage(false, ""))
+	require.NoError(t, err)
+	require.Nil(t, page.Totals)
+	require.Equal(t, Dict{"count_kinds": []any{}}, sent)
 }
 
 // The next page starts after the rows of an org that did not answer, so the

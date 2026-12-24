@@ -12,12 +12,15 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
+- `WorkflowSearchRecords`, `WorkflowSearchRecordsPages` and `WorkflowChangeRecords` need `workflow.evidence.get` as well: a record can hold what a run read.
 
 ### Workflows: look at and stop many organizations
 
 These need a workflow service of generation 4. An organization in an older region is unknown with `NOT_SUPPORTED`: it may have workflows, and nobody read or stopped them. With `NOT_OPEN` Workflows is not open in its region.
 
 - `WorkflowFleetAttention` and `WorkflowFleetAttentionPages` list the runs that failed, wait for a person or have an unclear outcome, in every organization that you can read. `About` of an item is what its run is about: its subject, sensor, detection and case. When the region of an organization does not answer, the `Pages` call asks for the page again, and `Unknown` names the organizations that stay silent.
+- `Order` of `WorkflowFleetAttentionRequest` puts the wait that ends first at the top (`WorkflowFleetEndsFirst`), and `ByWorkflow` lists one row for each workflow that failed in an organization, with the number of failed runs. A region that does not know the option is in `Unknown` with `Option`, and `Incomplete` names the organizations that have more runs than such a list reads.
+- `CountKinds` says whose numbers the first page has. `Failed`, `Waiting` and `Unclear` of `WorkflowFleetAttentionTotals` and of `Orgs` are pointers: nil means that nobody counted, which is not 0.
 - `WorkflowFleetStop` ends the runs of a workflow, of one version of it or of everything in many organizations, and refuses new ones until `WorkflowFleetLift`. Both have `DryRun`. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice.
 - A stop takes nothing back: hosts that a workflow isolated stay isolated until someone reconnects them. `WorkflowFleetStopChanges` and `WorkflowFleetStopChangesPages` list what stays behind, the isolated hosts first, before a stop or after it.
 - The first page of `WorkflowFleetAttention`, `WorkflowFleetActivations` and `WorkflowFleetStopChanges` says which organizations the list is about (`WorkflowFleetReach`): `Asked` is how many, `NotAllowed` those that are left out because you lack the permission, at most 1,000, and `NotAllowedCount` the number of all of them. With `Asked` 0 an empty list says nothing about any organization. An older service leaves `Asked` nil: it cannot tell.
