@@ -166,7 +166,9 @@ An inconsistent create response leaves the outcome unknown.
   again.
 - `WorkflowFleetActivationsPages` lists policy status across your
   organizations. An org whose region did not answer is listed with state
-  `unknown` and reason `SITE_UNAVAILABLE`.
+  `unknown` and reason `SITE_UNAVAILABLE`. With `NOT_SUPPORTED` its region
+  cannot answer this yet, so it may have workflows that nobody read, and with
+  `NOT_OPEN` Workflows is not open in its region.
 - `WorkflowFleetAttentionPages` lists the runs that need a person across your
   organizations. An empty list is not an all-clear for organizations that
   nobody asked: `Asked` and `NotAllowedCount` of the first page say how many
