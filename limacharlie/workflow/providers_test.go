@@ -25,6 +25,7 @@ func TestProviderActions(t *testing.T) {
 		{"mail.message@2", "lc", "read", "MailInput", "MailRecord"},
 		{"mail.action@1", "lc", "read", "MailActionInput", "MailObservation"},
 		{"mail.quarantine@1", "lc", "effect", "MailQuarantineInput", "MailDispatch"},
+		{"mail.quarantine@2", "lc", "effect", "MailQuarantineInput", "MailDispatch"},
 		{"okta.user@1", "okta", "read", "OktaUserInput", "OktaUser"},
 		{"okta.suspend@1", "okta", "effect", "OktaSuspendInput", "OktaDispatch"},
 		{"jira.inspect@1", "jira", "read", "TicketLink", "TicketPlan"},

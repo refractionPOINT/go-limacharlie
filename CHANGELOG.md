@@ -14,6 +14,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
 - `WorkflowSearchRecords`, `WorkflowSearchRecordsPages` and `WorkflowChangeRecords` need `workflow.evidence.get` as well: a record can hold what a run read.
 
+### Workflows: operations that say why they refused
+
+- `DefaultCatalog` is the catalog of generation 5. It adds `cases.note@2`, `mail.quarantine@2`, `adapter.disable@2` and `adapter.enable@2`, which name why they refused, for example `case_not_found`, `message_changed` or `access_denied`. `cases.note@2` does not write to a merged case: it fails with `case_merged`. `mail.quarantine@2` also needs `mailsec.get` on the key of the workflow. `cases.note@2` needs the same extension grant as `cases.note@1`. The catalog also has the operators `and_then` and `or_else`, which stop at the first side that decides.
+- A package that an earlier catalog built keeps running. `DetailCode` can be `identity_denied`: the key of the workflow lacks a permission that the step needs, or the organization is on hold.
+
 ### Workflows: look at and stop many organizations
 
 These need a workflow service of generation 4. An organization in an older region is unknown with `NOT_SUPPORTED`: it may have workflows, and nobody read or stopped them. With `NOT_OPEN` Workflows is not open in its region.
