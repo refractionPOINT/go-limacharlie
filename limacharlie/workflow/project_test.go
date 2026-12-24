@@ -15,6 +15,8 @@ func TestProject(t *testing.T) {
 			Name, Model, Text string
 			Dropped           []string
 			Projected         json.RawMessage
+			// Later: the reply has a value that this version does not know.
+			Later bool
 		}
 	}
 	mustJSON(VectorsJSON(), &v)
@@ -34,8 +36,11 @@ func TestProject(t *testing.T) {
 			if err != nil || string(got) != string(want) || !slices.Equal(dropped, x.Dropped) {
 				t.Fatalf("%s\n%s\n%v %v", got, want, dropped, err)
 			}
-			if Validate(x.Model, got) != nil || len(dropped) > 0 && Validate(x.Model, []byte(x.Text)) == nil {
+			if (Validate(x.Model, got) != nil) != x.Later || len(dropped) > 0 && Validate(x.Model, []byte(x.Text)) == nil {
 				t.Fatal("not strict")
+			}
+			if again, more, err := Project(x.Model, got); err != nil || more != nil || string(again) != string(got) {
+				t.Fatal(string(again), more, err)
 			}
 		})
 	}

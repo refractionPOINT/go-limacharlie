@@ -1650,6 +1650,8 @@ type MonitorStatus struct {
 	ChangedMS uint64 `json:"changed_ms"`
 	Reason    string `json:"reason,omitempty"`
 	Message   string `json:"message,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	StepID    string `json:"step_id,omitempty"`
 }
 type Monitors struct {
 	Items  []MonitorStatus `json:"items"`
@@ -1803,12 +1805,13 @@ type WaitCounts struct {
 	Unknown           WaitCount `json:"unknown"`
 }
 type RunPage struct {
-	Items      []Run       `json:"items"`
-	Cursor     string      `json:"cursor,omitempty"`
-	WaitCounts *WaitCounts `json:"wait_counts,omitempty"`
-	Incomplete bool        `json:"incomplete,omitempty"`
-	NotKept    uint64      `json:"not_kept,omitempty"`
-	FindFromMS uint64      `json:"find_from_ms,omitempty"`
+	Items              []Run       `json:"items"`
+	Cursor             string      `json:"cursor,omitempty"`
+	WaitCounts         *WaitCounts `json:"wait_counts,omitempty"`
+	Incomplete         bool        `json:"incomplete,omitempty"`
+	NotKept            uint64      `json:"not_kept,omitempty"`
+	FindFromMS         uint64      `json:"find_from_ms,omitempty"`
+	ChangesNotSearched bool        `json:"changes_not_searched,omitempty"`
 }
 type ChangeUndo struct {
 	State        string `json:"state"`
@@ -2196,6 +2199,8 @@ type HealthEventBody struct {
 	EffectID      string      `json:"effect_id,omitempty"`
 	ObligationID  string      `json:"obligation_id,omitempty"`
 	TopRunID      string      `json:"top_run_id,omitempty"`
+	Workflows     []string    `json:"workflows,omitempty"`
+	RebuildByMS   uint64      `json:"rebuild_by_ms,omitempty"`
 }
 type HealthEvent struct {
 	Routing HealthRouting   `json:"routing"`
@@ -2288,26 +2293,31 @@ type AttentionItem struct {
 	State         string    `json:"state"`
 	AtMS          uint64    `json:"at_ms"`
 	ExpiresAtMS   uint64    `json:"expires_at_ms,omitempty"`
+	Runs          uint64    `json:"runs,omitempty"`
+	RunsAtLeast   bool      `json:"runs_at_least,omitempty"`
 	About         *RunAbout `json:"about,omitempty"`
 }
 type AttentionCounts struct {
-	OID     string `json:"oid"`
-	Failed  uint64 `json:"failed"`
-	Waiting uint64 `json:"waiting"`
-	Unclear uint64 `json:"unclear"`
-	AtLeast bool   `json:"at_least,omitempty"`
+	OID     string  `json:"oid"`
+	Failed  *uint64 `json:"failed,omitempty"`
+	Waiting *uint64 `json:"waiting,omitempty"`
+	Unclear *uint64 `json:"unclear,omitempty"`
+	AtLeast bool    `json:"at_least,omitempty"`
 }
 type AttentionPosition struct {
-	AtMS  uint64 `json:"at_ms"`
-	OID   string `json:"oid"`
-	RunID string `json:"run_id"`
+	AtMS        uint64 `json:"at_ms"`
+	ExpiresAtMS uint64 `json:"expires_at_ms,omitempty"`
+	OID         string `json:"oid"`
+	RunID       string `json:"run_id"`
 }
 type AttentionPage struct {
-	Items       []AttentionItem    `json:"items"`
-	Through     *AttentionPosition `json:"through,omitempty"`
-	Counts      []AttentionCounts  `json:"counts,omitempty"`
-	AsOfMS      uint64             `json:"as_of_ms"`
-	MissingOids []string           `json:"missing_oids,omitempty"`
+	Items          []AttentionItem    `json:"items"`
+	Through        *AttentionPosition `json:"through,omitempty"`
+	Counts         []AttentionCounts  `json:"counts,omitempty"`
+	AsOfMS         uint64             `json:"as_of_ms"`
+	MissingOids    []string           `json:"missing_oids,omitempty"`
+	IncompleteOids []string           `json:"incomplete_oids,omitempty"`
+	Workflows      *uint64            `json:"workflows,omitempty"`
 }
 type FleetStopResult struct {
 	OID         string  `json:"oid"`
@@ -2883,13 +2893,17 @@ type FleetActivationStatusRequest struct {
 	Health        bool     `json:"health,omitempty"`
 }
 type FleetAttentionRequest struct {
-	Oids     []string           `json:"oids"`
-	Kind     string             `json:"kind"`
-	Workflow string             `json:"workflow,omitempty"`
-	SinceMS  uint64             `json:"since_ms,omitempty"`
-	After    *AttentionPosition `json:"after,omitempty"`
-	Counts   bool               `json:"counts,omitempty"`
-	Limit    uint64             `json:"limit"`
+	Oids       []string           `json:"oids"`
+	Kind       string             `json:"kind"`
+	Workflow   string             `json:"workflow,omitempty"`
+	SinceMS    uint64             `json:"since_ms,omitempty"`
+	UntilMS    uint64             `json:"until_ms,omitempty"`
+	Order      string             `json:"order,omitempty"`
+	ByWorkflow bool               `json:"by_workflow,omitempty"`
+	After      *AttentionPosition `json:"after,omitempty"`
+	Counts     bool               `json:"counts,omitempty"`
+	CountKinds []string           `json:"count_kinds,omitempty"`
+	Limit      uint64             `json:"limit"`
 }
 type FleetStopRequest struct {
 	Action        string   `json:"action"`

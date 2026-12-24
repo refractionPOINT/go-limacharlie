@@ -19,11 +19,16 @@ import (
 // A reply that Validate accepts comes back byte for byte.
 //
 // Only an unknown field of a closed object is dropped. Required fields, types,
-// bounds, enums, duplicate keys and cross-field rules hold as in Validate, and
-// open maps keep every key. A Policy, Capabilities and a BindingDetail are never
+// bounds, duplicate keys and cross-field rules hold as in Validate, and open
+// maps keep every key. A Policy, Capabilities and a BindingDetail are never
 // projected: a reviewer grants them, so an unknown field there refuses the
 // reply instead of leaving a grant out of view. Nor is a Manifest: its digest
 // covers every field.
+//
+// An unknown value of a fixed list stays in the reply as it is, when it has the
+// form of one (laterValue). So whoever reads the result must be ready for a
+// value that it does not know. It refuses the reply inside the four models
+// above, in closedLists, and inside a oneOf.
 //
 // Project is for replies only. A request with an unknown field must fail, or
 // the caller would believe that the field took effect.
@@ -57,20 +62,35 @@ func project(name string, b []byte) (any, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	strict := validateModel(name, v)
-	if strict == nil {
+	refused := validateAs(name, v, true)
+	if refused == nil {
 		return v, nil, nil
 	}
 	dropped := map[string]bool{}
 	v, ok := (&shape{Ref: "#/$defs/" + name}).prune(v, "", dropped)
 	if !ok || len(dropped) == 0 {
-		return nil, nil, strict
+		return nil, nil, refused
 	}
 	// Pruning only removes. Every other rule is checked here, on what is left.
-	if err := validateModel(name, v); err != nil {
+	if err := validateAs(name, v, true); err != nil {
 		return nil, nil, err
 	}
 	return v, slices.Sorted(maps.Keys(dropped)), nil
+}
+
+// laterValue is the form that every value of a list has, so also one that this
+// version does not know.
+var laterValue = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,63}$`)
+
+// closedLists are the fields whose unknown value refuses the reply, because
+// something is decided by it: whether the caller may see the reason of a
+// refusal, what a reviewer grants or has decided, and whether a release is
+// live. A new value in one of them needs every reader first.
+var closedLists = []string{
+	"Error.error_code", "Error.reason_code",
+	"AdapterOperation.kind", "HttpEndpoint.method", "HttpEndpoint.code_chooses",
+	"ReviewTarget.review", "ReleaseSummary.review", "ReleaseHistoryEntry.review", "ReviewDecision.decision",
+	"Release.state", "ActivationStatus.state", "FleetActivation.state", "PolicyCheck.state",
 }
 
 // unprojected are the definitions whose unknown fields refuse the reply: what
