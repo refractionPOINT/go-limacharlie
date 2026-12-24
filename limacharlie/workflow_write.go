@@ -22,7 +22,7 @@ func validWorkflowWriteVersion(v string) bool {
 	return len(v) > 0 && len(v) <= 128 && utf8.ValidString(v)
 }
 
-func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name string, data any, etag, version string, mtd UsrMtd) (*WorkflowWriteReceipt, error) {
+func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name string, data any, etag, version string, mtd *UsrMtd) (*WorkflowWriteReceipt, error) {
 	if (hive != WorkflowHive && hive != WorkflowPolicyHive) || !ValidWorkflowName(name) || etag == "0" ||
 		(etag == "" && version != "") || (etag != "" && !validWorkflowWriteVersion(version)) {
 		return nil, ErrWorkflowRequest
@@ -31,15 +31,14 @@ func (org *Organization) workflowVersionedCAS(ctx context.Context, hive, name st
 	if err != nil {
 		return nil, ErrWorkflowRequest
 	}
-	m, err := wf.Canonical(workflowMetadata(mtd))
-	if err != nil {
-		return nil, ErrWorkflowRequest
-	}
 	creating := etag == ""
 	if creating {
 		etag = "create-only: the record must not exist"
 	}
-	form := url.Values{"data": {string(b)}, "usr_mtd": {string(m)}, "etag": {etag}, "expected_version": {version}}
+	form := url.Values{"data": {string(b)}, "etag": {etag}, "expected_version": {version}}
+	if err := workflowSendMetadata(form, mtd); err != nil {
+		return nil, err
+	}
 	raw, err := org.workflowHTTP(ctx, "hive", "POST", workflowHivePath(org, hive, name), []byte(form.Encode()), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, 64<<10, true, 200)
 	if err != nil {
 		if creating && errors.Is(err, ErrWorkflowRecordChanged) {

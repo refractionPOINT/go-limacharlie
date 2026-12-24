@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"reflect"
+	"slices"
+	"strings"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -29,10 +32,15 @@ type WorkflowRollbackResult struct {
 // history entry's executable fields (package, profile, grants, review) with
 // the current record's live controls (wf.LiveControls: pause, limits, queue,
 // source orgs, retention, owner, monitor, approvers). A live control the current record
-// leaves out stays out. The result is checked as a complete policy.
+// leaves out stays out. The result is checked as a complete policy. A field of
+// the current record that this version does not know refuses the rollback: it
+// may be a live control, such as who may decide, that would be lost.
 func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid string) (wf.Object, error) {
 	if entry.Policy == nil || entry.Policy["package_sha256"] != entry.PackageSHA256 || entry.Policy["profile"] != entry.Profile {
 		return nil, ErrWorkflowRequest
+	}
+	if err := workflowLaterControls(current); err != nil {
+		return nil, err
 	}
 	out := maps.Clone(entry.Policy)
 	for _, k := range wf.LiveControls {
@@ -49,6 +57,21 @@ func WorkflowRollbackPolicy(entry wf.ReleaseHistoryEntry, current wf.Object, oid
 		return nil, err
 	}
 	return out, nil
+}
+
+// workflowLaterControls refuses the policy that a rollback starts from when it
+// has a field that wf.Policy does not have, which can be a live control. An
+// unknown field inside one that comes from the release anyway is no loss.
+func workflowLaterControls(current wf.Object) error {
+	typ := reflect.TypeFor[wf.Policy]()
+	kept := maps.Clone(current)
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if !slices.Contains(wf.LiveControls, name) {
+			delete(kept, name)
+		}
+	}
+	return workflowLaterFields(ErrWorkflowRequest, "policy", kept, typ)
 }
 
 // WorkflowRollback returns the live policy of workflow to a retained release
@@ -93,7 +116,7 @@ func (org *Organization) WorkflowRollback(ctx context.Context, workflow string, 
 	if err != nil {
 		return nil, err
 	}
-	receipt, err := org.workflowVersionedCAS(ctx, WorkflowPolicyHive, workflow, policy, record.SysMtd.Etag, record.SysMtd.WriteVersion, record.UsrMtd)
+	receipt, err := org.workflowVersionedCAS(ctx, WorkflowPolicyHive, workflow, policy, record.SysMtd.Etag, record.SysMtd.WriteVersion, nil)
 	return &WorkflowRollbackResult{Release: *entry, Policy: policy, Write: receipt}, err
 }
 

@@ -874,7 +874,7 @@ type CaseMergeInput struct {
 type CaseMergeResult struct {
 	CaseNumber    uint64   `json:"case_number"`
 	Merged        []uint64 `json:"merged"`
-	Changed       bool     `json:"changed"`
+	Changed       *bool    `json:"changed,omitempty"`
 	LastUpdatedAt string   `json:"last_updated_at"`
 }
 type CaseEntityQuery struct {
@@ -882,10 +882,12 @@ type CaseEntityQuery struct {
 	Value string `json:"value"`
 }
 type CaseEntityHit struct {
-	CaseNumber uint64 `json:"case_number"`
-	Status     string `json:"status"`
-	Verdict    string `json:"verdict,omitempty"`
-	AddedAt    string `json:"added_at"`
+	CaseNumber uint64   `json:"case_number"`
+	Status     string   `json:"status"`
+	Verdict    string   `json:"verdict,omitempty"`
+	AddedAt    string   `json:"added_at"`
+	MergedFrom []uint64 `json:"merged_from"`
+	Merged     *bool    `json:"merged,omitempty"`
 }
 type CaseEntityHits struct {
 	Value string          `json:"value"`
@@ -904,7 +906,7 @@ type CaseEntityResult struct {
 	Type       string `json:"type"`
 	Value      string `json:"value"`
 	Verdict    string `json:"verdict,omitempty"`
-	Changed    bool   `json:"changed"`
+	Changed    *bool  `json:"changed,omitempty"`
 }
 type CaseReceiptRecord struct {
 	Found         bool         `json:"found"`
@@ -966,11 +968,16 @@ type MailCopies struct {
 	Total   uint64     `json:"total"`
 	More    bool       `json:"more"`
 }
+type MailDecision struct {
+	MsgUuid   string `json:"msg_uuid"`
+	UpdatedAt string `json:"updated_at"`
+}
 type MailCopiesQuarantineInput struct {
-	GroupID string     `json:"group_id"`
-	Copies  []MailCopy `json:"copies"`
-	Reason  string     `json:"reason"`
-	EventID string     `json:"event_id"`
+	GroupID   string       `json:"group_id"`
+	Copies    []MailCopy   `json:"copies"`
+	DecidedOn MailDecision `json:"decided_on"`
+	Reason    string       `json:"reason"`
+	EventID   string       `json:"event_id"`
 }
 type MailCopiesDispatch struct {
 	BulkID   string `json:"bulk_id"`
@@ -1642,6 +1649,7 @@ type MonitorStatus struct {
 	State     string `json:"state"`
 	ChangedMS uint64 `json:"changed_ms"`
 	Reason    string `json:"reason,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 type Monitors struct {
 	Items  []MonitorStatus `json:"items"`
@@ -1825,6 +1833,7 @@ type RunChange struct {
 	Undo            *ChangeUndo   `json:"undo,omitempty"`
 	AIAsks          []string      `json:"ai_asks,omitempty"`
 	HostIsolated    bool          `json:"host_isolated,omitempty"`
+	MakerUnknown    bool          `json:"maker_unknown,omitempty"`
 }
 type ChangeCounts struct {
 	Applied       uint64 `json:"applied"`
@@ -1833,6 +1842,7 @@ type ChangeCounts struct {
 	InProgress    uint64 `json:"in_progress"`
 	AlreadyDone   uint64 `json:"already_done"`
 	HostsIsolated uint64 `json:"hosts_isolated"`
+	AtLeast       bool   `json:"at_least,omitempty"`
 }
 type RunChanges struct {
 	Complete bool         `json:"complete"`
@@ -1981,6 +1991,7 @@ type Event struct {
 	Call           *OutsideCall `json:"call,omitempty"`
 	Failure        string       `json:"failure,omitempty"`
 	CommittedAt    string       `json:"committed_at"`
+	Ask            *JobAsk      `json:"ask,omitempty"`
 }
 type Obligation struct {
 	ObligationID string        `json:"obligation_id"`
@@ -2158,29 +2169,33 @@ type HealthRouting struct {
 	EventTime uint64 `json:"event_time"`
 }
 type HealthEventBody struct {
-	EventID       string  `json:"event_id"`
-	Workflow      string  `json:"workflow"`
-	ReleaseSHA256 string  `json:"release_sha256,omitempty"`
-	PackageSHA256 string  `json:"package_sha256,omitempty"`
-	RunID         string  `json:"run_id,omitempty"`
-	State         string  `json:"state,omitempty"`
-	Reason        string  `json:"reason,omitempty"`
-	Trigger       string  `json:"trigger,omitempty"`
-	SourceOID     string  `json:"source_oid,omitempty"`
-	Key           string  `json:"key,omitempty"`
-	Limit         string  `json:"limit,omitempty"`
-	Value         float64 `json:"value,omitempty"`
-	Threshold     float64 `json:"threshold,omitempty"`
-	Count         uint64  `json:"count,omitempty"`
-	WindowS       uint64  `json:"window_s,omitempty"`
-	HomeOID       string  `json:"home_oid,omitempty"`
-	Rule          string  `json:"rule,omitempty"`
-	LateMS        uint64  `json:"late_ms,omitempty"`
-	TooOld        uint64  `json:"too_old,omitempty"`
-	Refused       uint64  `json:"refused,omitempty"`
-	FailedStep    string  `json:"failed_step,omitempty"`
-	Subject       string  `json:"subject,omitempty"`
-	SubjectFrom   string  `json:"subject_from,omitempty"`
+	EventID       string      `json:"event_id"`
+	Workflow      string      `json:"workflow"`
+	ReleaseSHA256 string      `json:"release_sha256,omitempty"`
+	PackageSHA256 string      `json:"package_sha256,omitempty"`
+	RunID         string      `json:"run_id,omitempty"`
+	State         string      `json:"state,omitempty"`
+	Reason        string      `json:"reason,omitempty"`
+	Trigger       string      `json:"trigger,omitempty"`
+	SourceOID     string      `json:"source_oid,omitempty"`
+	Key           string      `json:"key,omitempty"`
+	Limit         string      `json:"limit,omitempty"`
+	Value         float64     `json:"value,omitempty"`
+	Threshold     float64     `json:"threshold,omitempty"`
+	Count         uint64      `json:"count,omitempty"`
+	WindowS       uint64      `json:"window_s,omitempty"`
+	HomeOID       string      `json:"home_oid,omitempty"`
+	Rule          string      `json:"rule,omitempty"`
+	LateMS        uint64      `json:"late_ms,omitempty"`
+	TooOld        uint64      `json:"too_old,omitempty"`
+	Refused       uint64      `json:"refused,omitempty"`
+	FailedStep    string      `json:"failed_step,omitempty"`
+	Subject       string      `json:"subject,omitempty"`
+	SubjectFrom   string      `json:"subject_from,omitempty"`
+	At            *Occurrence `json:"at,omitempty"`
+	EffectID      string      `json:"effect_id,omitempty"`
+	ObligationID  string      `json:"obligation_id,omitempty"`
+	TopRunID      string      `json:"top_run_id,omitempty"`
 }
 type HealthEvent struct {
 	Routing HealthRouting   `json:"routing"`
@@ -2288,10 +2303,11 @@ type AttentionPosition struct {
 	RunID string `json:"run_id"`
 }
 type AttentionPage struct {
-	Items   []AttentionItem    `json:"items"`
-	Through *AttentionPosition `json:"through,omitempty"`
-	Counts  []AttentionCounts  `json:"counts,omitempty"`
-	AsOfMS  uint64             `json:"as_of_ms"`
+	Items       []AttentionItem    `json:"items"`
+	Through     *AttentionPosition `json:"through,omitempty"`
+	Counts      []AttentionCounts  `json:"counts,omitempty"`
+	AsOfMS      uint64             `json:"as_of_ms"`
+	MissingOids []string           `json:"missing_oids,omitempty"`
 }
 type FleetStopResult struct {
 	OID         string  `json:"oid"`

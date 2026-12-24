@@ -430,10 +430,7 @@ func TestWorkflowRollback(t *testing.T) {
 			require.Equal(t, 1, s.writes)
 			require.Equal(t, "etag-1", s.written.Get("etag"))
 			require.Equal(t, "wv-1", s.written.Get("expected_version"))
-			var mtd map[string]any
-			require.NoError(t, json.Unmarshal([]byte(s.written.Get("usr_mtd")), &mtd))
-			require.Equal(t, true, mtd["enabled"])
-			require.Equal(t, []any{"prod"}, mtd["tags"])
+			require.False(t, s.written.Has("usr_mtd"), "the service keeps the metadata, also what this version does not know")
 			var data map[string]any
 			require.NoError(t, json.Unmarshal([]byte(s.written.Get("data")), &data))
 			require.Equal(t, want.PackageSHA256, data["package_sha256"])
@@ -965,7 +962,7 @@ func TestWorkflowUnversionedWriteOutcome(t *testing.T) {
 		`{"error":"invalid workflow record"}`:                        false,
 	} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
-		e := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
+		e := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, &UsrMtd{Enabled: true})
 		require.Error(t, e)
 		require.Equal(t, unknown, IsWorkflowOutcomeUnknown(e), body)
 	}
@@ -1026,7 +1023,7 @@ func TestWorkflowRefusalMessage(t *testing.T) {
 		`{"error":"lc_error_code:QUOTA - private text"}`: {Code: "invalid_response", Status: 400},
 	} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(400, body) })
-		err := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, UsrMtd{Enabled: true})
+		err := org.workflowCAS(t.Context(), WorkflowTableHive, "scores", wf.Object{}, oldArtifact, &UsrMtd{Enabled: true})
 		var we *WorkflowError
 		require.ErrorAs(t, err, &we)
 		require.Equal(t, want, *we)

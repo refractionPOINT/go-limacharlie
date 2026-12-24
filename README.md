@@ -168,7 +168,9 @@ An inconsistent create response leaves the outcome unknown.
   organizations. An org whose region did not answer is listed with state
   `unknown` and reason `SITE_UNAVAILABLE`.
 - `WorkflowFleetAttentionPages` lists the runs that need a person across your
-  organizations.
+  organizations. An empty list is not an all-clear for organizations that
+  nobody asked: `Asked` and `NotAllowedCount` of the first page say how many
+  the list is about, and how many are left out because you lack the permission.
 - `WorkflowFleetStop` and `WorkflowFleetLift` stop a workflow in many
   organizations and bring it back. Use `DryRun` first, and read the result of
   each organization. `WorkflowFleetStopChangesPages` lists what a stop leaves

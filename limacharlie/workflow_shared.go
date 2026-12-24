@@ -506,7 +506,7 @@ func workflowSharedPut(org *Organization, hive, name string, v any, etag string,
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return workflowRequestError("the record cannot be encoded")
 	}
-	return org.workflowPut(hive, name, d, etag, usrMtd)
+	return org.workflowPut(hive, name, d, reflect.TypeOf(v), etag, usrMtd)
 }
 
 // WorkflowGetSharedConnection reads a workflow_connection record. Requires

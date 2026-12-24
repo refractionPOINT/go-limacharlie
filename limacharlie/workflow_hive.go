@@ -5,9 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
+	"slices"
 	"strconv"
+	"strings"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -245,8 +250,14 @@ func (org *Organization) workflowRead(ctx context.Context, hive, name string) (*
 	}
 	switch hive {
 	case WorkflowHive:
+		if e := workflowLaterFields(ErrWorkflowIncomplete, "workflow", hd.Data, reflect.TypeFor[WorkflowCandidate]()); e != nil {
+			return nil, e
+		}
 		_, e = ParseWorkflowCandidate(data.Data, org.GetOID())
 	case WorkflowPolicyHive:
+		if e := workflowLaterFields(ErrWorkflowIncomplete, "policy", hd.Data, reflect.TypeFor[wf.Policy]()); e != nil {
+			return nil, e
+		}
 		_, e = parseStoredWorkflowPolicy(data.Data, org.GetOID())
 	}
 	if e != nil {
@@ -291,9 +302,66 @@ func workflowMetadata(m UsrMtd) UsrMtd {
 	return m
 }
 
+// workflowSendMetadata adds the metadata to a write. Without it the service
+// keeps all that the record has, also what this version does not know.
+func workflowSendMetadata(form url.Values, mtd *UsrMtd) error {
+	if mtd == nil {
+		return nil
+	}
+	m, err := wf.Canonical(workflowMetadata(*mtd))
+	if err != nil {
+		return ErrWorkflowRequest
+	}
+	form.Set("usr_mtd", string(m))
+	return nil
+}
+
+// WorkflowLaterFieldsError refuses a write, or the read before it, because the
+// stored record has fields that this version of the SDK does not know: the
+// write would remove them. Nothing was written. It wraps ErrWorkflowRequest or
+// ErrWorkflowIncomplete.
+type WorkflowLaterFieldsError struct {
+	// Record says what was read: "policy", "workflow" or another "record".
+	Record string
+	// Fields are the paths of the unknown fields, such as "monitor.new_field",
+	// in alphabetical order. Never their values.
+	Fields  []string
+	refusal error
+}
+
+func (e *WorkflowLaterFieldsError) Error() string {
+	return fmt.Sprintf("%v: the stored %s has fields that this version of the SDK does not know: %s. Update go-limacharlie: a write from this version would remove them", e.refusal, e.Record, strings.Join(e.Fields, ", "))
+}
+
+func (e *WorkflowLaterFieldsError) Unwrap() error { return e.refusal }
+
+// workflowLaterFields refuses the stored data of a record that has fields which
+// this version does not know: a write from the types of this version would
+// remove them. The error is a WorkflowLaterFieldsError that wraps refusal.
+func workflowLaterFields(refusal error, what string, data map[string]any, typ reflect.Type) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return ErrWorkflowIncomplete
+	}
+	parsed, err := wf.Parse(raw)
+	if err != nil {
+		return ErrWorkflowIncomplete
+	}
+	unknown := map[string]bool{}
+	workflowKnownFields(parsed, typ, "", unknown)
+	if len(unknown) == 0 {
+		return nil
+	}
+	names := slices.Sorted(maps.Keys(unknown))
+	for i, name := range names {
+		names[i] = strings.ReplaceAll(strings.TrimPrefix(name, "/"), "/", ".")
+	}
+	return &WorkflowLaterFieldsError{Record: what, Fields: names, refusal: refusal}
+}
+
 // The direct Hive endpoint accepts a form with JSON data and metadata. The
 // etag always comes from the planned read, never from a retry.
-func (org *Organization) workflowCAS(ctx context.Context, hive, name string, data any, etag string, mtd UsrMtd) error {
+func (org *Organization) workflowCAS(ctx context.Context, hive, name string, data any, etag string, mtd *UsrMtd) error {
 	if !isWorkflowHive(hive) || hive == WorkflowHive || hive == WorkflowPolicyHive || !ValidWorkflowName(name) || etag == "0" {
 		return ErrWorkflowRequest
 	}
@@ -305,11 +373,10 @@ func (org *Organization) workflowCAS(ctx context.Context, hive, name string, dat
 	if e != nil {
 		return ErrWorkflowRequest
 	}
-	m, e := wf.Canonical(workflowMetadata(mtd))
-	if e != nil {
-		return ErrWorkflowRequest
+	form := url.Values{"data": {string(b)}, "etag": {etag}}
+	if e := workflowSendMetadata(form, mtd); e != nil {
+		return e
 	}
-	form := url.Values{"data": {string(b)}, "usr_mtd": {string(m)}, "etag": {etag}}
 	raw, e := org.workflowHTTP(ctx, "hive", "POST", workflowHivePath(org, hive, name), []byte(form.Encode()), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}, 64<<10, true, 200)
 	if e != nil {
 		if create && errors.Is(e, ErrWorkflowRecordChanged) {
@@ -324,8 +391,10 @@ func (org *Organization) workflowCAS(ctx context.Context, hive, name string, dat
 	return nil
 }
 
-func (org *Organization) workflowSave(ctx context.Context, hive, name string, data any, etag string, mtd *UsrMtd) error {
-	meta := UsrMtd{Enabled: true}
+func (org *Organization) workflowSave(ctx context.Context, hive, name string, data any, typ reflect.Type, etag string, mtd *UsrMtd) error {
+	if etag == "" && mtd == nil {
+		mtd = &UsrMtd{Enabled: true}
+	}
 	if etag != "" {
 		h, e := org.workflowRead(ctx, hive, name)
 		if e != nil {
@@ -334,19 +403,18 @@ func (org *Organization) workflowSave(ctx context.Context, hive, name string, da
 		if h.SysMtd.Etag != etag {
 			return ErrWorkflowRecordChanged
 		}
-		meta = h.UsrMtd
+		if e := workflowLaterFields(ErrWorkflowRequest, "record", h.Data, typ); e != nil {
+			return e
+		}
 	}
-	if mtd != nil {
-		meta = *mtd
-	}
-	return org.workflowCAS(ctx, hive, name, data, etag, meta)
+	return org.workflowCAS(ctx, hive, name, data, etag, mtd)
 }
 
-func (org *Organization) workflowPut(hive, name string, data Dict, etag string, mtd *UsrMtd) error {
+func (org *Organization) workflowPut(hive, name string, data Dict, typ reflect.Type, etag string, mtd *UsrMtd) error {
 	if hive == WorkflowPolicyHive || hive == WorkflowHive {
 		return ErrWorkflowRequest
 	}
-	return org.workflowSave(context.Background(), hive, name, data, etag, mtd)
+	return org.workflowSave(context.Background(), hive, name, data, typ, etag, mtd)
 }
 
 func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, c WorkflowCandidate, etag, expectedVersion string, mtd *UsrMtd) error {
@@ -357,7 +425,9 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 	if _, e := ParseWorkflowCandidate(b, org.GetOID()); e != nil {
 		return e
 	}
-	meta := UsrMtd{Enabled: true}
+	if etag == "" && mtd == nil {
+		mtd = &UsrMtd{Enabled: true}
+	}
 	if etag != "" {
 		h, err := org.workflowRead(ctx, WorkflowHive, name)
 		if err != nil {
@@ -366,11 +436,7 @@ func (org *Organization) WorkflowPutCandidate(ctx context.Context, name string, 
 		if h.SysMtd.Etag != etag || h.SysMtd.WriteVersion != expectedVersion {
 			return ErrWorkflowRecordChanged
 		}
-		meta = h.UsrMtd
 	}
-	if mtd != nil {
-		meta = *mtd
-	}
-	_, e = org.workflowVersionedCAS(ctx, WorkflowHive, name, c, etag, expectedVersion, meta)
+	_, e = org.workflowVersionedCAS(ctx, WorkflowHive, name, c, etag, expectedVersion, mtd)
 	return e
 }

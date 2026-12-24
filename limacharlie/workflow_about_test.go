@@ -130,6 +130,17 @@ func TestWorkflowRollbackKeepsTheApprovers(t *testing.T) {
 	policy, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, ""), testOID)
 	require.NoError(t, err)
 	require.NotContains(t, policy, "approvers")
+
+	// A control of a later service is not dropped without a word.
+	for _, extra := range []string{`,"new_field":["ana@provider.example"]`, `,"monitor":{"approvals":true,"new_field":1}`} {
+		_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, extra), testOID)
+		require.ErrorIs(t, err, ErrWorkflowRequest, extra)
+	}
+	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"new_field":1,"monitor":{"approvals":true,"later":1}`), testOID)
+	require.ErrorContains(t, err, "monitor.later, new_field. Update go-limacharlie")
+	// What the release brings anyway is no loss.
+	_, err = WorkflowRollbackPolicy(entry, testRollbackPolicy(newArtifact, newArtifact, `,"limits":{"new_field":1}`), testOID)
+	require.NoError(t, err)
 }
 
 func TestWorkflowProfileAgents(t *testing.T) {
@@ -147,4 +158,34 @@ func TestWorkflowProfileAgents(t *testing.T) {
 			require.Equal(t, map[string]string{"triage": "Triage 1"}, record.Profiles["default"].Agents)
 		}
 	}
+}
+
+func TestWorkflowEventsKeepTheQuestionsToAnAI(t *testing.T) {
+	at := wf.Occurrence{StepID: "judge", Path: []wf.PathItem{}, Attempt: 1}
+	page := wf.EventPage{Items: []wf.Event{
+		{JobID: oldArtifact, Seq: "1", At: at, State: "ready", Reason: "ai_unavailable", CommittedAt: "2026-12-23T18:04:05Z",
+			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", InputTokens: 3248, OutputTokens: 400, Estimated: true}},
+		{JobID: oldArtifact, Seq: "2", At: at, State: "completed", CommittedAt: "2026-12-23T18:04:06Z",
+			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", Model: "a-model"}},
+	}}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+	got, err := org.WorkflowListEvents(t.Context(), wf.ListEventsRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, page, *got)
+}
+
+// A change whose reply was lost is there, and nobody knows who made it.
+func TestWorkflowRunChangesSayThatTheMakerIsNotKnown(t *testing.T) {
+	page := wf.RunChanges{Complete: true, Items: []wf.RunChange{
+		{ChangeID: "c1", RunID: oldArtifact, Workflow: "tidy", At: wf.Occurrence{StepID: "merge", Path: []wf.PathItem{}, Attempt: 1},
+			Operation: "cases.merge@1", State: "applied", SentMS: 1, MakerUnknown: true},
+	}}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+	got, err := org.WorkflowListRunChanges(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, page, *got)
+
+	merged, err := wf.Decode[wf.CaseMergeResult]([]byte(`{"case_number":7,"merged":[8],"last_updated_at":"2026-12-23T18:04:05Z"}`))
+	require.NoError(t, err)
+	require.Nil(t, merged.Changed)
 }

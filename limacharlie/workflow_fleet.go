@@ -19,7 +19,7 @@ const (
 // WorkflowFleetRequest selects the orgs and policies of a fleet status page.
 // Every field is optional. Without OIDs or GroupID the page spans every org
 // the caller can see; orgs where the caller lacks workflow_policy.get are
-// left out.
+// left out, and the first page says how many (WorkflowFleetReach).
 type WorkflowFleetRequest struct {
 	// Workflow keeps only this policy name.
 	Workflow string `json:"workflow,omitempty"`
@@ -43,7 +43,9 @@ type WorkflowFleetRequest struct {
 
 // WorkflowFleetActivation is one org's policy status. State "unknown" with
 // Reason "SITE_UNAVAILABLE" means the org's region did not answer: the org is
-// listed, its status is not known.
+// listed, its status is not known. With "NOT_SUPPORTED" its region does not
+// have Workflows, and with "ORG_NOT_IN_REGION" the region does not have the
+// org: asking again does not help.
 type WorkflowFleetActivation struct {
 	OID           string `json:"oid"`
 	Name          string `json:"name,omitempty"`
@@ -101,6 +103,45 @@ type WorkflowFleetActivation struct {
 	HealthUnsupported bool    `json:"health_unsupported,omitempty"`
 }
 
+// WorkflowFleetReach says which orgs a list is about. It comes with the first
+// page only, so keep it when you follow the Cursor. An empty list is no
+// all-clear for the orgs that nobody asked.
+type WorkflowFleetReach struct {
+	// Asked is how many orgs of the selection the list is about: those where
+	// the caller holds the permission that the list needs, also when their
+	// region did not answer. With 0 nothing was asked. Nil on a first page
+	// means that the service is older and cannot tell.
+	Asked *uint64 `json:"asked,omitempty"`
+	// NotAllowed are orgs of the selection where the caller lacks the
+	// permission, by ID and at most 1000. Members of the group that the caller
+	// cannot access at all are not mentioned.
+	NotAllowed []string `json:"not_allowed,omitempty"`
+	// NotAllowedCount is how many there are, also those that NotAllowed does
+	// not name.
+	NotAllowedCount uint64 `json:"not_allowed_count,omitempty"`
+}
+
+// accept checks the fields against the answer as it came: all of them or none.
+// An older service has only the NotAllowed of WorkflowFleetStopChanges, with
+// all orgs, so the number is set from it.
+func (r *WorkflowFleetReach) accept(answer wf.Object) bool {
+	seen := make(map[string]bool, len(r.NotAllowed))
+	for _, oid := range r.NotAllowed {
+		if !ValidWorkflowOID(oid) || seen[oid] {
+			return false
+		}
+		seen[oid] = true
+	}
+	_, asked := answer["asked"]
+	_, counted := answer["not_allowed_count"]
+	if !asked && !counted {
+		r.NotAllowedCount = uint64(len(r.NotAllowed))
+		return true
+	}
+	return workflowFleetHas(answer, "asked", "not_allowed", "not_allowed_count") &&
+		uint64(len(r.NotAllowed)) <= r.NotAllowedCount && (len(r.NotAllowed) > 0 || r.NotAllowedCount == 0)
+}
+
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
 // A page may end inside an org's policies, so the next page can start with
 // more of the same org. A page may hold no items and still carry a Cursor:
@@ -110,6 +151,8 @@ type WorkflowFleetActivation struct {
 // holds only that org, as "unknown", and its Cursor asks for the rest of that
 // org again. WorkflowFleetActivationsPages handles that.
 type WorkflowFleetPage struct {
+	// WorkflowFleetReach is about workflow_policy.get.
+	WorkflowFleetReach
 	Items  []WorkflowFleetActivation `json:"items"`
 	Cursor string                    `json:"cursor,omitempty"`
 }
@@ -180,7 +223,10 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 	}
 	var page WorkflowFleetPage
 	unknown, err := workflowReplyDecodeUnknown(raw, &page)
-	if err != nil || page.Items == nil || !page.valid(in) {
+	parsed, _ := wf.Parse(raw)
+	answer, _ := parsed.(wf.Object)
+	if err != nil || page.Items == nil || !page.valid(in) || !page.accept(answer) ||
+		!workflowFleetOrgs(in.GroupID, in.OIDs, page.NotAllowed...) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
 	workflowAnswered(ctx, "workflows_fleet", raw, unknown)

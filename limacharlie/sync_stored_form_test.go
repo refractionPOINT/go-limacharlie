@@ -100,6 +100,69 @@ func TestSyncWorkflowsWritesNothingWhenNothingChanged(t *testing.T) {
 	}
 }
 
+// A tool that pins an older version of this SDK must not lose what a later one
+// can set. new_field stands for any field that this version does not know.
+const laterPolicy = `version: 3
+hives:
+  workflow_policy:
+    triage:
+      data:
+        version: 3
+        package_sha256: aa
+        profile: default
+        profile_sha256: bb
+        dr_rules: [general.start]
+        approvers: [ana@provider.example]
+        max_start_delay_seconds: 0
+        monitor:
+          approvals: true
+          approval_channel: decisions
+          approval_reminders_seconds: [600, 3600]
+          approval_escalation: {after_seconds: 7200, approvers: [lead@provider.example]}
+          questions: [reply]
+          new_field: {on: false, list: [2, 1], none: null}
+        ai_agents: [triage]
+        limits: {ai_tokens: 1000, new_field: 0}
+        new_field: {on: false, text: "", list: [], nested: {ratio: 0.5}}
+      usr_mtd: {enabled: true}
+`
+
+func TestSyncKeepsPolicyFieldsOfALaterService(t *testing.T) {
+	ms, org := setupMock(t)
+	opts := SyncOptions{SyncHives: map[string]bool{WorkflowPolicyHive: true}, IncludeLoader: LocalFileIncludeLoader}
+	var written OrgConfig
+	require.NoError(t, yaml.Unmarshal([]byte(laterPolicy), &written))
+	want, err := json.Marshal(written.Hives[WorkflowPolicyHive]["triage"].Data)
+	require.NoError(t, err)
+
+	push := func(config OrgConfig) {
+		t.Helper()
+		ms.ResetCalls()
+		_, err := org.SyncPushFromFiles(writeConfig(t, config), opts)
+		require.NoError(t, err)
+		stored, err := json.Marshal(ms.HiveStore[WorkflowPolicyHive+"/"+testOID]["triage"].Data)
+		require.NoError(t, err)
+		require.JSONEq(t, string(want), string(stored))
+	}
+	push(written)
+	require.Len(t, hiveWrites(ms), 1)
+
+	exported, err := org.SyncFetch(opts)
+	require.NoError(t, err)
+	got, err := json.Marshal(exported.Hives[WorkflowPolicyHive]["triage"].Data)
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
+	push(exported)
+	require.Empty(t, hiveWrites(ms), "an unchanged export writes nothing")
+
+	// A change of such a field alone is a change.
+	written.Hives[WorkflowPolicyHive]["triage"].Data["new_field"] = Dict{"on": true}
+	want, err = json.Marshal(written.Hives[WorkflowPolicyHive]["triage"].Data)
+	require.NoError(t, err)
+	push(written)
+	require.Len(t, hiveWrites(ms), 1)
+}
+
 // Sync never changes the configuration it was given, and leaves a value of
 // another type for the API to refuse.
 func TestStoredFormLeavesTheRecordAlone(t *testing.T) {
