@@ -229,6 +229,14 @@ func TestWorkflowWritesNeverLoseLaterMetadata(t *testing.T) {
 		require.NotContains(t, err.Error(), "secret value")
 		require.Empty(t, sent, hive)
 
+		// A record without metadata has nothing to lose.
+		for _, stored := range []Dict{nil, {}} {
+			sent, err := put(stored, &UsrMtd{Enabled: true})
+			require.NoError(t, err, hive)
+			require.Len(t, sent, 1, hive)
+			require.JSONEq(t, `{"enabled":true,"expiry":0,"tags":[],"comment":""}`, sent[0].Get("usr_mtd"), hive)
+		}
+
 		// The service keeps the metadata of a write that sends none.
 		sent, err = put(later, nil)
 		require.NoError(t, err, hive)

@@ -1650,6 +1650,8 @@ type MonitorStatus struct {
 	ChangedMS uint64 `json:"changed_ms"`
 	Reason    string `json:"reason,omitempty"`
 	Message   string `json:"message,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+	StepID    string `json:"step_id,omitempty"`
 }
 type Monitors struct {
 	Items  []MonitorStatus `json:"items"`
@@ -1803,12 +1805,13 @@ type WaitCounts struct {
 	Unknown           WaitCount `json:"unknown"`
 }
 type RunPage struct {
-	Items      []Run       `json:"items"`
-	Cursor     string      `json:"cursor,omitempty"`
-	WaitCounts *WaitCounts `json:"wait_counts,omitempty"`
-	Incomplete bool        `json:"incomplete,omitempty"`
-	NotKept    uint64      `json:"not_kept,omitempty"`
-	FindFromMS uint64      `json:"find_from_ms,omitempty"`
+	Items              []Run       `json:"items"`
+	Cursor             string      `json:"cursor,omitempty"`
+	WaitCounts         *WaitCounts `json:"wait_counts,omitempty"`
+	Incomplete         bool        `json:"incomplete,omitempty"`
+	NotKept            uint64      `json:"not_kept,omitempty"`
+	FindFromMS         uint64      `json:"find_from_ms,omitempty"`
+	ChangesNotSearched bool        `json:"changes_not_searched,omitempty"`
 }
 type ChangeUndo struct {
 	State        string `json:"state"`
