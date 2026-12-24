@@ -155,6 +155,29 @@ func TestLaterValues(t *testing.T) {
 	}
 }
 
+// Two models that no route answers with, but that the service writes: a health
+// event and what a suite expects. Read as an answer, a later value stays. In a
+// file that a person writes it is a mistake.
+func TestLaterValuesOfOtherDocuments(t *testing.T) {
+	event := least(t, &shape{Ref: "#/$defs/HealthEvent"}).(Object)
+	event["routing"].(Object)["event_type"] = "workflow_a_later_event"
+	for model, v := range map[string]any{
+		"HealthEvent": event,
+		"Expect":      Object{"state": "completed", "assertions": []any{Object{"kind": "a_later_kind", "equals": 1.0}}},
+	} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, dropped, err := ProjectAnswer(model, raw); err != nil || string(got) != string(raw) || dropped != nil {
+			t.Errorf("%s: %v", model, err)
+		}
+		if Validate(model, raw) == nil {
+			t.Errorf("%s: accepted where a person writes it", model)
+		}
+	}
+}
+
 // The rules between the fields of a model hold for an answer too.
 func TestAnswerRelations(t *testing.T) {
 	v := EntityResult{Input: EntityInput{Type: "hostname", Value: "web"}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}

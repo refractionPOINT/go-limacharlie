@@ -313,6 +313,28 @@ func TestWorkflowLaterCodes(t *testing.T) {
 	}
 }
 
+// A list deep in an answer may have a value that this version does not know: it
+// reaches the caller as text, alone, in a page and in a page of the fleet.
+func TestWorkflowLaterValuesDeepInAnswers(t *testing.T) {
+	answer := func(v any) *Organization {
+		return workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, later(t, v)) })
+	}
+	stale := &wf.StaleReference{Kind: "a_later_record", Name: "notes"}
+	status := wf.ActivationStatus{Workflow: "triage", State: "blocked", Reason: "STALE_REFERENCES", StaleReference: stale}
+	one, err := answer(status).WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
+	require.NoError(t, err)
+	require.Equal(t, status, *one)
+	page := wf.ActivationStatusPage{Items: []wf.ActivationStatus{status}}
+	list, err := answer(page).WorkflowListActivationStatus(t.Context(), wf.ListActivationStatusRequest{})
+	require.NoError(t, err)
+	require.Equal(t, page, *list)
+	item := testFleetItem(workflowTestOID(2), "a", "blocked")
+	item.Reason, item.StaleReference = "STALE_REFERENCES", stale
+	rows, err := answer(WorkflowFleetPage{Items: []WorkflowFleetActivation{item}}).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+	require.NoError(t, err)
+	require.Equal(t, []WorkflowFleetActivation{item}, rows.Items)
+}
+
 // A refusal with a field of a later service is the same refusal, and names the
 // field without its value.
 func TestWorkflowLaterServiceRefusal(t *testing.T) {
