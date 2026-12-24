@@ -335,6 +335,31 @@ var workflowFleetPermissions = map[string][]string{
 	"workflows_fleet_attention":    {"workflow.run.get"},
 	"workflows_fleet_stops":        {"workflow.revoke"},
 	"workflows_fleet_stop_changes": {"workflow.run.get", "workflow.approve"}, // the second for the targets
+	workflowTargets:                {"workflow.set"},
+}
+
+// workflowTargets is the scope of the calls that give a package to other orgs.
+// They need workflow.set in each of them, and the token of the client's org has
+// permissions in that org only.
+const workflowTargets = "package_targets"
+
+// workflowHTTPFor is workflowHTTP with the token that the call in needs. An upload
+// says whom it is for. A build does not: the service knows, refuses a token of
+// one org before it builds anything, and then the call is sent once more.
+func (org *Organization) workflowHTTPFor(ctx context.Context, in any, op, method, path string, body []byte, headers http.Header, limit int64, write bool, want int) ([]byte, error) {
+	send := func(scope string) ([]byte, error) {
+		return org.workflowHTTPAs(ctx, scope, op, method, path, body, headers, limit, write, want)
+	}
+	if upload, ok := in.(wf.CreateUploadRequest); ok && len(upload.Targets) != 0 {
+		return send(workflowTargets)
+	}
+	raw, err := send(op)
+	var refused *WorkflowError
+	if op != "compile_project" || !errors.As(err, &refused) || refused.Reason != "NOT_ALLOWED" || refused.Field != "targets" ||
+		org.client.options.UID == "" || org.client.options.APIKey == "" || org.workflowFleetLimit(workflowFleetPermissions[workflowTargets]...) != nil {
+		return raw, err
+	}
+	return send(workflowTargets)
 }
 
 // workflowFleetLimit refuses a fleet call whose answer takes a permission that
@@ -347,7 +372,7 @@ func (org *Organization) workflowFleetLimit(needed ...string) error {
 	}
 	for _, permission := range needed {
 		if !slices.Contains(c.options.Permissions, permission) {
-			return &WorkflowError{Code: "denied", Status: http.StatusForbidden, Message: "the Permissions of this client do not have " + permission + ", which the answer needs"}
+			return &WorkflowError{Code: "denied", Status: http.StatusForbidden, Message: "the Permissions of this client do not have " + permission + ", which this call needs"}
 		}
 	}
 	return nil
@@ -355,8 +380,8 @@ func (org *Organization) workflowFleetLimit(needed ...string) error {
 
 // workflowScope returns the token cache and the org scope of an operation. A
 // fleet call spans the user's orgs, so with a user API key its token names no
-// org and the service looks up the user's orgs. That token cannot carry the
-// permissions the client is limited to, so the limit is checked here.
+// org and the service looks up the user's orgs. The permissions the client is
+// limited to are checked here too, so a call that lacks one says which.
 //
 // Only single options are read: the generic client may replace its JWT at any
 // time, so copying them all would race with it.
@@ -466,9 +491,14 @@ func workflowLimit(response string) int64 {
 	return 2 << 20
 }
 
-// Each invocation performs one HTTP attempt. Suppress the default rewind
-// callback as well as redirects, cookies and the general client's retries.
 func (org *Organization) workflowHTTP(ctx context.Context, op, method, path string, body []byte, headers http.Header, limit int64, write bool, want int) ([]byte, error) {
+	return org.workflowHTTPAs(ctx, op, op, method, path, body, headers, limit, write, want)
+}
+
+// Each invocation performs one HTTP attempt. Suppress the default rewind
+// callback as well as redirects, cookies and the general client's retries. as is
+// the operation whose token the call takes: op, or workflowTargets.
+func (org *Organization) workflowHTTPAs(ctx context.Context, as, op, method, path string, body []byte, headers http.Header, limit int64, write bool, want int) ([]byte, error) {
 	if ctx == nil || org == nil || org.client == nil || !ValidWorkflowOID(org.GetOID()) {
 		return nil, ErrWorkflowRequest
 	}
@@ -501,7 +531,7 @@ func (org *Organization) workflowHTTP(ctx context.Context, op, method, path stri
 	for k, v := range headers {
 		req.Header[k] = v
 	}
-	auth, scope, err := org.workflowScope(op)
+	auth, scope, err := org.workflowScope(as)
 	if err != nil {
 		return nil, err
 	}
@@ -763,7 +793,7 @@ func workflowCall[T any](ctx context.Context, org *Organization, op string, in a
 			return nil, ErrWorkflowRequest
 		}
 	}
-	raw, err = org.workflowHTTP(ctx, op, r.Method, path, raw, headers, workflowLimit(r.Response), r.Mutation, int(r.SuccessStatus))
+	raw, err = org.workflowHTTPFor(ctx, in, op, r.Method, path, raw, headers, workflowLimit(r.Response), r.Mutation, int(r.SuccessStatus))
 	if err != nil {
 		return nil, err
 	}

@@ -861,7 +861,7 @@ func TestWorkflowFleetToken(t *testing.T) {
 	}{
 		"user_key": {uid: "user", scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
 		// An empty list is no limit, for the fleet as for every other call.
-		"user_key_empty_perms": {uid: "user", perms: []string{}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {""}}},
+		"user_key_empty_perms": {uid: "user", perms: []string{}, scope: url.Values{"uid": {"user"}, "oid": {"-"}}},
 		"user_key_limited":     {uid: "user", perms: []string{"workflow_policy.get"}, scope: url.Values{"uid": {"user"}, "oid": {"-"}, "perms": {"workflow_policy.get"}}},
 		"org_key":              {scope: url.Values{"oid": {testOID}}},
 	} {
@@ -911,8 +911,79 @@ func TestWorkflowFleetToken(t *testing.T) {
 	}
 }
 
-// The permission limit cannot travel in a fleet token, so a client without the
-// permission is refused before it gets one.
+// A package for other orgs takes the token of a fleet call. An upload says whom
+// it is for. For a build the service has to say it, once.
+func TestWorkflowTargetsToken(t *testing.T) {
+	const org, wide = testOID, "-"
+	denied := Dict{"error_code": "denied", "reason_code": "NOT_ALLOWED", "field": "targets", "retryable": false}
+	other := Dict{"error_code": "denied", "reason_code": "NOT_ALLOWED", "retryable": false}
+	build := wf.CompileProjectRequest{ProjectSHA256: oldArtifact, LockSHA256: oldArtifact, SourceTreeSHA256: oldArtifact, SuiteSHA256: oldArtifact, RuntimeID: "python", UploadID: "up", IdempotencyKey: "k"}
+	file := []wf.UploadFile{{Kind: "source", SHA256: oldArtifact, Size: 3}}
+	compile := func(o *Organization) error {
+		_, err := o.WorkflowCompileProject(t.Context(), build)
+		return err
+	}
+	upload := func(targets ...string) func(*Organization) error {
+		return func(o *Organization) error {
+			_, err := o.WorkflowCreateUpload(t.Context(), wf.CreateUploadRequest{Files: file, Targets: targets, IdempotencyKey: "k"})
+			return err
+		}
+	}
+	for name, tc := range map[string]struct {
+		uid     string
+		perms   []string
+		call    func(*Organization) error
+		refusal Dict // of the token of the client's org
+		used    []string
+		ok      bool
+	}{
+		"upload":                 {uid: "user", call: upload(), refusal: other, used: []string{org}},
+		"upload with targets":    {uid: "user", call: upload(workflowTestOID(2)), used: []string{wide}},
+		"upload with an org key": {call: upload(workflowTestOID(2)), refusal: denied, used: []string{org}},
+		"upload, not permitted":  {uid: "user", perms: []string{"workflow.get"}, call: upload(workflowTestOID(2))},
+		"build":                  {uid: "user", call: compile, used: []string{org}, ok: true},
+		"build for others":       {uid: "user", call: compile, refusal: denied, used: []string{org, wide}, ok: true},
+		"build, other refusal":   {uid: "user", call: compile, refusal: other, used: []string{org}},
+		"build with an org key":  {call: compile, refusal: denied, used: []string{org}},
+		"build, not permitted":   {uid: "user", perms: []string{"workflow.get"}, call: compile, refusal: denied, used: []string{org}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var used, bodies []string
+			o := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				raw, _ := io.ReadAll(r.Body)
+				if r.URL.Host == "jwt.invalid" {
+					form, err := url.ParseQuery(string(raw))
+					require.NoError(t, err)
+					return workflowResponse(200, Dict{"jwt": form.Get("oid")})
+				}
+				token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+				used, bodies = append(used, token), append(bodies, string(raw))
+				switch {
+				case token == org && tc.refusal != nil:
+					return workflowResponse(403, tc.refusal)
+				case strings.HasSuffix(r.URL.Path, "/uploads"):
+					return workflowResponse(403, other)
+				}
+				return workflowResponse(202, wf.Build{BuildID: "build", State: "queued", Revision: "1"})
+			})
+			o.client.options.APIKey, o.client.options.UID, o.client.options.Permissions = "key", tc.uid, tc.perms
+			o.client.jwtURL = "https://jwt.invalid"
+			err := tc.call(o)
+			require.Equal(t, tc.used, used)
+			if tc.ok {
+				require.NoError(t, err)
+			} else {
+				require.Equal(t, "denied", WorkflowErrorCode(err))
+				require.False(t, IsWorkflowOutcomeUnknown(err))
+			}
+			if len(bodies) == 2 {
+				require.Equal(t, bodies[0], bodies[1])
+			}
+		})
+	}
+}
+
+// A client without the permission is refused before it gets a fleet token.
 func TestWorkflowFleetTokenKeepsPermissionLimit(t *testing.T) {
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		t.Errorf("unexpected request to %s", r.URL)

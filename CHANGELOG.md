@@ -19,6 +19,11 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `DefaultCatalog` is the catalog of generation 5. It adds `cases.note@2`, `mail.quarantine@2`, `adapter.disable@2` and `adapter.enable@2`, which name why they refused, for example `case_not_found`, `message_changed` or `access_denied`. `cases.note@2` does not write to a merged case: it fails with `case_merged`. `mail.quarantine@2` also needs `mailsec.get` on the key of the workflow. `cases.note@2` needs the same extension grant as `cases.note@1`. The catalog also has the operators `and_then` and `or_else`, which stop at the first side that decides.
 - A package that an earlier catalog built keeps running. `DetailCode` can be `identity_denied`: the key of the workflow lacks a permission that the step needs, or the organization is on hold.
 
+### Workflows: publish a package to other organizations with a user API key
+
+- `Publish` and `WorkflowCreateUpload` with `targets` other than your own organization work with a user API key. They sent a token of your organization alone, and the service refused it. They now send the token of a call about many organizations, so one package can go to 2,048 of them. A client with a list of `Permissions` needs `workflow.set` in it, as before. This needs a workflow service of generation 6; an earlier one still refuses the call.
+- An empty list of `Permissions` is no longer sent when a token is requested. It is no limit, as before.
+
 ### Workflows: look at and stop many organizations
 
 These need a workflow service of generation 4. An organization in an older region is unknown with `NOT_SUPPORTED`: it may have workflows, and nobody read or stopped them. With `NOT_OPEN` Workflows is not open in its region.

@@ -343,7 +343,7 @@ func (c *Client) exchangeJWTFor(parent context.Context, oid string, expiry time.
 	if expiry != 0 {
 		authData.Set("expiry", fmt.Sprintf("%d", int64(expiry.Seconds())))
 	}
-	if c.options.Permissions != nil {
+	if len(c.options.Permissions) != 0 {
 		authData.Set("perms", strings.Join(c.options.Permissions, ","))
 	}
 
