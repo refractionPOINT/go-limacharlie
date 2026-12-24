@@ -433,6 +433,9 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 			(first && len(counted) > 0 || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
 			return false
 		}
+		if rows, _ := answer["orgs"].([]any); slices.ContainsFunc(rows, func(row any) bool { return !workflowFleetHas(row, counted...) }) {
+			return false
+		}
 		type group struct{ oid, workflow string }
 		groups := map[group]bool{}
 		for i, row := range p.Items {
@@ -441,6 +444,9 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 					return false
 				}
 				groups[of] = true
+			}
+			if endsFirst && row.ExpiresAtMS == 0 {
+				return false // it has no place in this order, and the service leaves it out
 			}
 			if len(in.Kinds) > 0 && !slices.Contains(in.Kinds, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow ||
 				!slices.Contains(workflowAttentionKinds, row.Kind) || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {

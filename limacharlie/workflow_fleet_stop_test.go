@@ -130,7 +130,8 @@ func TestWorkflowFleetAttention(t *testing.T) {
 		"no totals":    func(d Dict) { delete(d, "totals") },
 		"half totals":  func(d Dict) { delete(d["totals"].(map[string]any), "unclear") },
 		"no orgs":      func(d Dict) { delete(d, "orgs") },
-		"half an org":  func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "oid") },
+		"nameless org": func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "oid") },
+		"half an org":  func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "unclear") },
 		"no unknown":   func(d Dict) { delete(d, "unknown") },
 		"no items":     func(d Dict) { delete(d, "items") },
 		"unknown org":  func(d Dict) { d["unknown"] = []Dict{{"oid": workflowTestOID(3), "reason": "SITE_UNAVAILABLE"}} },
@@ -171,6 +172,10 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	require.Equal(t, &waits, page)
 	require.Equal(t, Dict{"order": "ends_first", "kinds": []any{"waiting"}}, sent)
 	waits.Items[0], waits.Items[1] = waits.Items[1], waits.Items[0]
+	_, _, err = ask(in, waits)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	// A wait without an end has no place in this order.
+	waits.Items = []WorkflowFleetAttentionItem{wait(2, 10, 0)}
 	_, _, err = ask(in, waits)
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	in.OIDs = []string{workflowTestOID(2), workflowTestOID(3)}
