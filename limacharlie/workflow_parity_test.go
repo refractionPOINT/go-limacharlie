@@ -26,7 +26,7 @@ func TestWorkflowPolicyParity(t *testing.T) {
 		return []byte(fmt.Sprintf(`{"version":3,"package_sha256":%q,"profile":"default","profile_sha256":%q,%s}`, oldArtifact, newArtifact, extra))
 	}
 	for _, fields := range []string{
-		`"identity":"hive://secret/key","max_active":1000,"owner":"ops","operations":["sensor.get@1"]`,
+		`"identity":"hive://secret/key","max_active":1000,"owner":"ops","operations":["sensor.get@2"]`,
 		`"inspect_seconds":60,"inspect_fields":["input.items.0.state"],"capture":{"fields":["input.value"],"retention_seconds":60,"required":false}`,
 		`"http_hosts":["example.test"],"connections":{"conn":{"host":"example.test","kind":"bearer","header":"","secret":"hive://secret/key"}}`,
 		`"extensions":["Case/Set.status"],"ai_agents":["agent"],"limits":{"ai_tokens":1},"private_actions":["isolate"]`,

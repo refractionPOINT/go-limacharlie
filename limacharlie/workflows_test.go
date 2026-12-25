@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "9223e490d865a4bc7675321e7fd2c57b50b75ec907d4c08a275a71d33ae772b1", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
+	hashes := map[string]string{"schema": "bf4d4e69c171f37712bfe270086f8823dbcb151718cf91a8f4052aecc30ad4cc", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -139,7 +139,7 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 		},
 		"sample": {
 			func(fields wf.Object) any {
-				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "sensor.get@1", ObservedAtMS: 3, Fields: fields}
+				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "http.get@1", ObservedAtMS: 3, Fields: fields}
 			},
 			func(org *Organization) (wf.Object, error) {
 				out, e := org.WorkflowPreviewRead(t.Context(), wf.PreviewReadRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, At: at, Inputs: wf.Object{}, Consent: true, IdempotencyKey: "k"})
@@ -151,12 +151,12 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			empty, e := json.Marshal(x.reply(wf.Object{"hostname": ""}))
+			empty, e := json.Marshal(x.reply(wf.Object{"text": ""}))
 			require.NoError(t, e)
 			for over := range 2 {
 				text := strings.Repeat("x", bound-len(empty)+over)
 				org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-					return workflowResponse(200, x.reply(wf.Object{"hostname": text}))
+					return workflowResponse(200, x.reply(wf.Object{"text": text}))
 				})
 				fields, e := x.call(org)
 				if over > 0 {
@@ -164,7 +164,7 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 					continue
 				}
 				require.NoError(t, e)
-				require.Equal(t, text, fields["hostname"])
+				require.Equal(t, text, fields["text"])
 			}
 		})
 	}

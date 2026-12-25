@@ -454,13 +454,6 @@ type OktaDispatch struct {
 type MailInput struct {
 	MsgUuid string `json:"msg_uuid"`
 }
-type MailMessage struct {
-	MsgUuid   string `json:"msg_uuid"`
-	Provider  string `json:"provider"`
-	MailboxID string `json:"mailbox_id"`
-	UpdatedAt string `json:"updated_at"`
-	Verdict   string `json:"verdict"`
-}
 type MailRecord struct {
 	MsgUuid   string `json:"msg_uuid"`
 	Found     bool   `json:"found"`
@@ -532,13 +525,6 @@ type AdapterResult struct {
 	Enabled bool   `json:"enabled"`
 	Changed bool   `json:"changed"`
 }
-type SensorInput struct {
-	Sid string `json:"sid"`
-}
-type SensorOutput struct {
-	Sid      string `json:"sid"`
-	Hostname string `json:"hostname"`
-}
 type CaseInput struct {
 	Summary     string `json:"summary"`
 	Severity    string `json:"severity,omitempty"`
@@ -564,10 +550,6 @@ type CaseCreateResult struct {
 }
 type CaseLookup struct {
 	OperationKey string `json:"operation_key"`
-}
-type CaseLookupResult struct {
-	Receipt       CaseReceipt `json:"receipt"`
-	ResourceState string      `json:"resource_state"`
 }
 type SensorRef struct {
 	Sid string `json:"sid"`
@@ -597,10 +579,6 @@ type SensorSummary struct {
 	Platform   string `json:"platform"`
 	Online     bool   `json:"online"`
 	LastSeenMS uint64 `json:"last_seen_ms"`
-}
-type SensorPage struct {
-	Items  []SensorSummary `json:"items"`
-	Cursor string          `json:"cursor"`
 }
 type SensorPage2 struct {
 	Items     []SensorSummary `json:"items"`
@@ -645,21 +623,6 @@ type SearchResult struct {
 	Count   uint64   `json:"count"`
 	Partial bool     `json:"partial"`
 }
-type EventAroundInput struct {
-	DetectionID string `json:"detection_id"`
-	BeforeS     uint64 `json:"before_s,omitempty"`
-	AfterS      uint64 `json:"after_s,omitempty"`
-	Limit       uint64 `json:"limit,omitempty"`
-}
-type EventWindow struct {
-	Found   bool     `json:"found"`
-	Reason  string   `json:"reason,omitempty"`
-	Sid     string   `json:"sid,omitempty"`
-	StartMS uint64   `json:"start_ms"`
-	EndMS   uint64   `json:"end_ms"`
-	Rows    []Object `json:"rows"`
-	Partial bool     `json:"partial"`
-}
 type DetectionRef struct {
 	DetectionID string `json:"detection_id"`
 }
@@ -691,18 +654,6 @@ type CaseView struct {
 	Classification  string   `json:"classification,omitempty"`
 	Conclusion      string   `json:"conclusion"`
 	Tags            []string `json:"tags"`
-}
-type CaseUpdateInput struct {
-	CaseNumber            uint64   `json:"case_number"`
-	Status                string   `json:"status,omitempty"`
-	Severity              string   `json:"severity,omitempty"`
-	Assignees             []string `json:"assignees,omitempty"`
-	Classification        string   `json:"classification,omitempty"`
-	Summary               string   `json:"summary,omitempty"`
-	Conclusion            string   `json:"conclusion,omitempty"`
-	Tags                  []string `json:"tags,omitempty"`
-	Reopen                bool     `json:"reopen,omitempty"`
-	ExpectedLastUpdatedAt string   `json:"expected_last_updated_at"`
 }
 type CaseUpdateInput2 struct {
 	CaseNumber            uint64   `json:"case_number"`
@@ -770,10 +721,6 @@ type CaseNoteResult struct {
 	ResourceState string          `json:"resource_state"`
 	Replayed      bool            `json:"replayed"`
 }
-type CaseNoteLookupResult struct {
-	Receipt       CaseNoteReceipt `json:"receipt"`
-	ResourceState string          `json:"resource_state"`
-}
 type CaseLinkInput struct {
 	CaseNumber  uint64 `json:"case_number"`
 	DetectionID string `json:"detection_id"`
@@ -821,6 +768,16 @@ type AdapterPage struct {
 	Items  []AdapterItem `json:"items"`
 	Cursor string        `json:"cursor"`
 }
+type AdapterView struct {
+	Name    string `json:"name"`
+	Found   bool   `json:"found"`
+	Enabled *bool  `json:"enabled,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+type AdapterSwitchInput struct {
+	Name            string `json:"name"`
+	ExpectedVersion string `json:"expected_version"`
+}
 type HttpGetInput struct {
 	Path    string            `json:"path"`
 	Params  map[string]string `json:"params,omitempty"`
@@ -867,15 +824,20 @@ type NotifyMessageInput struct {
 type AskInput struct {
 	Data Object `json:"data"`
 }
-type CaseMergeInput struct {
-	CaseNumber        uint64   `json:"case_number"`
-	SourceCaseNumbers []uint64 `json:"source_case_numbers"`
-}
 type CaseMergeResult struct {
 	CaseNumber    uint64   `json:"case_number"`
 	Merged        []uint64 `json:"merged"`
 	Changed       *bool    `json:"changed,omitempty"`
 	LastUpdatedAt string   `json:"last_updated_at"`
+}
+type CaseMergeSource struct {
+	CaseNumber            uint64 `json:"case_number"`
+	ExpectedLastUpdatedAt string `json:"expected_last_updated_at"`
+}
+type CaseMergeInput2 struct {
+	CaseNumber            uint64            `json:"case_number"`
+	ExpectedLastUpdatedAt string            `json:"expected_last_updated_at"`
+	Sources               []CaseMergeSource `json:"sources"`
 }
 type CaseEntityQuery struct {
 	Type  string `json:"type"`
@@ -1031,31 +993,39 @@ type NotifyFleetInput struct {
 	Workflow string `json:"workflow"`
 	Kind     string `json:"kind"`
 }
+type AnswerProblem struct {
+	Field  string `json:"field"`
+	Rule   string `json:"rule"`
+	Limit  uint64 `json:"limit,omitempty"`
+	Actual uint64 `json:"actual,omitempty"`
+}
 type AgentQuestion struct {
-	Agent           string `json:"agent"`
-	RecordGuid      string `json:"record_guid"`
-	RecordEtag      string `json:"record_etag"`
-	Instructions    string `json:"instructions"`
-	Data            Object `json:"data"`
-	AnswerSchema    Object `json:"answer_schema"`
-	MaxOutputTokens uint64 `json:"max_output_tokens"`
-	TimeoutMS       uint64 `json:"timeout_ms"`
-	Workflow        string `json:"workflow"`
-	RunID           string `json:"run_id"`
-	OperationID     string `json:"operation_id"`
+	Agent           string          `json:"agent"`
+	RecordGuid      string          `json:"record_guid"`
+	RecordEtag      string          `json:"record_etag"`
+	Instructions    string          `json:"instructions"`
+	Data            Object          `json:"data"`
+	AnswerSchema    Object          `json:"answer_schema"`
+	MaxOutputTokens uint64          `json:"max_output_tokens"`
+	TimeoutMS       uint64          `json:"timeout_ms"`
+	Workflow        string          `json:"workflow"`
+	RunID           string          `json:"run_id"`
+	OperationID     string          `json:"operation_id"`
+	Correction      []AnswerProblem `json:"correction,omitempty"`
 }
 type AgentUsage struct {
 	InputTokens  uint64 `json:"input_tokens"`
 	OutputTokens uint64 `json:"output_tokens"`
 }
 type AgentAnswer struct {
-	Answer       Object      `json:"answer,omitempty"`
-	Failure      string      `json:"failure,omitempty"`
-	RetryAfterMS uint64      `json:"retry_after_ms,omitempty"`
-	Provider     string      `json:"provider,omitempty"`
-	Model        string      `json:"model,omitempty"`
-	Usage        *AgentUsage `json:"usage,omitempty"`
-	UsageUnknown bool        `json:"usage_unknown,omitempty"`
+	Answer       Object          `json:"answer,omitempty"`
+	Failure      string          `json:"failure,omitempty"`
+	RetryAfterMS uint64          `json:"retry_after_ms,omitempty"`
+	Provider     string          `json:"provider,omitempty"`
+	Model        string          `json:"model,omitempty"`
+	Usage        *AgentUsage     `json:"usage,omitempty"`
+	UsageUnknown bool            `json:"usage_unknown,omitempty"`
+	Problems     []AnswerProblem `json:"problems,omitempty"`
 }
 type CaughtFailure struct {
 	Step       string `json:"step"`
@@ -1288,15 +1258,18 @@ type HttpQuery struct {
 	Value *string `json:"value,omitempty"`
 }
 type HttpEndpoint struct {
-	Connection  string            `json:"connection"`
-	Host        string            `json:"host"`
-	TokenHost   string            `json:"token_host,omitempty"`
-	Method      string            `json:"method"`
-	Path        string            `json:"path"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Query       []HttpQuery       `json:"query,omitempty"`
-	Activity    string            `json:"activity,omitempty"`
-	CodeChooses []string          `json:"code_chooses,omitempty"`
+	Connection        string            `json:"connection"`
+	Host              string            `json:"host"`
+	HostReadable      string            `json:"host_readable,omitempty"`
+	TokenHost         string            `json:"token_host,omitempty"`
+	TokenHostReadable string            `json:"token_host_readable,omitempty"`
+	Method            string            `json:"method"`
+	Path              string            `json:"path"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	FilledHeaders     []string          `json:"filled_headers,omitempty"`
+	Query             []HttpQuery       `json:"query,omitempty"`
+	Activity          string            `json:"activity,omitempty"`
+	CodeChooses       []string          `json:"code_chooses,omitempty"`
 }
 type ReviewTarget struct {
 	Workflow      string         `json:"workflow"`
@@ -1323,12 +1296,15 @@ type StaleReference struct {
 	Name string `json:"name"`
 }
 type Stop struct {
-	StopID  string `json:"stop_id"`
-	Scope   string `json:"scope"`
-	By      string `json:"by"`
-	ByLabel string `json:"by_label,omitempty"`
-	Reason  string `json:"reason"`
-	AtMS    uint64 `json:"at_ms"`
+	StopID        string `json:"stop_id"`
+	Scope         string `json:"scope"`
+	Workflow      string `json:"workflow,omitempty"`
+	PackageSHA256 string `json:"package_sha256,omitempty"`
+	ViaChild      string `json:"via_child,omitempty"`
+	By            string `json:"by,omitempty"`
+	ByLabel       string `json:"by_label,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	AtMS          uint64 `json:"at_ms"`
 }
 type ActivationStatus struct {
 	Workflow        string          `json:"workflow"`
@@ -1353,16 +1329,22 @@ type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
 	Cursor string             `json:"cursor,omitempty"`
 }
+type PolicyWarning struct {
+	Code    string `json:"code"`
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
 type PolicyCheck struct {
-	Workflow      string `json:"workflow"`
-	IntentSHA256  string `json:"intent_sha256"`
-	PackageSHA256 string `json:"package_sha256"`
-	ReleaseSHA256 string `json:"release_sha256,omitempty"`
-	State         string `json:"state"`
-	Reason        string `json:"reason,omitempty"`
-	Author        string `json:"author,omitempty"`
-	AuthorLabel   string `json:"author_label,omitempty"`
-	DryRun        bool   `json:"dry_run"`
+	Workflow      string          `json:"workflow"`
+	IntentSHA256  string          `json:"intent_sha256"`
+	PackageSHA256 string          `json:"package_sha256"`
+	ReleaseSHA256 string          `json:"release_sha256,omitempty"`
+	State         string          `json:"state"`
+	Reason        string          `json:"reason,omitempty"`
+	Author        string          `json:"author,omitempty"`
+	AuthorLabel   string          `json:"author_label,omitempty"`
+	DryRun        bool            `json:"dry_run"`
+	Warnings      []PolicyWarning `json:"warnings,omitempty"`
 }
 type Artifact struct {
 	ArtifactSHA256   string   `json:"artifact_sha256"`
@@ -1650,17 +1632,22 @@ type ScheduleStatus struct {
 	Timezone      string `json:"timezone,omitempty"`
 }
 type MonitorStatus struct {
-	Workflow  string `json:"workflow"`
-	State     string `json:"state"`
-	ChangedMS uint64 `json:"changed_ms"`
-	Reason    string `json:"reason,omitempty"`
-	Message   string `json:"message,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
-	StepID    string `json:"step_id,omitempty"`
+	Workflow   string `json:"workflow"`
+	State      string `json:"state"`
+	ChangedMS  uint64 `json:"changed_ms"`
+	Reason     string `json:"reason,omitempty"`
+	Message    string `json:"message,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	StepID     string `json:"step_id,omitempty"`
+	RaisedMS   uint64 `json:"raised_ms,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	DetailCode string `json:"detail_code,omitempty"`
+	Outcome    string `json:"outcome,omitempty"`
 }
 type Monitors struct {
-	Items  []MonitorStatus `json:"items"`
-	Cursor string          `json:"cursor,omitempty"`
+	Items      []MonitorStatus `json:"items"`
+	Cursor     string          `json:"cursor,omitempty"`
+	Incomplete bool            `json:"incomplete,omitempty"`
 }
 type Operations struct {
 	Active          string `json:"active"`
@@ -1757,9 +1744,11 @@ type PendingApproval struct {
 	Reason       string        `json:"reason,omitempty"`
 }
 type HandledFailures struct {
-	Count  uint64 `json:"count"`
-	StepID string `json:"step_id"`
-	Reason string `json:"reason"`
+	Count      uint64 `json:"count"`
+	StepID     string `json:"step_id"`
+	Reason     string `json:"reason"`
+	Status     uint64 `json:"status,omitempty"`
+	DetailCode string `json:"detail_code,omitempty"`
 }
 type Findings struct {
 	Count        uint64 `json:"count"`
@@ -1816,7 +1805,6 @@ type RunPage struct {
 	WaitCounts         *WaitCounts `json:"wait_counts,omitempty"`
 	Incomplete         bool        `json:"incomplete,omitempty"`
 	NotKept            uint64      `json:"not_kept,omitempty"`
-	FindFromMS         uint64      `json:"find_from_ms,omitempty"`
 	ChangesNotSearched bool        `json:"changes_not_searched,omitempty"`
 }
 type ChangeUndo struct {
@@ -2169,9 +2157,13 @@ type Health struct {
 	RebuildByMS              uint64            `json:"rebuild_by_ms,omitempty"`
 	OwnWritesSkippedLastHour string            `json:"own_writes_skipped_last_hour,omitempty"`
 	UnmatchedAnswersLastHour string            `json:"unmatched_answers_last_hour,omitempty"`
+	SlowHandoffsLastHour     string            `json:"slow_handoffs_last_hour,omitempty"`
+	StartsHeldLastHour       string            `json:"starts_held_last_hour,omitempty"`
+	StartsDroppedLastHour    string            `json:"starts_dropped_last_hour,omitempty"`
 	HandledFailuresLastHour  string            `json:"handled_failures_last_hour,omitempty"`
 	HandledFailuresLastDay   string            `json:"handled_failures_last_day,omitempty"`
 	FailureAlertConfigured   *bool             `json:"failure_alert_configured,omitempty"`
+	MonitorWarnings          []PolicyWarning   `json:"monitor_warnings,omitempty"`
 	BlockingChild            string            `json:"blocking_child,omitempty"`
 }
 type HealthPage struct {
@@ -2213,6 +2205,7 @@ type HealthEventBody struct {
 	TopRunID      string      `json:"top_run_id,omitempty"`
 	Workflows     []string    `json:"workflows,omitempty"`
 	RebuildByMS   uint64      `json:"rebuild_by_ms,omitempty"`
+	DetailCode    string      `json:"detail_code,omitempty"`
 	Restored      *Restored   `json:"restored,omitempty"`
 	HostsIsolated uint64      `json:"hosts_isolated,omitempty"`
 }
@@ -2343,6 +2336,23 @@ type FleetStopResult struct {
 }
 type FleetStops struct {
 	Results []FleetStopResult `json:"results"`
+}
+type StopLift struct {
+	By      string `json:"by,omitempty"`
+	ByLabel string `json:"by_label,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	AtMS    uint64 `json:"at_ms"`
+}
+type StopStatus struct {
+	OID    string    `json:"oid"`
+	State  string    `json:"state"`
+	Stop   *Stop     `json:"stop,omitempty"`
+	Lifted *StopLift `json:"lifted,omitempty"`
+	Ending bool      `json:"ending,omitempty"`
+}
+type StopStatuses struct {
+	Items       []StopStatus `json:"items"`
+	MissingOids []string     `json:"missing_oids,omitempty"`
 }
 type StopChange struct {
 	OID      string    `json:"oid"`
@@ -2529,13 +2539,14 @@ type ObligationPage struct {
 	Items  []Obligation `json:"items"`
 	Cursor string       `json:"cursor,omitempty"`
 }
-type CapturePage struct {
-	Items  []Capture `json:"items"`
-	Cursor string    `json:"cursor,omitempty"`
-}
 type RevocationPage struct {
 	Items  []Revocation `json:"items"`
 	Cursor string       `json:"cursor,omitempty"`
+}
+type CapturePage struct {
+	Items  []Capture `json:"items"`
+	Cursor string    `json:"cursor,omitempty"`
+	Reason string    `json:"reason,omitempty"`
 }
 type SearchRecordsRequest struct {
 	Table  string `json:"table"`
@@ -2986,6 +2997,10 @@ type FleetStopRequest struct {
 	Reason        string   `json:"reason"`
 	DryRun        bool     `json:"dry_run,omitempty"`
 }
+type FleetStopStatusRequest struct {
+	StopID string   `json:"stop_id"`
+	Oids   []string `json:"oids"`
+}
 type FleetStopChangesRequest struct {
 	Oids          []string            `json:"oids"`
 	StopID        string              `json:"stop_id,omitempty"`
@@ -2993,6 +3008,7 @@ type FleetStopChangesRequest struct {
 	PackageSHA256 string              `json:"package_sha256,omitempty"`
 	Workflow      string              `json:"workflow,omitempty"`
 	After         *StopChangePosition `json:"after,omitempty"`
+	AsOfMS        uint64              `json:"as_of_ms,omitempty"`
 	Counts        bool                `json:"counts,omitempty"`
 	Limit         uint64              `json:"limit"`
 }

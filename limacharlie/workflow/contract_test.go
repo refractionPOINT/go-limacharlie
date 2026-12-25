@@ -53,7 +53,7 @@ func TestVectors(t *testing.T) {
 const testP = "68b6c3bac1c67dd3912529a45bff7f7b386e2db7109335113809777db9180969"
 
 func TestPolicyInputs(t *testing.T) {
-	ok := `{"version":3,"package_sha256":"` + testP + `","profile":"default","profile_sha256":"` + testP + `","allow_manual":true,"operations":["sensor.get@1"]}`
+	ok := `{"version":3,"package_sha256":"` + testP + `","profile":"default","profile_sha256":"` + testP + `","allow_manual":true,"operations":["sensor.get@2"]}`
 	if p, e := Decode[Policy]([]byte(ok)); e != nil || !p.AllowManual || p.Profile != "default" {
 		t.Fatal(e)
 	}
@@ -158,6 +158,34 @@ func TestCurrentReleaseDiscoveryContract(t *testing.T) {
 	}
 }
 
+// What a person approves is fixed by the operation's version and by what
+// intent_sha256 covers. A new member of the request never widens or changes it:
+// a client that does not know the member shows an approval without it. So say
+// here, for each new one, that it only adds information. Anything else needs a
+// new version of the operation.
+func TestApprovalMembersAreInformationOnly(t *testing.T) {
+	decides := []string{"approval_id", "intent_sha256", "operation", "binding", "target_ref", "arguments_sha256", "fields", "quorum", "votes", "expires_at_ms"}
+	information := []string{"target_label", "target_sensor", "fields_withheld", "inputs_checked", "failed_inputs", "approvers", "about", "deciders", "restored"}
+	// intent_sha256 covers it when it is there, and only then.
+	boundWhenPresent := []string{"reason"}
+	var schema struct {
+		Defs map[string]struct {
+			Properties map[string]json.RawMessage
+			Required   []string
+		} `json:"$defs"`
+	}
+	mustJSON(SchemaJSON(), &schema)
+	detail := schema.Defs["ApprovalDetail"]
+	if !reflect.DeepEqual(slices.Sorted(slices.Values(detail.Required)), slices.Sorted(slices.Values(decides))) {
+		t.Error("required members changed", detail.Required)
+	}
+	for name := range detail.Properties {
+		if !slices.Contains(decides, name) && !slices.Contains(information, name) && !slices.Contains(boundWhenPresent, name) {
+			t.Errorf("%s: a member of an approval that nobody marked", name)
+		}
+	}
+}
+
 func TestConnectionPresence(t *testing.T) {
 	for _, optional := range []string{"", `,"header":""`, `,"token_url":""`, `,"header":"","token_url":""`} {
 		raw := []byte(`{"version":3,"package_sha256":"` + testP + `","profile":"p","profile_sha256":"` + testP + `","connections":{"demo":{"host":"example.test","secret":"hive://secret/demo","kind":"bearer"` + optional + `}}}`)
@@ -174,14 +202,11 @@ func TestConnectionPresence(t *testing.T) {
 }
 
 func TestAdapterEffects(t *testing.T) {
-	for _, name := range []string{"adapter.disable@1", "adapter.disable@2", "adapter.enable@1", "adapter.enable@2"} {
+	for _, name := range []string{"adapter.disable@3", "adapter.enable@3"} {
 		op := DefaultCatalog().Operations[name]
-		// Only version 2 says why it refused.
-		if strings.HasSuffix(name, "@2") != slices.Contains(op.Refusals, "adapter_not_found") {
-			t.Fatal("unexpected refusals", name, op.Refusals)
-		}
-		op.Description, op.Refusals = "", nil
-		if !reflect.DeepEqual(op, AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
+		op.Description = ""
+		op.Refusals = nil
+		if !reflect.DeepEqual(op, AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterSwitchInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
 			t.Fatal("unexpected operation descriptor", name)
 		}
 	}
