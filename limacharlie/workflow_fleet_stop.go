@@ -179,15 +179,23 @@ type WorkflowFleetStopResult struct {
 	wf.FleetStopResult
 }
 
+// workflowFleetNothingDone are the reasons that say for certain that nothing was
+// done in an org. With any other one, also of a later service, nobody knows.
+var workflowFleetNothingDone = []string{
+	"CAPACITY_BUSY", "KEY_REUSED", "LIMIT_REACHED", "NOT_OPEN", "NOT_SUPPORTED", "ORG_NOT_IN_REGION", "REGION_PAUSED",
+}
+
 // MaybeDone reports whether nobody knows what became of the request in the
-// org. Send the same request again: nothing is done twice. An unknown result
-// with another reason was not done, and the same request does not help:
-// NOT_SUPPORTED (the region cannot do this yet, and what runs there goes on),
-// KEY_REUSED (the StopID belongs to a stop of something else), LIMIT_REACHED
-// (too many stops are in force there) or NOT_OPEN (Workflows is not open in the
-// region, so there is nothing to stop).
+// org, also when the Reason is one that this SDK does not know. Send the same
+// request again: nothing is done twice. An unknown result with one of these
+// reasons was not done. CAPACITY_BUSY and REGION_PAUSED: the same request works
+// later. With the others it does not help: NOT_SUPPORTED (the region cannot do
+// this yet, and what runs there goes on), KEY_REUSED (the StopID belongs to a
+// stop of something else), LIMIT_REACHED (too many stops are in force there),
+// ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so there is
+// nothing to stop).
 func (r WorkflowFleetStopResult) MaybeDone() bool {
-	return r.Result == "unknown" && (r.Reason == "" || r.Reason == "SITE_UNAVAILABLE")
+	return r.Result == "unknown" && !slices.Contains(workflowFleetNothingDone, r.Reason)
 }
 
 // WorkflowFleetStopPage has one result for each org, by org ID.
@@ -282,6 +290,10 @@ type WorkflowFleetStopStatus struct {
 // page may hold no items and still carry a Cursor. The stop may hold in the
 // NotAllowedCount orgs too, and in the orgs of Unknown with another Reason than
 // NOT_OPEN.
+//
+// Over all pages the Items, NotStopped and Unknown add up to Asked of the first.
+// When they do not, the orgs changed between two pages: ask again before you say
+// that the stop holds nowhere else.
 type WorkflowFleetStopStatusPage struct {
 	// WorkflowFleetReach is about workflow_policy.get.
 	WorkflowFleetReach
@@ -407,6 +419,31 @@ func workflowFleetOrgs(groupID string, asked []string, oids ...string) bool {
 	return !slices.ContainsFunc(oids, func(oid string) bool {
 		return !ValidWorkflowOID(oid) || groupID == "" && len(asked) > 0 && !requested[oid]
 	})
+}
+
+// workflowFleetResults reports whether an answer has the results of the orgs that
+// a request with this cursor is about: by org ID, and of explicit orgs without a
+// gap. An org without a result would look as if it was done there.
+func workflowFleetResults(groupID string, asked, oids []string, sent, next string, limit int) bool {
+	if !workflowFleetNext(next, sent) || !workflowFleetOrgs(groupID, asked, oids...) || len(oids) > cmp.Or(limit, WorkflowFleetMaxLimit) {
+		return false
+	}
+	for i := 1; i < len(oids); i++ {
+		if oids[i-1] >= oids[i] {
+			return false
+		}
+	}
+	if groupID != "" {
+		return true
+	}
+	if len(oids) == 0 {
+		return false
+	}
+	named := slices.Sorted(slices.Values(asked))
+	at := slices.Index(named, oids[0])
+	end := at + len(oids)
+	return at >= 0 && end <= len(named) && slices.Equal(named[at:end], oids) &&
+		(at == 0) == (sent == "") && (end == len(named)) == (next == "")
 }
 
 func workflowFleetNext(cursor, sent string) bool {
@@ -555,17 +592,14 @@ func (org *Organization) workflowFleetStops(ctx context.Context, body Dict, in W
 	}
 	workflowFleetBody(body, in.GroupID, in.OIDs, in.Cursor, in.Limit)
 	return workflowFleetPost(ctx, org, "workflows_fleet_stops", "stops", body, !in.DryRun, func(p *WorkflowFleetStopPage, answer wf.Object) bool {
-		if p.StopID != in.StopID || !workflowFleetRows(answer["results"], "FleetStopResult") || !workflowFleetNext(p.Cursor, in.Cursor) {
+		if p.StopID != in.StopID || !workflowFleetRows(answer["results"], "FleetStopResult") {
 			return false
 		}
 		oids := make([]string, len(p.Results))
 		for i, row := range p.Results {
 			oids[i] = row.OID
-			if i > 0 && oids[i-1] >= row.OID {
-				return false
-			}
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, oids...)
+		return workflowFleetResults(in.GroupID, in.OIDs, oids, in.Cursor, p.Cursor, in.Limit)
 	})
 }
 
@@ -642,6 +676,16 @@ func (org *Organization) WorkflowFleetStopStatus(ctx context.Context, in Workflo
 				return false
 			}
 			oids = append(oids, row.OID)
+		}
+		// Every org of the page is counted once, and the first page alone has all of
+		// them when no other follows.
+		count := uint64(len(oids)) + p.NotStopped
+		if len(slices.Compact(slices.Sorted(slices.Values(oids)))) != len(oids) || p.NotStopped > WorkflowFleetMaxLimit ||
+			count > uint64(cmp.Or(in.Limit, WorkflowFleetMaxLimit)) {
+			return false
+		}
+		if in.Cursor == "" && (p.Asked == nil || count > *p.Asked || p.Cursor == "" && count != *p.Asked) {
+			return false
 		}
 		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
 	})

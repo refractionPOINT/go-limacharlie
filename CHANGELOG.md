@@ -18,7 +18,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: a change is refused when somebody changed the object since it was read
 
-- `DefaultCatalog` is the catalog of generation 6. `cases.merge@2` takes the version that the workflow read of each case (`CaseMergeInput2`), and `adapter.enable@3` and `adapter.disable@3` the `Version` that the new read `adapter.get@1` gives (`AdapterSwitchInput`, `AdapterView`). When the object has another one by then, nothing is changed. `mail.quarantine_copies@2` refuses when the message that the workflow decided on changed.
+- `DefaultCatalog` is the catalog of generation 6. `cases.merge@2` takes the version that the workflow read of each case (`CaseMergeInput2`), and `adapter.enable@3` and `adapter.disable@3` the `Version` that the new read `adapter.get@1` gives (`AdapterSwitchInput`, `AdapterView`), which needs the permission `cloudsensor.get.mtd`. When the object has another one by then, nothing is changed. `mail.quarantine_copies@2` refuses when the message that the workflow decided on changed.
 - **The earlier versions of these operations are gone from the catalog, and their types from the package**: `adapter.enable@1`, `@2`, `adapter.disable@1`, `@2`, `cases.merge@1` (`CaseMergeInput`), `cases.note@1`, `cases.note_receipt@1` (`CaseNoteLookupResult`), `cases.receipt@1` (`CaseLookupResult`), `cases.update@1` (`CaseUpdateInput`), `event.around@1` (`EventAroundInput`, `EventWindow`), `mail.message@1` (`MailMessage`), `mail.quarantine@1`, `mail.quarantine_copies@1`, `sensor.get@1` (`SensorInput`, `SensorOutput`) and `sensor.list@1` (`SensorPage`).
 - `FilledHeaders` of `HttpEndpoint` names the headers whose value the run fills. `HostReadable` and `TokenHostReadable` are an international host name in its own letters: show it beside the `xn--` form, never instead of it.
 - `By` and `Reason` of `Stop` can be empty: who stopped a workflow and why is kept for 90 days after the stop was lifted.
@@ -56,10 +56,10 @@ These need a workflow service of generation 4. An organization in an older regio
 
 ### Workflows: decide what waits after the service was restored from a backup
 
-A run from before a restore sends no action outside by itself, because it may have been done already in the time that the backup does not have. An organization in a region that cannot tell yet is unknown with `NOT_SUPPORTED`.
+Most writes of a run from before a restore wait for a decision, because they may have been done already in the time that the backup does not have. The comment of `WorkflowFleetHeldActions` says which ones do not wait, and what an empty list does not say. An organization in a region that cannot tell yet is unknown with `NOT_SUPPORTED`.
 
 - `WorkflowFleetHeldActions` and `WorkflowFleetHeldActionsPages` list the actions that wait, in many organizations. Those that would reconnect an isolated host come first: the host stays isolated until somebody decides.
-- `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice. `AuditMissing` says that the decision holds but is not in the audit log of the organization: the same request writes it.
+- `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice. `AuditMissing` says that the audit log of the organization may not have the entry about the decision: the same request writes what is missing.
 - `Restored` of `Run` and `ApprovalDetail` says that a run is from before a restore, and which time the backup does not have. `RestoreHold` of `Job` says until when its action waits.
 
 ### Workflows: warnings about a policy that was written

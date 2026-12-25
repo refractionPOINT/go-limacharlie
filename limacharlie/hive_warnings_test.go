@@ -96,6 +96,31 @@ func TestSyncPushKeepsTheWarningsWhenALaterRecordFails(t *testing.T) {
 	require.Empty(t, report.Refused)
 }
 
+// A warning is beside a write that is done. An answer that fails to decode would
+// have the client send the write again.
+func TestAWarningThatCannotBeReadRepeatsNoWrite(t *testing.T) {
+	for raw, want := range map[string]int{
+		`"x"`: 0, `{}`: 0, `null`: 0, `[1, "a", null, {"message": 1}, {"code": "c"}, {"code": "c", "message": "m"}]`: 1,
+	} {
+		ms, org := setupMock(t)
+		writes := 0
+		ms.CustomHandlers["/v1/hive/workflow_policy/"] = func(w http.ResponseWriter, _ *http.Request) {
+			writes++
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"guid": "g", "warnings": ` + raw + `}`))
+		}
+		resp, err := NewHiveClient(org).Add(HiveArgs{HiveName: WorkflowPolicyHive, PartitionKey: testOID, Key: "contain", Data: Dict{"n": "a"}})
+		require.NoError(t, err, raw)
+		require.Equal(t, "g", resp.Guid, raw)
+		require.Len(t, resp.Warnings, want, raw)
+		require.Equal(t, 1, writes, raw)
+
+		var answer hiveBatchResponses
+		require.NoError(t, json.Unmarshal([]byte(`{"responses": [{"data": {"guid": "g"}, "warnings": `+raw+`}]}`), &answer), raw)
+		require.Len(t, answer.Responses[0].Warnings, want, raw)
+	}
+}
+
 func TestHiveWritesHaveTheWarnings(t *testing.T) {
 	ms, org := setupMock(t)
 	warnAbout(ms, "contain")
@@ -110,7 +135,7 @@ func TestHiveWritesHaveTheWarnings(t *testing.T) {
 		{"Data": {"guid": "g"}, "Error": null, "warnings": [{"code": "channel_unusable", "field": "monitor.channel", "message": "m"}]},
 		{"Data": {"guid": "h"}, "Error": null}
 	]}`), &answer))
-	require.Equal(t, []HiveWarning{{Code: "channel_unusable", Field: "monitor.channel", Message: "m"}}, answer.Responses[0].Warnings)
+	require.Equal(t, HiveWarnings{{Code: "channel_unusable", Field: "monitor.channel", Message: "m"}}, answer.Responses[0].Warnings)
 	require.Equal(t, Dict{"guid": "g"}, answer.Responses[0].Data)
 	require.Empty(t, answer.Responses[1].Warnings)
 }

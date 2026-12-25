@@ -205,8 +205,8 @@ func TestAdapterEffects(t *testing.T) {
 	for _, name := range []string{"adapter.disable@3", "adapter.enable@3"} {
 		op := DefaultCatalog().Operations[name]
 		op.Description = ""
-		op.Refusals = nil
-		if !reflect.DeepEqual(op, AdapterOperation{Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterSwitchInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
+		refusals := []string{"access_denied", "adapter_changed", "adapter_not_found", "destination_busy", "invalid_request", "unauthorized_acl_tag"}
+		if !reflect.DeepEqual(op, AdapterOperation{Refusals: refusals, Adapter: "lc", Version: "1", Kind: "effect", Inputs: "AdapterSwitchInput", Outputs: "AdapterResult", Receipt: "none", Permissions: []string{"cloudsensor.get.mtd", "cloudsensor.set.mtd"}}) {
 			t.Fatal("unexpected operation descriptor", name)
 		}
 	}

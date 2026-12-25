@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"slices"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -113,20 +114,23 @@ type WorkflowFleetDecideHeldRequest struct {
 type WorkflowFleetHeldResult struct {
 	Name string `json:"name,omitempty"`
 	wf.HeldDecisionResult
-	// AuditMissing says that the decision holds but is not in the audit log of the
-	// org. The same request writes it, and decides nothing twice.
+	// AuditMissing says that the audit log of the org may not have the entry about
+	// this decision. The same request writes what is missing, and decides nothing
+	// twice. It says nothing about the decision itself: Result does.
 	AuditMissing bool `json:"audit_missing,omitempty"`
 }
 
 // MaybeDone reports whether nobody knows what became of the request in the
-// org. Send the same request again: nothing is done twice. An unknown result
-// with another reason was not done, and the same request does not help:
-// NOT_SUPPORTED (the region cannot do this yet), KEY_REUSED (the DecisionID
-// belongs to a decision about something else, or to one from before another
-// restore: choose a new one) or NOT_OPEN (Workflows is not open in the region,
-// so nothing waits).
+// org, also when the Reason is one that this SDK does not know. Send the same
+// request again: nothing is done twice. An unknown result with one of these
+// reasons was not done. CAPACITY_BUSY and REGION_PAUSED: the same request works
+// later. With the others it does not help: NOT_SUPPORTED (the region cannot do
+// this yet), KEY_REUSED (the DecisionID belongs to a decision about something
+// else, or to one from before another restore: choose a new one), LIMIT_REACHED,
+// ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so nothing
+// waits).
 func (r WorkflowFleetHeldResult) MaybeDone() bool {
-	return r.Result == "unknown" && (r.Reason == "" || r.Reason == "SITE_UNAVAILABLE")
+	return r.Result == "unknown" && !slices.Contains(workflowFleetNothingDone, r.Reason)
 }
 
 // WorkflowFleetHeldDecisionPage has one result for each org, by org ID.
@@ -138,10 +142,17 @@ type WorkflowFleetHeldDecisionPage struct {
 
 // WorkflowFleetHeldActions sends POST /workflows-fleet/held-actions once: the
 // actions that wait since the service was restored from a backup, in many orgs.
-// A run from before a restore sends nothing outside by itself, because it may
-// have done so already in the time that the backup does not have. Each action
-// waits for WorkflowFleetDecideHeld or WorkflowDecideHeldAction, at most until
+// Most writes of a run from before a restore wait, because they may have been
+// done already in the time that the backup does not have. Each waits for
+// WorkflowFleetDecideHeld or WorkflowDecideHeldAction, at most until
 // RestoreHold.EndsMS.
+//
+// An empty list does not say that nothing happened in that time, or that nothing
+// goes out again. A run whose time was over at the restore ended without anything
+// here, and its last action may have gone out. These go out without a decision:
+// cases.create@1 and cases.note@2, which Cases takes once, a write whose approval
+// was given after the restore, what a run undoes of its own changes, and an
+// http.send@1 that was being checked, on a connection with idempotency_header.
 //
 // Requires workflow.run.get in each org, and workflow.approve to see the
 // targets. A client with ClientOptions.UID that limits its Permissions needs
@@ -159,7 +170,7 @@ func (org *Organization) WorkflowFleetHeldActions(ctx context.Context, in Workfl
 		if !ok || !workflowFleetRows(answer["items"], "HeldAction") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
 			!workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) ||
 			first && (!workflowFleetHas(answer["totals"], "actions", "hosts_isolated", "asks_approval", "at_least") || p.NotAllowed == nil) ||
-			(first || answer["orgs"] != nil) && !workflowHeldOrgs(answer["orgs"]) {
+			(first || answer["orgs"] != nil) && !workflowHeldOrgs(answer["orgs"]) || first && !p.addsUp() {
 			return false
 		}
 		for i, row := range p.Items {
@@ -180,6 +191,20 @@ func (org *Organization) WorkflowFleetHeldActions(ctx context.Context, in Workfl
 		}
 		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
 	})
+}
+
+// addsUp reports whether the totals are the sums over the orgs, each of them once.
+func (p *WorkflowFleetHeldActionsPage) addsUp() bool {
+	var sum WorkflowFleetHeldTotals
+	seen := map[string]bool{}
+	for _, row := range p.Orgs {
+		sum.Actions += row.Actions
+		sum.HostsIsolated += row.HostsIsolated
+		sum.AsksApproval += row.AsksApproval
+		sum.AtLeast = sum.AtLeast || row.AtLeast
+		seen[row.OID] = true
+	}
+	return p.Totals != nil && *p.Totals == sum && len(seen) == len(p.Orgs)
 }
 
 // workflowHeldOrgs holds the rows to the contract, whose counts do not have the
@@ -252,16 +277,13 @@ func (org *Organization) WorkflowFleetDecideHeld(ctx context.Context, in Workflo
 	}
 	workflowFleetBody(body, in.GroupID, in.OIDs, in.Cursor, in.Limit)
 	return workflowFleetPost(ctx, org, "workflows_fleet_decide_held", "held-actions/decide", body, !in.DryRun, func(p *WorkflowFleetHeldDecisionPage, answer wf.Object) bool {
-		if p.DecisionID != in.DecisionID || !workflowFleetRows(answer["results"], "HeldDecisionResult") || !workflowFleetNext(p.Cursor, in.Cursor) {
+		if p.DecisionID != in.DecisionID || !workflowFleetRows(answer["results"], "HeldDecisionResult") {
 			return false
 		}
 		oids := make([]string, len(p.Results))
 		for i, row := range p.Results {
 			oids[i] = row.OID
-			if i > 0 && oids[i-1] >= row.OID {
-				return false
-			}
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, oids...)
+		return workflowFleetResults(in.GroupID, in.OIDs, oids, in.Cursor, p.Cursor, in.Limit)
 	})
 }

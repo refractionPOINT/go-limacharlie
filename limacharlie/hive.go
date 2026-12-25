@@ -58,7 +58,7 @@ type HiveResp struct {
 	Name         string    `json:"name"`
 	// Warnings is what the service says about a workflow policy that it took
 	// all the same. The write is done.
-	Warnings []HiveWarning `json:"warnings,omitempty"`
+	Warnings HiveWarnings `json:"warnings,omitempty"`
 }
 
 // HiveWarning says that something in a record that was written has no effect,
@@ -70,6 +70,26 @@ type HiveWarning struct {
 	Field string `json:"field"`
 	// Message is a sentence that starts with the field.
 	Message string `json:"message"`
+}
+
+// HiveWarnings are the warnings beside a receipt. Those that cannot be read are
+// left out: the write is done, and an error would have a caller repeat it.
+type HiveWarnings []HiveWarning
+
+// UnmarshalJSON never fails on JSON that is valid.
+func (w *HiveWarnings) UnmarshalJSON(raw []byte) error {
+	*w = nil
+	var rows []json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil {
+		return nil
+	}
+	for _, row := range rows {
+		var warning HiveWarning
+		if json.Unmarshal(row, &warning) == nil && warning.Message != "" {
+			*w = append(*w, warning)
+		}
+	}
+	return nil
 }
 
 type SysMtd struct {
@@ -162,7 +182,7 @@ type BatchResponse struct {
 	Data  Dict   `json:"data"`
 	Error string `json:"error"`
 	// Warnings are those of HiveResp, for this entry of the batch.
-	Warnings []HiveWarning `json:"warnings,omitempty"`
+	Warnings HiveWarnings `json:"warnings,omitempty"`
 }
 
 func NewHiveClient(org *Organization) *HiveClient {

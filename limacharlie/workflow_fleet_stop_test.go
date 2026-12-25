@@ -292,20 +292,20 @@ func TestWorkflowFleetStopAndLift(t *testing.T) {
 	ends := result(1, "stopped", "")
 	runs := uint64(3)
 	ends.Runs, ends.RunsAtLeast = &runs, true
-	page := WorkflowFleetStopPage{StopID: testStopID, Results: []WorkflowFleetStopResult{ends, held, result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_allowed", ""), result(6, "unknown", "NOT_OPEN"), result(7, "unknown", "NOT_SUPPORTED"), result(8, "unknown", "SITE_UNAVAILABLE")}, Cursor: "c1"}
+	page := WorkflowFleetStopPage{StopID: testStopID, Results: []WorkflowFleetStopResult{ends, held, result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_allowed", ""), result(6, "unknown", "NOT_OPEN"), result(7, "unknown", "NOT_SUPPORTED"), result(8, "unknown", "SITE_UNAVAILABLE"), result(9, "unknown", "SOMETHING_NEW"), result(10, "unknown", "CAPACITY_BUSY")}, Cursor: "c1"}
 	g := &testFleetGateway{replies: []any{page, page}}
-	in := WorkflowFleetStopRequest{StopID: testStopID, Target: WorkflowFleetTarget{Workflow: "contain"}, Reason: "It tags the wrong hosts.", GroupID: testGroupID, DryRun: true, Limit: 5}
+	in := WorkflowFleetStopRequest{StopID: testStopID, Target: WorkflowFleetTarget{Workflow: "contain"}, Reason: "It tags the wrong hosts.", GroupID: testGroupID, DryRun: true, Limit: 10}
 	got, err := g.org(t).WorkflowFleetStop(t.Context(), in)
 	require.NoError(t, err)
 	require.Equal(t, page, *got)
-	require.Equal(t, Dict{"action": "stop", "stop_id": testStopID, "workflow": "contain", "reason": in.Reason, "group_id": testGroupID, "dry_run": true, "limit": 5.}, g.sent[0])
+	require.Equal(t, Dict{"action": "stop", "stop_id": testStopID, "workflow": "contain", "reason": in.Reason, "group_id": testGroupID, "dry_run": true, "limit": 10.}, g.sent[0])
 	var maybe []bool
 	for _, row := range got.Results {
 		maybe = append(maybe, row.MaybeDone())
 	}
-	require.Equal(t, []bool{false, false, true, false, false, false, false, true}, maybe)
+	require.Equal(t, []bool{false, false, true, false, false, false, false, true, true, false}, maybe)
 
-	_, err = g.org(t).WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, Reason: "Fixed.", OIDs: []string{workflowTestOID(1), workflowTestOID(2), workflowTestOID(3), workflowTestOID(4), workflowTestOID(5), workflowTestOID(6), workflowTestOID(7), workflowTestOID(8)}, Cursor: "c0"})
+	_, err = g.org(t).WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, Reason: "Fixed.", GroupID: testGroupID, Cursor: "c0"})
 	require.NoError(t, err)
 	require.Equal(t, "lift", g.sent[1]["action"])
 	require.NotContains(t, g.sent[1], "scope")
@@ -342,7 +342,9 @@ func TestWorkflowFleetStopAndLift(t *testing.T) {
 			change(reply)
 			ask := in
 			ask.GroupID, ask.DryRun = "", dry
-			ask.OIDs = []string{workflowTestOID(1), workflowTestOID(2), workflowTestOID(3), workflowTestOID(4), workflowTestOID(5)}
+			for n := 1; n <= 11; n++ {
+				ask.OIDs = append(ask.OIDs, workflowTestOID(n))
+			}
 			_, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetStop(t.Context(), ask)
 			var refusal *WorkflowError
 			require.ErrorAs(t, err, &refusal, name)
@@ -402,19 +404,19 @@ func TestWorkflowFleetStopChanges(t *testing.T) {
 func TestWorkflowFleetStopStatus(t *testing.T) {
 	stop := wf.Stop{StopID: testStopID, Scope: "workflow", Workflow: "contain", By: "u1", ByLabel: "ana@provider.example", Reason: "wrong hosts", AtMS: 1000}
 	old := wf.Stop{StopID: testGroupID, Scope: "package", AtMS: 1000}
-	first := WorkflowFleetStopStatusPage{WorkflowFleetReach: testReach(3, 1, workflowTestOID(9)), NotStopped: 1, Unknown: []WorkflowFleetUnknownOrg{}, Cursor: "c1", Items: []WorkflowFleetStopStatus{
+	first := WorkflowFleetStopStatusPage{WorkflowFleetReach: testReach(4, 1, workflowTestOID(9)), NotStopped: 1, Unknown: []WorkflowFleetUnknownOrg{}, Cursor: "c1", Items: []WorkflowFleetStopStatus{
 		{Name: "Tenant", StopStatus: wf.StopStatus{OID: workflowTestOID(1), State: "stopped", Stop: &stop, Ending: true}},
 		{StopStatus: wf.StopStatus{OID: workflowTestOID(3), State: "lifted", Stop: &old, Lifted: &wf.StopLift{AtMS: 2000}}},
 	}}
 	second := WorkflowFleetStopStatusPage{Items: []WorkflowFleetStopStatus{}, Unknown: []WorkflowFleetUnknownOrg{{OID: workflowTestOID(4), Reason: "ORG_NOT_IN_REGION"}}}
 	g := &testFleetGateway{replies: []any{later(t, first, "", "items"), second}}
 	var got []WorkflowFleetStopStatusPage
-	require.NoError(t, g.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, Limit: 2}, 5, func(p *WorkflowFleetStopStatusPage) error {
+	require.NoError(t, g.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, Limit: 3}, 5, func(p *WorkflowFleetStopStatusPage) error {
 		got = append(got, *p)
 		return nil
 	}))
 	require.Equal(t, []WorkflowFleetStopStatusPage{first, second}, got)
-	require.Equal(t, []Dict{{"stop_id": testStopID, "limit": 2.}, {"stop_id": testStopID, "limit": 2., "cursor": "c1"}}, g.sent)
+	require.Equal(t, []Dict{{"stop_id": testStopID, "limit": 3.}, {"stop_id": testStopID, "limit": 3., "cursor": "c1"}}, g.sent)
 	require.True(t, strings.HasSuffix(g.paths[0], "/workflows-fleet/stops/status"))
 
 	for name, in := range map[string]WorkflowFleetStopStatusRequest{
@@ -432,10 +434,15 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 		"not stopped":    func(d Dict) { row(d, 0)["state"] = "not_stopped" },
 		"no not_stopped": func(d Dict) { delete(d, "not_stopped") },
 		"no unknown":     func(d Dict) { delete(d, "unknown") },
+		"no asked":       func(d Dict) { delete(d, "asked"); delete(d, "not_allowed_count") },
+		"too many":       func(d Dict) { d["not_stopped"] = 3 },
+		"over the limit": func(d Dict) { d["not_stopped"], d["asked"] = 4, 9 },
+		"the last page":  func(d Dict) { delete(d, "cursor") },
+		"an org twice":   func(d Dict) { d["unknown"] = []any{Dict{"oid": workflowTestOID(1), "reason": "NOT_OPEN"}} },
 		"another org":    func(d Dict) { row(d, 1)["oid"] = workflowTestOID(5) },
 		"a refused org":  func(d Dict) { d["not_allowed"] = []string{workflowTestOID(8)} },
 	} {
-		ask := WorkflowFleetStopStatusRequest{StopID: testStopID, OIDs: []string{workflowTestOID(1), workflowTestOID(3), workflowTestOID(9)}}
+		ask := WorkflowFleetStopStatusRequest{StopID: testStopID, Limit: 5, OIDs: []string{workflowTestOID(1), workflowTestOID(3), workflowTestOID(9)}}
 		page := asDict(t, first)
 		_, err := (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
 		require.NoError(t, err)
