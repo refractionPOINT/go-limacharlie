@@ -159,6 +159,48 @@ func TestWorkflowPublishWithoutRoom(t *testing.T) {
 	}
 }
 
+// Without a time from the service the pauses grow, each with up to half of it more.
+func TestWorkflowPublishPausesGrow(t *testing.T) {
+	busy := workflowReply{503, Dict{"error_code": "unavailable", "reason_code": "CAPACITY_BUSY", "retryable": true}}
+	p := publishAttempt{uploads: slices.Repeat([]workflowReply{busy}, 6)}
+	p.run(t)
+	require.NoError(t, p.err)
+	least := []time.Duration{1, 2, 4, 8, 10, 10}
+	require.Len(t, p.pauses(), len(least))
+	for i, pause := range p.pauses() {
+		require.GreaterOrEqual(t, pause, least[i]*time.Second)
+		require.Less(t, pause, least[i]*time.Second*3/2)
+	}
+}
+
+// The service wants to be left alone for longer than the upload lives: its key is no use then.
+func TestWorkflowPublishWaitLongerThanTheUpload(t *testing.T) {
+	limited := workflowReply{429, Dict{"error_code": "budget_exceeded", "reason_code": "LIMIT_REACHED", "retryable": true, "retry_after_ms": 20 * 60 * 1000}}
+	p := publishAttempt{compiles: []workflowReply{limited}, lease: 10 * time.Minute}
+	p.run(t)
+	require.ErrorContains(t, p.err, "Publish again later, with a new idempotency key")
+	require.Empty(t, p.pauses())
+}
+
+// A slow line must not use up the time in which the build may find room.
+func TestWorkflowPublishSendingIsNoWaitForRoom(t *testing.T) {
+	was := workflowBlobClient
+	defer func() { workflowBlobClient = was }()
+	puts := 0
+	workflowBlobClient = func() *http.Client {
+		return &http.Client{Transport: workflowRoundTrip(func(*http.Request) (*http.Response, error) {
+			puts++
+			time.Sleep(100 * time.Second)
+			return workflowResponse(200, Dict{})
+		})}
+	}
+	p := publishAttempt{compiles: slices.Repeat([]workflowReply{publishBusy}, 10), lease: time.Hour}
+	p.run(t)
+	require.NoError(t, p.err)
+	require.Greater(t, time.Duration(puts)*100*time.Second, workflowRoomTimeout, "longer than the wait for room")
+	require.Len(t, p.asked["compile"], 11)
+}
+
 func TestWorkflowPublishRepeatsNothingElse(t *testing.T) {
 	expired := Dict{"error_code": "conflict", "reason_code": "STATE_CHANGED", "field": "idempotency_key", "retryable": false, "message": "the upload has expired; publish again with a new idempotency key"}
 	for name, tc := range map[string]struct {
@@ -173,7 +215,8 @@ func TestWorkflowPublishRepeatsNothingElse(t *testing.T) {
 		"another reason":                               {workflowReply{503, Dict{"error_code": "unavailable", "reason_code": "ENGINE_UNAVAILABLE", "retryable": true}}, "unavailable", "", true},
 		"not retryable":                                {workflowReply{503, Dict{"error_code": "unavailable", "reason_code": "CAPACITY_BUSY", "retryable": false}}, "unavailable", "", true},
 		"no answer":                                    {workflowReply{504, ""}, "invalid_response", "", true},
-		"hourly limit":                                 {workflowReply{429, Dict{"error": "api quota for this route exceeded"}}, "rate_limited", "the hourly limit", false},
+		"limit of requests":                            {workflowReply{429, Dict{"error": "api quota for this route exceeded"}}, "rate_limited", "the limit for requests of this kind", false},
+		"limit of requests, a wait of zero":            {workflowReply{429, Dict{"error_code": "budget_exceeded", "reason_code": "LIMIT_REACHED", "retryable": true, "retry_after_ms": 0, "message": "the limit is reached"}}, "budget_exceeded", "the limit is reached", false},
 	} {
 		for _, kind := range []string{"uploads", "compile"} {
 			t.Run(name+", "+kind, func(t *testing.T) {

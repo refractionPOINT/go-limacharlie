@@ -187,7 +187,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 		e.Code = "rate_limited"
 		if op != "hive" {
 			// For an earlier gateway, whose own text is all there is.
-			e.Message = "the hourly limit for requests of this kind is reached. Try again later"
+			e.Message = "the limit for requests of this kind is reached. Try again later"
 		}
 	}
 	if status == http.StatusUnauthorized {
@@ -360,6 +360,10 @@ func (org *Organization) workflowHTTPFor(ctx context.Context, in any, op, method
 	if upload, ok := in.(wf.CreateUploadRequest); ok && slices.ContainsFunc(upload.Targets, func(oid string) bool { return oid != org.GetOID() }) {
 		return send(workflowTargets)
 	}
+	build, _ := in.(wf.CompileProjectRequest)
+	if wider := org.workflowWiderUpload.Load(); wider != nil && build.UploadID == *wider {
+		return send(workflowTargets) // a repeat while the service has no room
+	}
 	raw, err := send(op)
 	var refused *WorkflowError
 	if op != "compile_project" || !errors.As(err, &refused) || refused.Unknown || refused.Status != http.StatusForbidden ||
@@ -371,6 +375,7 @@ func (org *Organization) workflowHTTPFor(ctx context.Context, in any, op, method
 	if c.options.UID == "" || c.options.APIKey == "" || c.givenJWT != "" || org.workflowFleetLimit("workflow.get", "workflow.set") != nil {
 		return raw, err
 	}
+	org.workflowWiderUpload.Store(&build.UploadID)
 	return send(workflowTargets)
 }
 

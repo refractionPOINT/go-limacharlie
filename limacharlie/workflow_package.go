@@ -121,6 +121,9 @@ func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 	return uploadWorkflowBlobs(ctx, files, upload, blobs, false)
 }
 
+// workflowBlobClient sends the files of an upload to the storage service.
+var workflowBlobClient = func() *http.Client { return workflowTransport(getHTTPClient()) }
+
 // Only publication with a service-issued create-only slot can continue from
 // 412. The subsequent compile_project must Seal every slot before enqueueing.
 func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte, seal bool) error {
@@ -133,7 +136,7 @@ func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 			return ErrWorkflowRequest
 		}
 	}
-	client := workflowTransport(getHTTPClient())
+	client := workflowBlobClient()
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithDeadline(ctx, time.UnixMilli(int64(upload.ExpiresAtMS)))
 	defer cancel()
@@ -375,9 +378,11 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // The last build is returned with any error of the wait: while its State is
 // "queued" or "building" it goes on, so poll its BuildID with WorkflowGetBuild.
 //
-// While the service has no room for another build, the same request is sent again
-// for up to 12 minutes, or until the context's deadline. Then the error says how to
-// publish again. To publish many packages, publish at most 8 at the same time.
+// While the service has no room for another build, or says when to come back after
+// too many requests, the same request is sent again for up to 12 minutes, or until
+// the context's deadline. The time to send the files does not count. Then the error
+// says how to publish again. To publish many packages, publish at most 8 at the same
+// time.
 //
 // The key is for this exact package and these targets. It is good for 15 minutes
 // from the upload: after that, use a new one.
@@ -422,12 +427,14 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 		return nil, err
 	}
 	expires := time.UnixMilli(int64(upload.ExpiresAtMS))
+	began := time.Now()
 	if err := uploadWorkflowBlobs(ctx, files, *upload, blobs, true); err != nil {
 		if ctx != nil && ctx.Err() == nil && !time.Now().Before(expires) {
 			return nil, workflowUploadExpired()
 		}
 		return nil, err
 	}
+	until = until.Add(time.Since(began)) // sending the files is no wait for room
 	build.UploadID = upload.UploadID
 	build.IdempotencyKey = wf.Hash([]byte("compile/" + key))
 	result, err := workflowWithRoom(ctx, until, expires, func() (*wf.Build, error) {
@@ -473,7 +480,7 @@ func workflowWithRoom[T any](ctx context.Context, until, expires time.Time, send
 		now := time.Now()
 		if now.Add(pause).After(until) {
 			failure.Message = strings.TrimSuffix(cmp.Or(failure.Message, "the service has no room for another build"), ".") +
-				". " + workflowPublishLater(expires, now)
+				". " + workflowPublishLater(expires, now, pause)
 			return nil, failure
 		}
 		if !expires.IsZero() && !now.Add(pause).Before(expires) {
@@ -492,11 +499,14 @@ func workflowNoRoom(e *WorkflowError) bool {
 		e.Status == http.StatusTooManyRequests && e.RetryAfterMS != 0
 }
 
-func workflowPublishLater(expires, now time.Time) string {
+// workflowPublishLater says what to do when the service took nothing all the time.
+// It wants to be left alone for pause.
+func workflowPublishLater(expires, now time.Time, pause time.Duration) string {
 	if expires.IsZero() {
 		return "Nothing was uploaded: publish again later"
 	}
-	if minutes := int(expires.Sub(now) / time.Minute); minutes > 0 {
+	left := expires.Sub(now)
+	if minutes := int(left / time.Minute); minutes > 0 && left > pause {
 		return fmt.Sprintf("Publish again with the same idempotency key within %d min, or later with a new one", minutes)
 	}
 	return "Publish again later, with a new idempotency key"

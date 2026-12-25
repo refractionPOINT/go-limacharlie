@@ -28,9 +28,9 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Workflows: `Publish` waits when the service has no room for another build
 
-- `Publish` sends the same request again, with the same key, for up to 12 minutes or until the deadline of the context. Before, it ended with an error at once. When there was no room all the time, `Message` of the error says which idempotency key to use for the next try. To publish many packages, publish at most 8 at the same time.
+- `Publish` sends the same request again, with the same key, for up to 12 minutes or until the deadline of the context. The time to send the files does not count. Before, it ended with an error at once. The same goes for a refusal because of too many requests (`Status` 429) that says when to come back. When the service took nothing all the time, `Message` of the error says which idempotency key to use for the next try. To publish many packages, publish at most 8 at the same time.
 - An upload that expires before the build is taken ends with the code `upload_expired`. Before, it was `context.DeadlineExceeded`.
-- A refusal because of the hourly limit of requests says that in `Message`.
+- A refusal because of the limit of requests says that in `Message`.
 
 ### Workflows: look at and stop many organizations
 

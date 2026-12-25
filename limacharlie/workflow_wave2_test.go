@@ -954,13 +954,15 @@ func TestWorkflowTargetsToken(t *testing.T) {
 		"upload, not permitted":     {uid: "user", perms: []string{"workflow.get"}, call: upload(workflowTestOID(2))},
 		"build":                     {uid: "user", call: compile, used: []string{org}, ok: true},
 		"build for others":          {uid: "user", call: compile, refusal: denied, used: []string{org, wide}, ok: true},
-		"build with a limited key":  {uid: "user", perms: both, call: compile, refusal: denied, used: []string{org + limit, wide + limit}, ok: true},
-		"build, refused twice":      {uid: "user", call: compile, refusal: denied, again: true, used: []string{org, wide}},
-		"build, other refusal":      {uid: "user", call: compile, refusal: other, used: []string{org}},
-		"build, other status":       {uid: "user", call: compile, refusal: denied, status: 408, used: []string{org}, unknown: true},
-		"build, later refusal":      {uid: "user", call: compile, refusal: later, status: 409, used: []string{org}},
-		"build with an org key":     {call: compile, refusal: denied, used: []string{org}},
-		"build, not permitted":      {uid: "user", perms: []string{"workflow.set"}, call: compile, refusal: denied, used: []string{org + "workflow.set"}},
+		// The repeat begins with the token that the build needs.
+		"build for others, repeated": {uid: "user", call: func(o *Organization) error { return cmp.Or(compile(o), compile(o)) }, refusal: denied, used: []string{org, wide, wide}, ok: true},
+		"build with a limited key":   {uid: "user", perms: both, call: compile, refusal: denied, used: []string{org + limit, wide + limit}, ok: true},
+		"build, refused twice":       {uid: "user", call: compile, refusal: denied, again: true, used: []string{org, wide}},
+		"build, other refusal":       {uid: "user", call: compile, refusal: other, used: []string{org}},
+		"build, other status":        {uid: "user", call: compile, refusal: denied, status: 408, used: []string{org}, unknown: true},
+		"build, later refusal":       {uid: "user", call: compile, refusal: later, status: 409, used: []string{org}},
+		"build with an org key":      {call: compile, refusal: denied, used: []string{org}},
+		"build, not permitted":       {uid: "user", perms: []string{"workflow.set"}, call: compile, refusal: denied, used: []string{org + "workflow.set"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var used, bodies []string
