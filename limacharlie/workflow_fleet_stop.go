@@ -75,14 +75,16 @@ type WorkflowFleetAttentionRequest struct {
 
 // WorkflowFleetAttentionItem is a run that needs a person. About is what the run
 // is about. Its texts can come from outside: escape them before you print them
-// to a terminal.
+// to a terminal. WaitingSinceMS is when the oldest wait of the run began, or 0
+// when the service cannot tell. AtMS is not that time.
 type WorkflowFleetAttentionItem struct {
 	Name string `json:"name,omitempty"`
 	wf.AttentionItem
 }
 
 // WorkflowFleetAttentionOrg has the numbers of an org. A kind that was not
-// counted has none, which is not 0.
+// counted has none, which is not 0. WaitingFor is nil when the service does not
+// say for what the runs wait. A run can be in two of its numbers.
 type WorkflowFleetAttentionOrg struct {
 	Name string `json:"name,omitempty"`
 	wf.AttentionCounts

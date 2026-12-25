@@ -32,6 +32,8 @@ These need the next workflow service. With an older one the new fields are empty
 - A request that is refused with the reason `CAPACITY_BUSY` did nothing: send it again after `RetryAfterMS`, with the same idempotency key.
 - `SlowHandoffsLastHour` of `Health` counts the steps that waited because the service was slow to send their request, and `MonitorWarnings` names the channels of the `monitor` that can deliver no message.
 - `Detail` and `DetailCode` of `MonitorStatus` say why nobody got a message, `Outcome` how the wait of an alert ended and `RaisedMS` when it was raised. `Incomplete` of `Monitors` says that the service could not read an alert that belongs in the list.
+- `WaitingSinceMS` of `AttentionItem` says since when a run waits: `AtMS` can be hours earlier. A run of `WorkflowGetRun` and of the list of runs that wait has it as well. `WaitingFor` of `AttentionCounts` counts for what the runs wait: an approval, an answer of a person, another signal, or nobody can tell, which may need a person. Both are empty when the service cannot tell, which is not 0.
+- `FilledHeaders` of `ApprovalDetail` names the headers whose value the run fills.
 - `Reason` of `CapturePage` says why a run has no recording. `Status` and `DetailCode` of `HandledFailures` are about the answer that caused the first failure.
 
 ### Workflows: operations that say why they refused

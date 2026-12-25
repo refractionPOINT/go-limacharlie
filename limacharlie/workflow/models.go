@@ -1616,6 +1616,7 @@ type ApprovalDetail struct {
 	About           *RunAbout       `json:"about,omitempty"`
 	Deciders        *Deciders       `json:"deciders,omitempty"`
 	Restored        *Restored       `json:"restored,omitempty"`
+	FilledHeaders   []string        `json:"filled_headers,omitempty"`
 }
 type Schedule struct {
 	Cron     string `json:"cron"`
@@ -2292,24 +2293,32 @@ type FleetActivationPage struct {
 	Cursor string            `json:"cursor,omitempty"`
 }
 type AttentionItem struct {
-	OID           string    `json:"oid"`
-	Kind          string    `json:"kind"`
-	Workflow      string    `json:"workflow"`
-	RunID         string    `json:"run_id"`
-	ReleaseSHA256 string    `json:"release_sha256"`
-	State         string    `json:"state"`
-	AtMS          uint64    `json:"at_ms"`
-	ExpiresAtMS   uint64    `json:"expires_at_ms,omitempty"`
-	Runs          uint64    `json:"runs,omitempty"`
-	RunsAtLeast   bool      `json:"runs_at_least,omitempty"`
-	About         *RunAbout `json:"about,omitempty"`
+	OID            string    `json:"oid"`
+	Kind           string    `json:"kind"`
+	Workflow       string    `json:"workflow"`
+	RunID          string    `json:"run_id"`
+	ReleaseSHA256  string    `json:"release_sha256"`
+	State          string    `json:"state"`
+	AtMS           uint64    `json:"at_ms"`
+	ExpiresAtMS    uint64    `json:"expires_at_ms,omitempty"`
+	Runs           uint64    `json:"runs,omitempty"`
+	RunsAtLeast    bool      `json:"runs_at_least,omitempty"`
+	About          *RunAbout `json:"about,omitempty"`
+	WaitingSinceMS uint64    `json:"waiting_since_ms,omitempty"`
+}
+type AttentionWaits struct {
+	Approval uint64 `json:"approval"`
+	Answer   uint64 `json:"answer"`
+	Signal   uint64 `json:"signal"`
+	Unknown  uint64 `json:"unknown,omitempty"`
 }
 type AttentionCounts struct {
-	OID     string  `json:"oid"`
-	Failed  *uint64 `json:"failed,omitempty"`
-	Waiting *uint64 `json:"waiting,omitempty"`
-	Unclear *uint64 `json:"unclear,omitempty"`
-	AtLeast bool    `json:"at_least,omitempty"`
+	OID        string          `json:"oid"`
+	Failed     *uint64         `json:"failed,omitempty"`
+	Waiting    *uint64         `json:"waiting,omitempty"`
+	Unclear    *uint64         `json:"unclear,omitempty"`
+	AtLeast    bool            `json:"at_least,omitempty"`
+	WaitingFor *AttentionWaits `json:"waiting_for,omitempty"`
 }
 type AttentionPosition struct {
 	AtMS        uint64 `json:"at_ms"`
