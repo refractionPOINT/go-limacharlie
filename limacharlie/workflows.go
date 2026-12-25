@@ -75,8 +75,8 @@ type WorkflowError struct {
 	// it is about and what is allowed. It never holds a value that was sent,
 	// and is empty when the service gave none. Show it to people; use Code,
 	// Reason and Field in code, and expect reasons that this version does not
-	// list. When Publish ends on "unavailable", it is this package's own
-	// sentence, with the build ID.
+	// list. When Publish ends on "unavailable" or "upload_expired", it has this
+	// package's own sentence, with the build ID or with how to publish again.
 	//
 	// WorkflowGetApproval of an approval that no longer waits is "denied" with
 	// the reason APPROVAL_DECIDED, APPROVAL_EXPIRED, RUN_CANCELLED or RUN_ENDED.
@@ -185,6 +185,10 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 		e.Code = "conflict"
 	case 429:
 		e.Code = "rate_limited"
+		if op != "hive" {
+			// For an earlier gateway, whose own text is all there is.
+			e.Message = "the hourly limit for requests of this kind is reached. Try again later"
+		}
 	}
 	if status == http.StatusUnauthorized {
 		var m struct {
@@ -257,6 +261,9 @@ func workflowErrorBody(op string, status int, body []byte) (x wf.Error, unknown 
 		refused = true
 	} else if op == "hive" && m["http_status"] != nil {
 		return x, nil, "", false, errors.New("the error of another answer")
+	} else if status == http.StatusTooManyRequests {
+		// The gateway counts requests before the service sees them, and adds its own text.
+		delete(m, "error")
 	}
 	reason, given := m["reason_code"].(string)
 	if _, present := m["reason_code"]; present != given || given && !workflowReasonRe.MatchString(reason) {

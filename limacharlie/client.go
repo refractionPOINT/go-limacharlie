@@ -45,8 +45,8 @@ type Client struct {
 	rateLimitRetryDelay time.Duration
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
-	// givenJWT is the JWT of a caller who gave no API key. A key that a loader
-	// found may belong to someone else, so the Workflows calls never use a
+	// givenJWT is the JWT of a caller whose own API key, if any, is not the one
+	// in options. A key that a loader found may belong to someone else, so the Workflows calls never use a
 	// token of that key instead. RefreshJWT replaces options.JWT, but not this.
 	givenJWT string
 }
@@ -266,9 +266,21 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	if err = opt.validate(); err != nil {
 		return nil, err
 	}
+	// A credentials file knows only the OID, the UID and the key. What else the
+	// caller asked for holds with them too, first of all the limit of Permissions.
 	opt.UserAgent = inOpt.UserAgent
 	opt.MaxResponseBytes = inOpt.MaxResponseBytes
 	opt.BeforeDecode = inOpt.BeforeDecode
+	if len(inOpt.Permissions) != 0 {
+		opt.Permissions = inOpt.Permissions
+	}
+	opt.JWTExpiryTime = cmp.Or(inOpt.JWTExpiryTime, opt.JWTExpiryTime)
+	opt.URL = cmp.Or(inOpt.URL, opt.URL)
+	opt.JWTURL = cmp.Or(inOpt.JWTURL, opt.JWTURL)
+	if opt.APIKey != inOpt.APIKey {
+		// The key that renews the JWT is not the caller's, also when they gave one.
+		given = inOpt.JWT
+	}
 
 	return &Client{
 		givenJWT:        given,

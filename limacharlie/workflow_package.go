@@ -5,8 +5,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -372,6 +374,13 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // "unavailable". A poll that the deadline cut short doesn't count as one of them.
 // The last build is returned with any error of the wait: while its State is
 // "queued" or "building" it goes on, so poll its BuildID with WorkflowGetBuild.
+//
+// While the service has no room for another build, the same request is sent again
+// for up to 12 minutes, or until the context's deadline. Then the error says how to
+// publish again. To publish many packages, publish at most 8 at the same time.
+//
+// The key is for this exact package and these targets. It is good for 15 minutes
+// from the upload: after that, use a new one.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
@@ -405,16 +414,25 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 	if err != nil {
 		return nil, err
 	}
-	upload, err := org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, Targets: targets, IdempotencyKey: key})
+	until := time.Now().Add(workflowRoomTimeout)
+	upload, err := workflowWithRoom(ctx, until, time.Time{}, func() (*wf.Upload, error) {
+		return org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, Targets: targets, IdempotencyKey: key})
+	})
 	if err != nil {
 		return nil, err
 	}
+	expires := time.UnixMilli(int64(upload.ExpiresAtMS))
 	if err := uploadWorkflowBlobs(ctx, files, *upload, blobs, true); err != nil {
+		if ctx != nil && ctx.Err() == nil && !time.Now().Before(expires) {
+			return nil, workflowUploadExpired()
+		}
 		return nil, err
 	}
 	build.UploadID = upload.UploadID
 	build.IdempotencyKey = wf.Hash([]byte("compile/" + key))
-	result, err := org.WorkflowCompileProject(ctx, build)
+	result, err := workflowWithRoom(ctx, until, expires, func() (*wf.Build, error) {
+		return org.WorkflowCompileProject(ctx, build)
+	})
 	if failure, ok := err.(*WorkflowError); ok && failure.Unknown {
 		failure.BuildRequest = &build
 		failure.Operation = "compile_project"
@@ -424,6 +442,70 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 		return nil, err
 	}
 	return org.waitForPublication(ctx, result, digest)
+}
+
+const (
+	// workflowRoomTimeout is how long Publish asks again while the service has no
+	// room for it. A place is free when another build ends, which can take minutes.
+	// An upload and its key are good for 15 minutes.
+	workflowRoomTimeout = 12 * time.Minute
+	// workflowRoomPause is where the pauses stop growing. The service may ask for more.
+	workflowRoomPause = 10 * time.Second
+)
+
+// workflowWithRoom sends a request again, with its key, while the service has no
+// room for it, until the time is up or the context's deadline would pass. The
+// upload that the request is about ends at expires, zero when there is none yet.
+func workflowWithRoom[T any](ctx context.Context, until, expires time.Time, send func() (*T, error)) (*T, error) {
+	for least := time.Second; ; least = min(workflowRoomPause, least*2) {
+		out, err := send()
+		failure, ok := err.(*WorkflowError)
+		if !ok || !workflowNoRoom(failure) {
+			return out, err
+		}
+		failure.Unknown = false // the service took nothing
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+			until = deadline
+		}
+		pause := max(least, time.Duration(min(failure.RetryAfterMS, 3_600_000))*time.Millisecond)
+		// Many publications that begin together must not ask together again.
+		pause += rand.N(pause / 2)
+		now := time.Now()
+		if now.Add(pause).After(until) {
+			failure.Message = strings.TrimSuffix(cmp.Or(failure.Message, "the service has no room for another build"), ".") +
+				". " + workflowPublishLater(expires, now)
+			return nil, failure
+		}
+		if !expires.IsZero() && !now.Add(pause).Before(expires) {
+			return nil, workflowUploadExpired()
+		}
+		if err := waitForRetry(ctx, pause); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// workflowNoRoom reports whether the service took nothing, and may take the same
+// request a little later.
+func workflowNoRoom(e *WorkflowError) bool {
+	return e.Code == "unavailable" && e.Reason == "CAPACITY_BUSY" && e.Retryable ||
+		e.Status == http.StatusTooManyRequests && e.RetryAfterMS != 0
+}
+
+func workflowPublishLater(expires, now time.Time) string {
+	if expires.IsZero() {
+		return "Nothing was uploaded: publish again later"
+	}
+	if minutes := int(expires.Sub(now) / time.Minute); minutes > 0 {
+		return fmt.Sprintf("Publish again with the same idempotency key within %d min, or later with a new one", minutes)
+	}
+	return "Publish again later, with a new idempotency key"
+}
+
+// workflowUploadExpired is the end of a publication whose upload is over: the
+// service gives no links again for its key.
+func workflowUploadExpired() error {
+	return &WorkflowError{Code: "upload_expired", Message: "an upload is good for 15 minutes, which were not enough. Publish again with a new idempotency key"}
 }
 
 // workflowPublicationTimeout bounds the wait for a build when the caller's

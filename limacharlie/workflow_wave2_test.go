@@ -1021,6 +1021,8 @@ func TestWorkflowKeepsAGivenJWT(t *testing.T) {
 		"key from the environment": {ClientOptions{JWT: "given"}, &EnvironmentClientOptionLoader{}, "given"},
 		"key from a file":          {ClientOptions{JWT: "given"}, NewFileClientOptionLoader(config), "given"},
 		"no key":                   {ClientOptions{JWT: "given", OID: testOID}, &EnvironmentClientOptionLoader{}, "given"},
+		// Without an OID or a UID the key of the caller is not used, and the file has another one.
+		"unused key of the caller": {ClientOptions{JWT: "given", APIKey: workflowTestOID(9)}, NewFileClientOptionLoader(config), "given"},
 		"key of the caller":        {ClientOptions{JWT: "given", OID: testOID, UID: "own", APIKey: workflowTestOID(9)}, &EnvironmentClientOptionLoader{}, "of own"},
 	} {
 		t.Run(name, func(t *testing.T) {

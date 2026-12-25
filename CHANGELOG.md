@@ -23,7 +23,14 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - `Publish` and `WorkflowCreateUpload` with `targets` other than your own organization work with a user API key. They sent a token of your organization alone, and the service refused it. They now send the token of a call about many organizations, so one package can go to 2,048 of them. A client with a list of `Permissions` needs `workflow.set` in it, as before. This needs a workflow service of generation 6; an earlier one still refuses the call.
 - An empty list of `Permissions` is no longer sent when a token is requested. It is no limit, as before.
-- A client that you give a `JWT` and no `APIKey` uses that JWT for every Workflows call, also when the environment or the credentials file has an API key. Before, the calls went out with a token of that key, which can be another person's. When the JWT expires, the calls fail with `authentication_failed`: create the client again with a new one, or give it your `APIKey`.
+- A client that you give a `JWT` and no `APIKey` uses that JWT for every Workflows call, also when the environment or the credentials file has an API key. Before, the calls went out with a token of that key, which can be another person's. When the JWT expires, the calls fail with `denied` and `Status` 401: create the client again with a new one, or give it your `APIKey`.
+- `NewClient` keeps `Permissions`, `URL`, `JWTURL` and `JWTExpiryTime` that you give it when the key comes from a credentials file. Before, it dropped them, so a client that you limited with `Permissions` got a token without that limit.
+
+### Workflows: `Publish` waits when the service has no room for another build
+
+- `Publish` sends the same request again, with the same key, for up to 12 minutes or until the deadline of the context. Before, it ended with an error at once. When there was no room all the time, `Message` of the error says which idempotency key to use for the next try. To publish many packages, publish at most 8 at the same time.
+- An upload that expires before the build is taken ends with the code `upload_expired`. Before, it was `context.DeadlineExceeded`.
+- A refusal because of the hourly limit of requests says that in `Message`.
 
 ### Workflows: look at and stop many organizations
 
