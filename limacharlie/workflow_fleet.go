@@ -154,8 +154,22 @@ func (r *WorkflowFleetReach) accept(answer wf.Object, groupID string, asked, oid
 	for _, oid := range slices.Concat(asked, oids) {
 		seen[oid] = true
 	}
+	rows := make(map[string]bool, len(oids))
+	for _, oid := range oids {
+		rows[oid] = true
+	}
 	count := *r.Asked + r.NotAllowedCount
-	return count >= uint64(len(seen)) && (len(asked) == 0 || groupID != "" || count == uint64(len(asked)))
+	return count >= uint64(len(seen)) && *r.Asked >= uint64(len(rows)) && (len(asked) == 0 || groupID != "" || count == uint64(len(asked)))
+}
+
+// workflowFleetReachOnce reports whether an answer has all fields of
+// WorkflowFleetReach on the first page and none on a later one, for the lists
+// whose service always says it so.
+func workflowFleetReachOnce(answer wf.Object, first bool) bool {
+	return !slices.ContainsFunc([]string{"asked", "not_allowed", "not_allowed_count"}, func(name string) bool {
+		_, there := answer[name]
+		return there != first
+	})
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.

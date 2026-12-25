@@ -471,6 +471,12 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 	require.NoError(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, Cursor: "c1"}, 5, count))
 	require.ErrorIs(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, nil), ErrWorkflowRequest)
 
+	// A later page cannot change how many were asked or refused.
+	other := empty
+	other.WorkflowFleetReach = testReach(0, 1, workflowTestOID(8))
+	err := (&testFleetGateway{replies: []any{first, other}}).org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, count)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+
 	// One that comes again, or was refused before, does not count for another.
 	for _, oid := range []string{workflowTestOID(3), workflowTestOID(9)} {
 		again := WorkflowFleetStopStatusPage{Items: []WorkflowFleetStopStatus{}, Unknown: []WorkflowFleetUnknownOrg{{OID: oid, Reason: "ORG_NOT_IN_REGION"}}}
@@ -492,7 +498,7 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 	delete(last, "cursor")
 	last["not_stopped"], last["asked"] = 0, 2
 	ask := WorkflowFleetStopStatusRequest{StopID: testStopID, GroupID: testGroupID, OIDs: []string{workflowTestOID(1)}}
-	_, err := (&testFleetGateway{replies: []any{last}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
+	_, err = (&testFleetGateway{replies: []any{last}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
 	require.NoError(t, err)
 	ask.OIDs = []string{workflowTestOID(2)}
 	_, err = (&testFleetGateway{replies: []any{last}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
@@ -611,9 +617,9 @@ func TestWorkflowFleetReach(t *testing.T) {
 		// The list of them ends at some number. The orgs of a group are more than
 		// those that were named.
 		group = testGroupID
-		got, err = call(reply(Dict{"asked": 0, "not_allowed": one, "not_allowed_count": 1298}))
+		got, err = call(reply(Dict{"asked": 1, "not_allowed": one, "not_allowed_count": 1298}))
 		require.NoError(t, err, name)
-		require.Equal(t, testReach(0, 1298, one...), got, name)
+		require.Equal(t, testReach(1, 1298, one...), got, name)
 		_, err = call(reply(Dict{"asked": 1, "not_allowed_count": 0}))
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
 		group = ""

@@ -987,7 +987,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			return v.Review == verdict[m["decision"].(string)] && workflowSuccessor(m["expected_revision"], v.Revision)
 		}
 	case *wf.HeldDecision:
-		return (v.Outcome == "dropped") == (m["decision"] == WorkflowHeldDrop) && (v.ApprovalID != "") == (v.Outcome == "asks_approval")
+		// With another outcome nobody knows what became of the action.
+		return slices.Contains([]string{"sends", "asks_approval", "dropped"}, v.Outcome) &&
+			(v.Outcome == "dropped") == (m["decision"] == WorkflowHeldDrop) && (v.ApprovalID != "") == (v.Outcome == "asks_approval")
 	case *wf.Budget:
 		if m["workflow"] != out["workflow"] {
 			return false

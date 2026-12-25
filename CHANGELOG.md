@@ -13,6 +13,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
 - `WorkflowFleetStopStatus` and `WorkflowFleetStopStatusPages` need `workflow_policy.get` in each organization.
+- `MonitorWarnings` of `Health` needs `workflow_policy.get`. Without it the rest of the health is there as before.
 - `WorkflowFleetHeldActions` needs `workflow.run.get` in each organization, and the targets in it `workflow.approve`. `WorkflowFleetDecideHeld` and `WorkflowDecideHeldAction` need both. A client with a user API key and a list of `Permissions` needs both in its list for the first two.
 - `WorkflowSearchRecords`, `WorkflowSearchRecordsPages` and `WorkflowChangeRecords` need `workflow.evidence.get` as well: a record can hold what a run read.
 
@@ -36,7 +37,7 @@ These need the next workflow service. With an older one the new fields are empty
 
 ### Workflows: operations that say why they refused
 
-- `cases.note@2`, `mail.quarantine@2`, `adapter.disable@3` and `adapter.enable@3` name why they refused, for example `case_not_found`, `message_changed` or `access_denied`. `cases.note@2` does not write to a merged case: it fails with `case_merged`. `mail.quarantine@2` also needs `mailsec.get` on the key of the workflow. `cases.note@2` needs the extension grant `ext-cases/add_case_note`. The catalog also has the operators `and_then` and `or_else`, which stop at the first side that decides.
+- `cases.note@2`, `mail.quarantine@2`, `adapter.disable@3` and `adapter.enable@3` name why they refused, for example `case_not_found`, `message_changed` or `access_denied`. `cases.note@2` does not write to a merged case: it fails with `case_merged`. `mail.quarantine@2` also needs `mailsec.get` on the key of the workflow. `cases.note@2` needs the extension grant `ext-cases/add_case_note`. The catalog also has the operators `and_then` and `or_else`, which stop at the first side that decides. They replace `and` and `or`, which are gone from it.
 - A package that an earlier catalog built keeps running. `DetailCode` can be `identity_denied`: the key of the workflow lacks a permission that the step needs, or the organization is on hold.
 
 ### Workflows: look at and stop many organizations
@@ -64,7 +65,7 @@ Most writes of a run from before a restore wait for a decision, because they may
 
 ### Workflows: warnings about a policy that was written
 
-- `Warnings` of `HiveResp`, of a `BatchResponse` and of `SyncPushReport` say what has no effect in a workflow policy that was written, for example a channel that does not exist. Each has a `Code`, a `Field` and a `Message`, and in the report of a push also the hive, the key and the operation. The write succeeded: a warning is never an error, and `IsPartial` stays false. Codes may be added, so show the `Message` of one that you do not know. No warnings does not prove that a channel exists: the service could not always look, and an older one has none.
+- `Warnings` of `HiveResp`, of a `BatchResponse` and of `SyncPushReport` say what has no effect in a workflow policy that was written, for example a channel that does not exist. Each has a `Code`, a `Field` and a `Message`, and in the report of a push also the hive, the key and the operation. The write succeeded: a warning is never an error, and `IsPartial` stays false. Codes may be added, so show the `Message` of one that you do not know. No warnings does not prove that a channel exists: the service could not always look, and an older one has none. With this field a `HiveResp` can no longer be compared with `==` or be the key of a map: compare its `Guid` or `Name`.
 - `SyncPushWithReport` has them with and without `ContinuePastRefusedRecords`, also when the push failed after the write. `SyncPush` cannot return them.
 
 ### Workflows: find a run by its subject, and see what it changed
