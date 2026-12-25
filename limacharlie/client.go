@@ -43,8 +43,15 @@ type Client struct {
 	// positive. Set before making requests; kept per client for the same
 	// reason.
 	rateLimitRetryDelay time.Duration
+	// limitedRecordsTimeout overrides the constant of that name when positive.
+	// Set before making requests; kept per client for the same reason.
+	limitedRecordsTimeout time.Duration
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
+	// givenJWT is the JWT of a caller whose own API key, if any, is not the one
+	// in options. A key that a loader found may belong to someone else, so the Workflows calls never use a
+	// token of that key instead. RefreshJWT replaces options.JWT, but not this.
+	givenJWT string
 }
 
 // ClientOptions holds all options for Client
@@ -99,6 +106,10 @@ type restRequest struct {
 	// noGatewayTimeoutRetry makes a 504 final instead of retried, for heavy
 	// requests that must not be replayed against the backend.
 	noGatewayTimeoutRetry bool
+	// noTimeoutRetry makes an attempt that ran out of timeout final instead of
+	// retried, for a read that would take as long again. Every other failure,
+	// a connection that could not be made in time included, is retried as usual.
+	noTimeoutRetry bool
 	// noAmbiguousRetry makes every failure except a 401 and a 429 final
 	// instead of retried (transport errors, any 5xx, a 4xx refusal, a 200 that
 	// cannot be read or parsed), for requests whose replay would change what
@@ -190,6 +201,13 @@ func (r restRequest) withoutGatewayTimeoutRetry() restRequest {
 	return r
 }
 
+// withoutTimeoutRetry reports an attempt that ran out of time to the caller
+// instead of repeating it, see noTimeoutRetry.
+func (r restRequest) withoutTimeoutRetry() restRequest {
+	r.noTimeoutRetry = true
+	return r
+}
+
 // withoutAmbiguousRetry reports every failure but a 401 or 429 to the caller
 // instead of replaying the request, see noAmbiguousRetry.
 func (r restRequest) withoutAmbiguousRetry() restRequest {
@@ -224,10 +242,15 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	}
 	userAgent := buildClientUserAgent(inOpt.UserAgent)
 
+	given := ""
+	if isEmpty(inOpt.APIKey) {
+		given = inOpt.JWT
+	}
+
 	errMin := inOpt.validateMinimumRequirements()
 	errVal := inOpt.validate()
 	if errMin == nil && errVal == nil {
-		return &Client{options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL), userAgentHeader: userAgent}, nil
+		return &Client{givenJWT: given, options: inOpt, logger: logger, httpClient: getHTTPClient(), baseURL: resolveBaseURL(inOpt.URL), jwtURL: resolveJWTURL(inOpt.JWTURL), userAgentHeader: userAgent}, nil
 	}
 
 	loaderCount := len(optsLoaders)
@@ -257,11 +280,24 @@ func NewClientFromLoader(inOpt ClientOptions, logger LCLogger, optsLoaders ...Cl
 	if err = opt.validate(); err != nil {
 		return nil, err
 	}
+	// A credentials file knows only the OID, the UID and the key. What else the
+	// caller asked for holds with them too, first of all the limit of Permissions.
 	opt.UserAgent = inOpt.UserAgent
 	opt.MaxResponseBytes = inOpt.MaxResponseBytes
 	opt.BeforeDecode = inOpt.BeforeDecode
+	if len(inOpt.Permissions) != 0 {
+		opt.Permissions = inOpt.Permissions
+	}
+	opt.JWTExpiryTime = cmp.Or(inOpt.JWTExpiryTime, opt.JWTExpiryTime)
+	opt.URL = cmp.Or(inOpt.URL, opt.URL)
+	opt.JWTURL = cmp.Or(inOpt.JWTURL, opt.JWTURL)
+	if opt.APIKey != inOpt.APIKey {
+		// The key that renews the JWT is not the caller's, also when they gave one.
+		given = inOpt.JWT
+	}
 
 	return &Client{
+		givenJWT:        given,
 		options:         opt,
 		logger:          logger,
 		httpClient:      getHTTPClient(),
@@ -343,7 +379,7 @@ func (c *Client) exchangeJWTFor(parent context.Context, oid string, expiry time.
 	if expiry != 0 {
 		authData.Set("expiry", fmt.Sprintf("%d", int64(expiry.Seconds())))
 	}
-	if c.options.Permissions != nil {
+	if len(c.options.Permissions) != 0 {
 		authData.Set("perms", strings.Join(c.options.Permissions, ","))
 	}
 
@@ -425,6 +461,7 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 			*request.ambiguousRetry = true
 		}
 		var statusCode int
+		started := time.Now()
 		statusCode, err = c.request(ctx, verb, path, request)
 		// Every failed attempt may have been applied except an
 		// Unauthorized or Too Many Requests answer, which the API gives
@@ -438,6 +475,10 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 
 		// The response itself is the problem, and would be again.
 		if errors.As(err, new(*unusableResponseError)) {
+			return err
+		}
+
+		if request.noTimeoutRetry && errors.Is(err, context.DeadlineExceeded) && time.Since(started) >= request.timeout {
 			return err
 		}
 

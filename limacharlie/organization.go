@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -15,9 +16,11 @@ import (
 type Organization struct {
 	workflowAuth      workflowTokenCache
 	workflowFleetAuth workflowTokenCache
-	client            *Client
-	logger            LCLogger
-	invID             string
+	// workflowWiderUpload is the last upload whose build needed the token of a fleet call.
+	workflowWiderUpload atomic.Pointer[string]
+	client              *Client
+	logger              LCLogger
+	invID               string
 
 	mCachedUrls sync.Mutex
 	cachedURLs  *SiteConnectivityInfo

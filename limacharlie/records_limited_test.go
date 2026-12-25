@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -237,6 +239,99 @@ func TestLimitedRecordsRetryCompressed(t *testing.T) {
 			require.Equal(t, []string{`{"n":1}`, `{"n":2}`}, rawRows(page.Records))
 		})
 	}
+}
+
+// A page that does not come in time is requested once: the API would search the
+// same data again.
+func TestLimitedRecordsTimeout(t *testing.T) {
+	require.Greater(t, limitedRecordsTimeout, 50*time.Second, "the API gives up after 50 seconds, and says so")
+	for _, c := range limitedRecordCalls {
+		cutShort := `{"` + c.field + `":[{"n":1},`
+		if c.compressed {
+			data := gzipBase64(t, `[{"n":1},{"n":2}]`)
+			cutShort = `{"` + c.field + `":"` + data[:len(data)/2]
+		}
+		for name, begin := range map[string]string{"no answer": "", "an answer that stops halfway": cutShort} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				ms, org := setupMock(t)
+				org.client.limitedRecordsTimeout = 200 * time.Millisecond
+				var calls atomic.Int32
+				ms.CustomHandlers[c.path] = func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if begin != "" {
+						_, _ = io.WriteString(w, begin)
+						w.(http.Flusher).Flush()
+					}
+					<-r.Context().Done()
+				}
+				_, err := c.call(context.Background(), org, "", PageLimits{})
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, int32(1), calls.Load())
+			})
+		}
+	}
+}
+
+// A caller that gives a page less time, or leaves, is not kept waiting.
+func TestLimitedRecordsCallerStopsFirst(t *testing.T) {
+	for _, c := range limitedRecordCalls {
+		for name, want := range map[string]error{"a shorter deadline": context.DeadlineExceeded, "a cancelled context": context.Canceled} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				ms, org := setupMock(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var calls atomic.Int32
+				ms.CustomHandlers[c.path] = func(_ http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if want == context.Canceled {
+						cancel()
+					}
+					<-r.Context().Done()
+				}
+				if want == context.DeadlineExceeded {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, 200*time.Millisecond)
+					defer stop()
+				}
+				started := time.Now()
+				_, err := c.call(ctx, org, "", PageLimits{})
+				require.ErrorIs(t, err, want)
+				require.Less(t, time.Since(started), limitedRecordsTimeout/4)
+				require.Equal(t, int32(1), calls.Load())
+			})
+		}
+	}
+}
+
+// What fails before the time is up is still requested again, also when it is
+// another time-out.
+func TestLimitedRecordsRetryOtherFailures(t *testing.T) {
+	ms, org := setupMock(t)
+	org.client.gatewayTimeoutRetryDelay = time.Millisecond
+	var dials atomic.Int32
+	dialer := &net.Dialer{}
+	org.client.httpClient = &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if dials.Add(1) == 1 {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: context.DeadlineExceeded}
+		}
+		return dialer.DialContext(ctx, network, address)
+	}}}
+	var calls atomic.Int32
+	ms.CustomHandlers["/v1/insight/"+testOID+"/audit"] = func(w http.ResponseWriter, _ *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			w.WriteHeader(http.StatusInternalServerError)
+		case 2:
+			w.WriteHeader(http.StatusGatewayTimeout)
+		default:
+			_, _ = io.WriteString(w, `{"events":[{"n":1}]}`)
+		}
+	}
+	page, err := org.AuditLogsLimited(context.Background(), GetAuditLogsOptions{}, PageLimits{})
+	require.NoError(t, err)
+	require.Len(t, page.Records, 1)
+	require.Equal(t, int32(3), calls.Load())
+	require.Greater(t, dials.Load(), int32(1), "the connection that failed was made again")
 }
 
 func TestHistoricEventsLimitedRefusesAnOutput(t *testing.T) {

@@ -5,8 +5,10 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -119,6 +121,9 @@ func UploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 	return uploadWorkflowBlobs(ctx, files, upload, blobs, false)
 }
 
+// workflowBlobClient sends the files of an upload to the storage service.
+var workflowBlobClient = func() *http.Client { return workflowTransport(getHTTPClient()) }
+
 // Only publication with a service-issued create-only slot can continue from
 // 412. The subsequent compile_project must Seal every slot before enqueueing.
 func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.Upload, blobs map[string][]byte, seal bool) error {
@@ -131,7 +136,7 @@ func uploadWorkflowBlobs(ctx context.Context, files []wf.UploadFile, upload wf.U
 			return ErrWorkflowRequest
 		}
 	}
-	client := workflowTransport(getHTTPClient())
+	client := workflowBlobClient()
 	defer client.CloseIdleConnections()
 	ctx, cancel := context.WithDeadline(ctx, time.UnixMilli(int64(upload.ExpiresAtMS)))
 	defer cancel()
@@ -372,6 +377,15 @@ func workflowSourceInventory(source []wf.File, files []wf.UploadFile) ([]wf.Uplo
 // "unavailable". A poll that the deadline cut short doesn't count as one of them.
 // The last build is returned with any error of the wait: while its State is
 // "queued" or "building" it goes on, so poll its BuildID with WorkflowGetBuild.
+//
+// While the service has no room for another build, or says when to come back after
+// too many requests, the same request is sent again for up to 12 minutes, or until
+// the context's deadline. The time to send the files does not count. Then the error
+// says how to publish again. To publish many packages, publish at most 8 at the same
+// time.
+//
+// The key is for this exact package and these targets. It is good for 15 minutes
+// from the upload: after that, use a new one.
 func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[string][]byte, key string, targets ...string) (*wf.Build, error) {
 	if !workflowText(key, 128) {
 		return nil, ErrWorkflowRequest
@@ -405,16 +419,27 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 	if err != nil {
 		return nil, err
 	}
-	upload, err := org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, Targets: targets, IdempotencyKey: key})
+	until := time.Now().Add(workflowRoomTimeout)
+	upload, err := workflowWithRoom(ctx, until, time.Time{}, func() (*wf.Upload, error) {
+		return org.WorkflowCreateUpload(ctx, wf.CreateUploadRequest{Files: files, Targets: targets, IdempotencyKey: key})
+	})
 	if err != nil {
 		return nil, err
 	}
+	expires := time.UnixMilli(int64(upload.ExpiresAtMS))
+	began := time.Now()
 	if err := uploadWorkflowBlobs(ctx, files, *upload, blobs, true); err != nil {
+		if ctx != nil && ctx.Err() == nil && !time.Now().Before(expires) {
+			return nil, workflowUploadExpired()
+		}
 		return nil, err
 	}
+	until = until.Add(time.Since(began)) // sending the files is no wait for room
 	build.UploadID = upload.UploadID
 	build.IdempotencyKey = wf.Hash([]byte("compile/" + key))
-	result, err := org.WorkflowCompileProject(ctx, build)
+	result, err := workflowWithRoom(ctx, until, expires, func() (*wf.Build, error) {
+		return org.WorkflowCompileProject(ctx, build)
+	})
 	if failure, ok := err.(*WorkflowError); ok && failure.Unknown {
 		failure.BuildRequest = &build
 		failure.Operation = "compile_project"
@@ -424,6 +449,73 @@ func (org *Organization) Publish(ctx context.Context, b wf.Bundle, wheels map[st
 		return nil, err
 	}
 	return org.waitForPublication(ctx, result, digest)
+}
+
+const (
+	// workflowRoomTimeout is how long Publish asks again while the service has no
+	// room for it. A place is free when another build ends, which can take minutes.
+	// An upload and its key are good for 15 minutes.
+	workflowRoomTimeout = 12 * time.Minute
+	// workflowRoomPause is where the pauses stop growing. The service may ask for more.
+	workflowRoomPause = 10 * time.Second
+)
+
+// workflowWithRoom sends a request again, with its key, while the service has no
+// room for it, until the time is up or the context's deadline would pass. The
+// upload that the request is about ends at expires, zero when there is none yet.
+func workflowWithRoom[T any](ctx context.Context, until, expires time.Time, send func() (*T, error)) (*T, error) {
+	for least := time.Second; ; least = min(workflowRoomPause, least*2) {
+		out, err := send()
+		failure, ok := err.(*WorkflowError)
+		if !ok || !workflowNoRoom(failure) {
+			return out, err
+		}
+		failure.Unknown = false // the service took nothing
+		if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+			until = deadline
+		}
+		pause := max(least, time.Duration(min(failure.RetryAfterMS, 3_600_000))*time.Millisecond)
+		// Many publications that begin together must not ask together again.
+		pause += rand.N(pause / 2)
+		now := time.Now()
+		if now.Add(pause).After(until) {
+			failure.Message = strings.TrimSuffix(cmp.Or(failure.Message, "the service has no room for another build"), ".") +
+				". " + workflowPublishLater(expires, now, pause)
+			return nil, failure
+		}
+		if !expires.IsZero() && !now.Add(pause).Before(expires) {
+			return nil, workflowUploadExpired()
+		}
+		if err := waitForRetry(ctx, pause); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// workflowNoRoom reports whether the service took nothing, and may take the same
+// request a little later.
+func workflowNoRoom(e *WorkflowError) bool {
+	return e.Code == "unavailable" && e.Reason == "CAPACITY_BUSY" && e.Retryable ||
+		e.Status == http.StatusTooManyRequests && e.RetryAfterMS != 0
+}
+
+// workflowPublishLater says what to do when the service took nothing all the time.
+// It wants to be left alone for pause.
+func workflowPublishLater(expires, now time.Time, pause time.Duration) string {
+	if expires.IsZero() {
+		return "Nothing was uploaded: publish again later"
+	}
+	left := expires.Sub(now)
+	if minutes := int(left / time.Minute); minutes > 0 && left > pause {
+		return fmt.Sprintf("Publish again with the same idempotency key within %d min, or later with a new one", minutes)
+	}
+	return "Publish again later, with a new idempotency key"
+}
+
+// workflowUploadExpired is the end of a publication whose upload is over: the
+// service gives no links again for its key.
+func workflowUploadExpired() error {
+	return &WorkflowError{Code: "upload_expired", Message: "an upload is good for 15 minutes, which were not enough. Publish again with a new idempotency key"}
 }
 
 // workflowPublicationTimeout bounds the wait for a build when the caller's
@@ -436,8 +528,10 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		ctx, cancel = context.WithTimeout(ctx, workflowPublicationTimeout)
 		defer cancel()
 	}
-	var lost *WorkflowError // why the last poll got no answer
-	for delay := time.Duration(0); ; {
+	began := time.Now()
+	deadline, _ := ctx.Deadline()
+	var lost *WorkflowError // why the last poll did not show the build
+	for delay, failures := time.Duration(0), 0; ; {
 		if build.PackageSHA256 != digest {
 			return build, &WorkflowError{Code: "package_mismatch"}
 		}
@@ -455,9 +549,13 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			if lost == nil || !errors.Is(err, context.DeadlineExceeded) {
 				return build, err
 			}
+			why := "got no answer"
+			if lost.Status == http.StatusTooManyRequests {
+				why = "were refused because of too many requests (" + lost.Message + ")"
+			}
 			return build, &WorkflowError{
-				Code: "unavailable", Status: lost.Status, Retryable: true, cause: err,
-				Message: "the last polls of build " + build.BuildID + " got no answer, and it may still be running: go on with WorkflowGetBuild",
+				Code: "unavailable", Reason: lost.Reason, Status: lost.Status, Retryable: true, RetryAfterMS: lost.RetryAfterMS, cause: err,
+				Message: "the last polls of build " + build.BuildID + " " + why + ". The service accepted the build, and it may still be running: do not publish it again, go on with WorkflowGetBuild",
 			}
 		}
 		poll, cancel := context.WithTimeout(ctx, workflowPollTimeout)
@@ -466,19 +564,42 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		cancel()
 		switch failure, again := workflowLostRead(err); {
 		case err == nil:
-			build, lost = next, nil
-			delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
+			build, lost, failures = next, nil, 0
 		case ctx.Err() != nil: // the next turn says how the wait ended
 		case !again && !(late && failure.Code == "decode_refused"): // a BeforeDecode hook that was cut off gets another turn
 			return build, err
 		default:
 			lost = failure
-			delay = min(workflowPollTimeout, max(time.Second, delay*2))
-			// The service may ask for more, here at most an hour.
-			delay = max(delay, time.Duration(min(failure.RetryAfterMS, 3_600_000))*time.Millisecond)
+			failures++
+		}
+		delay = workflowPollPause(time.Since(began), failures, lost)
+		// The last poll is shortly before the deadline, to see a build that ended during a long pause.
+		if left := time.Until(deadline) - workflowLastPoll; left > 0 && (lost == nil || lost.RetryAfterMS == 0) {
+			delay = min(delay, left)
 		}
 	}
 }
+
+// workflowPollPause is the time until the next poll of a build. All that a caller
+// does in an organization shares one hourly limit for reads, so the pause is a tenth
+// of the time waited so far, between 1 and 15 seconds. After failures polls in a row
+// that failed, the last one with lost, it is never shorter than the service asks for.
+func workflowPollPause(waited time.Duration, failures int, lost *WorkflowError) time.Duration {
+	const longest = 15 * time.Second
+	pause := min(max(time.Second, waited/10), longest)
+	if lost != nil {
+		pause = max(pause, min(time.Second<<min(failures-1, 4), longest))
+		// Here at most an hour.
+		pause = max(pause, time.Duration(min(lost.RetryAfterMS, 3_600_000))*time.Millisecond)
+	}
+	return workflowPollSpread(pause)
+}
+
+// workflowPollSpread makes a pause up to a quarter longer, so that publications
+// that began together do not poll together.
+var workflowPollSpread = func(pause time.Duration) time.Duration { return pause + rand.N(pause/4) }
+
+const workflowLastPoll = 2 * time.Second
 
 // workflowPollTimeout bounds one poll of a build: a small read, so rather ask
 // again than wait long for a lost answer.

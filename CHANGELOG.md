@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Changed: a page of historic records has 60 seconds, once
+
+- `HistoricalDetectionsLimited`, `HistoricEventsLimited` and `AuditLogsLimited` wait up to 60 seconds for a page, and do not request it again after that time-out. A shorter deadline or a cancellation of the `ctx` you pass still ends the call first. They waited 30 seconds and requested the page up to four times. The API searches events and audit logs for up to 50 seconds without a match before it gives up, so a slow search ended after 2 minutes with a bare time-out, and the error of the API that says why was never seen. Other failures are retried as before. `HistoricalDetections`, `GetHistoricEvents` and `GetAuditLogs` do not change.
+
 ### New permissions: Workflows in many organizations
 
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
@@ -41,6 +45,20 @@ These need the next workflow service. With an older one the new fields are empty
 
 - `cases.note@2`, `mail.quarantine@2`, `adapter.disable@3` and `adapter.enable@3` name why they refused, for example `case_not_found`, `message_changed` or `access_denied`. `cases.note@2` does not write to a merged case: it fails with `case_merged`. `mail.quarantine@2` also needs `mailsec.get` on the key of the workflow. `cases.note@2` needs the extension grant `ext-cases/add_case_note`. The catalog also has the operators `and_then` and `or_else`, which stop at the first side that decides. They replace `and` and `or`, which are gone from it.
 - A package that an earlier catalog built keeps running. `DetailCode` can be `identity_denied`: the key of the workflow lacks a permission that the step needs, or the organization is on hold.
+
+### Workflows: publish a package to other organizations with a user API key
+
+- `Publish` and `WorkflowCreateUpload` with `targets` other than your own organization work with a user API key. They sent a token of your organization alone, and the service refused it. They now send the token of a call about many organizations, so one package can go to 2,048 of them. A client with a list of `Permissions` needs `workflow.set` in it, as before. This needs a workflow service of generation 6; an earlier one still refuses the call.
+- An empty list of `Permissions` is no longer sent when a token is requested. It is no limit, as before.
+- A client that you give a `JWT` and no `APIKey` uses that JWT for every Workflows call, also when the environment or the credentials file has an API key. Before, the calls went out with a token of that key, which can be another person's. When the JWT expires, the calls fail with `denied` and `Status` 401: create the client again with a new one, or give it your `APIKey`.
+- `NewClient` keeps `Permissions`, `URL`, `JWTURL` and `JWTExpiryTime` that you give it when the key comes from a credentials file. Before, it dropped them, so a client that you limited with `Permissions` got a token without that limit.
+
+### Workflows: `Publish` waits when the service has no room for another build
+
+- `Publish` sends the same request again, with the same key, for up to 12 minutes or until the deadline of the context. The time to send the files does not count. Before, it ended with an error at once. The same goes for a refusal because of too many requests (`Status` 429) that says when to come back. When the service took nothing all the time, `Message` of the error says which idempotency key to use for the next try. To publish many packages, publish at most 8 at the same time.
+- An upload that expires before the build is taken ends with the code `upload_expired`. Before, it was `context.DeadlineExceeded`.
+- A refusal because of the limit of requests says that in `Message`.
+- Many calls of `Publish` at once stay within the hourly limit for reads. A build is polled every second at first, and less often the longer it takes, up to every 15 to 19 seconds. Before, it was every 5 seconds. After a 429, the wait goes on when the service says so. When the deadline comes all the same, the code is `unavailable` as before, and `Message` and `Reason` name the limit. The build may still be running: do not publish it again, go on with `WorkflowGetBuild`.
 
 ### Workflows: look at and stop many organizations
 
