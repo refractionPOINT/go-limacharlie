@@ -56,6 +56,20 @@ type HiveResp struct {
 	Guid         string    `json:"guid"`
 	Hive         HiveInfo  `json:"hive"`
 	Name         string    `json:"name"`
+	// Warnings is what the service says about a workflow policy that it took
+	// all the same. The write is done.
+	Warnings []HiveWarning `json:"warnings,omitempty"`
+}
+
+// HiveWarning says that something in a record that was written has no effect,
+// for example that a workflow policy names a channel that does not exist.
+type HiveWarning struct {
+	// Code can be one that this SDK does not know. Show the Message then.
+	Code string `json:"code"`
+	// Field is the place in the record's data, such as monitor.channel.
+	Field string `json:"field"`
+	// Message is a sentence that starts with the field.
+	Message string `json:"message"`
 }
 
 type SysMtd struct {
@@ -147,6 +161,8 @@ type BatchResponse struct {
 	APIErrorDetails
 	Data  Dict   `json:"data"`
 	Error string `json:"error"`
+	// Warnings are those of HiveResp, for this entry of the batch.
+	Warnings []HiveWarning `json:"warnings,omitempty"`
 }
 
 func NewHiveClient(org *Organization) *HiveClient {

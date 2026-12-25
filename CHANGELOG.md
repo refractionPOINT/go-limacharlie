@@ -43,6 +43,11 @@ A run from before a restore sends no action outside by itself, because it may ha
 - `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice. `AuditMissing` says that the decision holds but is not in the audit log of the organization: the same request writes it.
 - `Restored` of `Run` and `ApprovalDetail` says that a run is from before a restore, and which time the backup does not have. `RestoreHold` of `Job` says until when its action waits.
 
+### Workflows: warnings about a policy that was written
+
+- `Warnings` of `HiveResp`, of a `BatchResponse` and of `SyncPushReport` say what has no effect in a workflow policy that was written, for example a channel that does not exist. Each has a `Code`, a `Field` and a `Message`, and in the report of a push also the hive, the key and the operation. The write succeeded: a warning is never an error, and `IsPartial` stays false. Codes may be added, so show the `Message` of one that you do not know. An older service has no warnings.
+- `SyncPushWithReport` has them with and without `ContinuePastRefusedRecords`, also when the push failed after the write. `SyncPush` cannot return them.
+
 ### Workflows: find a run by its subject, and see what it changed
 
 These need a workflow service of generation 4. An older region says that it does not support them yet.

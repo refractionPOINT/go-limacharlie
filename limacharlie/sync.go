@@ -818,8 +818,8 @@ func (org *Organization) SyncPush(conf OrgConfig, options SyncOptions) ([]OrgSyn
 }
 
 // syncPush applies conf. state is nil unless the push continues past refused
-// records, which it then collects.
-func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
+// records, which it then collects. The warnings go into report.
+func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *syncPushState, report *SyncPushReport) ([]OrgSyncOperation, error) {
 	ops := []OrgSyncOperation{}
 
 	// Checked first: it needs nothing from the API.
@@ -856,7 +856,7 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 			firstPass := options
 			// Prune only in the final pass after all dependent writes.
 			firstPass.IsForce = false
-			newOps, err := org.syncHive(justOne, firstPass, nil)
+			newOps, err := org.syncHive(justOne, firstPass, nil, report)
 			ops = append(ops, newOps...)
 			if err != nil {
 				return ops, fmt.Errorf("sync_hives %q: %w", hive, err)
@@ -899,7 +899,7 @@ func (org *Organization) syncPush(conf OrgConfig, options SyncOptions, state *sy
 		}
 	}
 	if len(options.SyncHives) != 0 {
-		newOps, err := org.syncHive(conf.Hives, options, state)
+		newOps, err := org.syncHive(conf.Hives, options, state, report)
 		ops = append(ops, newOps...)
 		if err != nil {
 			return ops, fmt.Errorf("sync_hives: %w", err)

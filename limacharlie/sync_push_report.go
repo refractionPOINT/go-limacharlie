@@ -79,13 +79,34 @@ type SyncSkippedRecord struct {
 	DependsOn []string `json:"depends_on"`
 }
 
-// SyncPushReport lists the hive records a push did not apply. Both lists are
-// empty (never nil) when every record was applied, and always empty without
-// SyncOptions.ContinuePastRefusedRecords. Records are listed in the order the
-// push reached them.
+// SyncRecordWarning is what the service says about a hive record that the push
+// wrote: something in it has no effect. A record can have several.
+type SyncRecordWarning struct {
+	HiveWarning
+	Hive string `json:"hive"`
+	Key  string `json:"key"`
+	// Operation is SyncRecordAdd or SyncRecordUpdate.
+	Operation string `json:"operation"`
+}
+
+// SyncPushReport lists the hive records a push did not apply. Refused and
+// Skipped are empty (never nil) when every record was applied, and always empty
+// without SyncOptions.ContinuePastRefusedRecords. Records are listed in the
+// order the push reached them.
 type SyncPushReport struct {
 	Refused []SyncRefusedRecord `json:"refused"`
 	Skipped []SyncSkippedRecord `json:"skipped"`
+	// Warnings is about records that this push wrote, with any options and
+	// also when the push then failed. They change neither IsPartial nor the
+	// error. A push writes only records that differ, so the next one, or a dry
+	// run, does not repeat them.
+	Warnings []SyncRecordWarning `json:"warnings,omitempty"`
+}
+
+func (r *SyncPushReport) warn(hive, key, operation string, warnings []HiveWarning) {
+	for _, w := range warnings {
+		r.Warnings = append(r.Warnings, SyncRecordWarning{HiveWarning: w, Hive: hive, Key: key, Operation: operation})
+	}
 }
 
 // IsPartial reports whether some record of the config was not applied.
@@ -404,17 +425,17 @@ func recordRefusal(err error) (code string, msg string, ok bool) {
 // SyncPushWithReport is SyncPush that also returns the report of the records
 // it did not apply. With SyncOptions.ContinuePastRefusedRecords set, a refused
 // record does not stop the push and the error is nil when refusals are all
-// that happened: check report.IsPartial(). Without it the report is always
-// empty and the push stops at the first refused write, as SyncPush always did.
+// that happened: check report.IsPartial(). Without it the push stops at the
+// first refused write, as SyncPush always did, and the report has only Warnings.
 func (org *Organization) SyncPushWithReport(conf OrgConfig, options SyncOptions) ([]OrgSyncOperation, SyncPushReport, error) {
 	var state *syncPushState
 	if options.ContinuePastRefusedRecords {
 		state = newSyncPushState()
 	}
-	ops, err := org.syncPush(conf, options, state)
 	report := SyncPushReport{Refused: []SyncRefusedRecord{}, Skipped: []SyncSkippedRecord{}}
+	ops, err := org.syncPush(conf, options, state, &report)
 	if state != nil {
-		report = state.report
+		report.Refused, report.Skipped = state.report.Refused, state.report.Skipped
 	}
 	return ops, report, err
 }
