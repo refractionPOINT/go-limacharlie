@@ -110,8 +110,8 @@ func TestWorkflowFleetDecideHeld(t *testing.T) {
 		return WorkflowFleetHeldResult{Name: "Tenant", HeldDecisionResult: wf.HeldDecisionResult{OID: workflowTestOID(n), Result: result, Reason: reason}}
 	}
 	done := result(1, "decided", "")
-	three, one := uint64(3), uint64(1)
-	done.Actions, done.HostsIsolated, done.AsksApproval, done.AtLeast = &three, &one, &one, true
+	three, one, none := uint64(3), uint64(1), uint64(0)
+	done.Actions, done.HostsIsolated, done.AsksApproval, done.AlreadyDropped, done.AtLeast = &three, &one, &one, &none, true
 	done.AuditMissing = true
 	page := WorkflowFleetHeldDecisionPage{DecisionID: testStopID, Results: []WorkflowFleetHeldResult{
 		done, result(2, "already_decided", ""), result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_restored", ""),
@@ -123,6 +123,7 @@ func TestWorkflowFleetDecideHeld(t *testing.T) {
 	got, err := g.org(t).WorkflowFleetDecideHeld(t.Context(), in)
 	require.NoError(t, err)
 	require.Equal(t, page, *got)
+	require.Nil(t, got.Results[1].AlreadyDropped) // not counted, which is not 0
 	require.Equal(t, Dict{"decision": "send", "decision_id": testStopID, "workflow": "contain", "reason": "Checked.", "group_id": testGroupID, "dry_run": true, "limit": 10.}, g.sent[0])
 	require.True(t, strings.HasSuffix(g.paths[0], "/workflows-fleet/held-actions/decide"))
 	var maybe []bool

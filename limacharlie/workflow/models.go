@@ -2426,13 +2426,14 @@ type HeldActionPage struct {
 	Restored    *Restored           `json:"restored,omitempty"`
 }
 type HeldDecisionResult struct {
-	OID           string  `json:"oid"`
-	Result        string  `json:"result"`
-	Reason        string  `json:"reason,omitempty"`
-	Actions       *uint64 `json:"actions,omitempty"`
-	HostsIsolated *uint64 `json:"hosts_isolated,omitempty"`
-	AsksApproval  *uint64 `json:"asks_approval,omitempty"`
-	AtLeast       bool    `json:"at_least,omitempty"`
+	OID            string  `json:"oid"`
+	Result         string  `json:"result"`
+	Reason         string  `json:"reason,omitempty"`
+	Actions        *uint64 `json:"actions,omitempty"`
+	HostsIsolated  *uint64 `json:"hosts_isolated,omitempty"`
+	AsksApproval   *uint64 `json:"asks_approval,omitempty"`
+	AlreadyDropped *uint64 `json:"already_dropped,omitempty"`
+	AtLeast        bool    `json:"at_least,omitempty"`
 }
 type HeldDecisions struct {
 	Results []HeldDecisionResult `json:"results"`

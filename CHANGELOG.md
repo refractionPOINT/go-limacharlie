@@ -63,6 +63,7 @@ Most writes of a run from before a restore wait for a decision, because they may
 
 - `WorkflowFleetHeldActions` and `WorkflowFleetHeldActionsPages` list the actions that wait, in many organizations. Those that would reconnect an isolated host come first: the host stays isolated until somebody decides.
 - `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice. `AuditMissing` says that the audit log of the organization may not have the entry about the decision: the same request writes what is missing.
+- A drop of many is final for every held action that it covers: a later send of everything does not bring it back. With the next workflow service, `AlreadyDropped` of a result says how many a send leaves out for that reason. It is nil when the service did not count them, which is not 0.
 - `Restored` of `Run` and `ApprovalDetail` says that a run is from before a restore, and which time the backup does not have. `RestoreHold` of `Job` says until when its action waits.
 
 ### Workflows: warnings about a policy that was written

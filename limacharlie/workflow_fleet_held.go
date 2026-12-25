@@ -14,7 +14,8 @@ const (
 	// WorkflowHeldSend lets the action go out, maybe for the second time.
 	WorkflowHeldSend = "send"
 	// WorkflowHeldDrop ends the step without sending the action. Whether it was
-	// done before the restore stays unknown.
+	// done before the restore stays unknown. A drop of many is final for every
+	// action that it covers: no later send brings one back.
 	WorkflowHeldDrop = "drop"
 )
 
@@ -109,7 +110,10 @@ type WorkflowFleetDecideHeldRequest struct {
 // DecisionID), not_restored (nothing waits, because there was no restore),
 // not_allowed or unknown. Actions is how many waited, HostsIsolated how many of
 // those would reconnect a host, and AsksApproval at least how many ask for
-// their approval again. With AtLeast each number can be higher.
+// their approval again. AlreadyDropped is how many more a WorkflowHeldSend leaves
+// out, because an earlier WorkflowHeldDrop covers them. It comes with decided only,
+// and nil says that nobody counted them, not that there are none. With AtLeast
+// each number can be higher.
 type WorkflowFleetHeldResult struct {
 	Name string `json:"name,omitempty"`
 	wf.HeldDecisionResult
@@ -125,7 +129,10 @@ type WorkflowFleetHeldResult struct {
 // reasons was not done. CAPACITY_BUSY and REGION_PAUSED: the same request works
 // later. With the others it does not help: NOT_SUPPORTED (the region cannot do
 // this yet), KEY_REUSED (the DecisionID belongs to a decision about something
-// else, or to one from before another restore: choose a new one), LIMIT_REACHED,
+// else, or to one from before another restore: choose a new one. Or nobody can
+// read what it was for, and that decision may be in force: look at what is still
+// held first), LIMIT_REACHED (too many decisions are in force there, or nobody can
+// read them: decide with WorkflowDecideHeldAction, or drop everything),
 // ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so nothing
 // waits).
 func (r WorkflowFleetHeldResult) MaybeDone() bool {
@@ -280,9 +287,16 @@ func (org *Organization) WorkflowFleetHeldActionsPages(ctx context.Context, in W
 // caller could not decide it, or when the policy lists approvers.
 // When the service refuses an action that was sent so, its outcome stays unclear:
 // it may have been done before the restore. WorkflowHeldDrop ends the steps, also
-// those that an earlier WorkflowHeldSend let go and whose action did not go out
-// yet. The numbers do not have these. A host that a dropped step would have
+// those that an earlier WorkflowHeldSend let go, or that somebody approved after
+// the restore, and whose action did not go out yet. The numbers do not have these,
+// and a request that is on its way is not taken back. A host that a dropped step would have
 // reconnected stays isolated until somebody reconnects it.
+//
+// A WorkflowHeldDrop is final for every action that it covers. A later
+// WorkflowHeldSend is only about what is held after it. After a drop of one
+// Workflow, a send with Everything leaves that workflow out, also what it would send
+// later, until a send names it. WorkflowDecideHeldAction refuses to send a dropped
+// action with STATE_CHANGED: start a new run.
 //
 // The call is not all or nothing: read every result, and follow the Cursor.
 // After a WorkflowError with Unknown, and for a result with MaybeDone, send the
