@@ -87,6 +87,7 @@ func TestWorkflowFleetDecideHeld(t *testing.T) {
 	done := result(1, "decided", "")
 	three, one := uint64(3), uint64(1)
 	done.Actions, done.HostsIsolated, done.AsksApproval, done.AtLeast = &three, &one, &one, true
+	done.AuditMissing = true
 	page := WorkflowFleetHeldDecisionPage{DecisionID: testStopID, Results: []WorkflowFleetHeldResult{
 		done, result(2, "already_decided", ""), result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_restored", ""),
 		result(6, "not_allowed", ""), result(7, "unknown", "SITE_UNAVAILABLE"),

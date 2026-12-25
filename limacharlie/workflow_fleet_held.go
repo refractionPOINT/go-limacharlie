@@ -113,14 +113,18 @@ type WorkflowFleetDecideHeldRequest struct {
 type WorkflowFleetHeldResult struct {
 	Name string `json:"name,omitempty"`
 	wf.HeldDecisionResult
+	// AuditMissing says that the decision holds but is not in the audit log of the
+	// org. The same request writes it, and decides nothing twice.
+	AuditMissing bool `json:"audit_missing,omitempty"`
 }
 
 // MaybeDone reports whether nobody knows what became of the request in the
 // org. Send the same request again: nothing is done twice. An unknown result
 // with another reason was not done, and the same request does not help:
 // NOT_SUPPORTED (the region cannot do this yet), KEY_REUSED (the DecisionID
-// belongs to a decision about something else) or NOT_OPEN (Workflows is not
-// open in the region, so nothing waits).
+// belongs to a decision about something else, or to one from before another
+// restore: choose a new one) or NOT_OPEN (Workflows is not open in the region,
+// so nothing waits).
 func (r WorkflowFleetHeldResult) MaybeDone() bool {
 	return r.Result == "unknown" && (r.Reason == "" || r.Reason == "SITE_UNAVAILABLE")
 }
@@ -216,7 +220,10 @@ func (org *Organization) WorkflowFleetHeldActionsPages(ctx context.Context, in W
 // WorkflowHeldSend lets the actions go out, and each of them may happen a second
 // time. An action asks for its approval again when that has expired, when the
 // caller could not decide it, or when the policy lists approvers.
-// WorkflowHeldDrop ends the steps. A host that such a step would have
+// When the service refuses an action that was sent so, its outcome stays unclear:
+// it may have been done before the restore. WorkflowHeldDrop ends the steps, also
+// those that an earlier WorkflowHeldSend let go and whose action did not go out
+// yet. The numbers do not have these. A host that a dropped step would have
 // reconnected stays isolated until somebody reconnects it.
 //
 // The call is not all or nothing: read every result, and follow the Cursor.

@@ -40,7 +40,7 @@ These need a workflow service of generation 4. An organization in an older regio
 A run from before a restore sends no action outside by itself, because it may have been done already in the time that the backup does not have. An organization in a region that cannot tell yet is unknown with `NOT_SUPPORTED`.
 
 - `WorkflowFleetHeldActions` and `WorkflowFleetHeldActionsPages` list the actions that wait, in many organizations. Those that would reconnect an isolated host come first: the host stays isolated until somebody decides.
-- `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice.
+- `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice. `AuditMissing` says that the decision holds but is not in the audit log of the organization: the same request writes it.
 - `Restored` of `Run` and `ApprovalDetail` says that a run is from before a restore, and which time the backup does not have. `RestoreHold` of `Job` says until when its action waits.
 
 ### Workflows: find a run by its subject, and see what it changed
