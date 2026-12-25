@@ -272,6 +272,37 @@ func TestLimitedRecordsTimeout(t *testing.T) {
 	}
 }
 
+// A caller that gives a page less time, or leaves, is not kept waiting.
+func TestLimitedRecordsCallerStopsFirst(t *testing.T) {
+	for _, c := range limitedRecordCalls {
+		for name, want := range map[string]error{"a shorter deadline": context.DeadlineExceeded, "a cancelled context": context.Canceled} {
+			t.Run(c.name+"/"+name, func(t *testing.T) {
+				ms, org := setupMock(t)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var calls atomic.Int32
+				ms.CustomHandlers[c.path] = func(_ http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if want == context.Canceled {
+						cancel()
+					}
+					<-r.Context().Done()
+				}
+				if want == context.DeadlineExceeded {
+					var stop context.CancelFunc
+					ctx, stop = context.WithTimeout(ctx, 200*time.Millisecond)
+					defer stop()
+				}
+				started := time.Now()
+				_, err := c.call(ctx, org, "", PageLimits{})
+				require.ErrorIs(t, err, want)
+				require.Less(t, time.Since(started), limitedRecordsTimeout/4)
+				require.Equal(t, int32(1), calls.Load())
+			})
+		}
+	}
+}
+
 // What fails before the time is up is still requested again, also when it is
 // another time-out.
 func TestLimitedRecordsRetryOtherFailures(t *testing.T) {

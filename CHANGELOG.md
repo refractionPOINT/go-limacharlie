@@ -10,7 +10,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ### Changed: a page of historic records has 60 seconds, once
 
-- `HistoricalDetectionsLimited`, `HistoricEventsLimited` and `AuditLogsLimited` wait 60 seconds for a page, and do not request it again when it does not come in that time. They waited 30 seconds and requested the page up to four times. The API searches events and audit logs for up to 50 seconds without a match before it gives up, so a slow search ended after 2 minutes with a bare time-out, and the error of the API that says why was never seen. Other failures are retried as before. `HistoricalDetections`, `GetHistoricEvents` and `GetAuditLogs` do not change.
+- `HistoricalDetectionsLimited`, `HistoricEventsLimited` and `AuditLogsLimited` wait up to 60 seconds for a page, and do not request it again after that time-out. A shorter deadline or a cancellation of the `ctx` you pass still ends the call first. They waited 30 seconds and requested the page up to four times. The API searches events and audit logs for up to 50 seconds without a match before it gives up, so a slow search ended after 2 minutes with a bare time-out, and the error of the API that says why was never seen. Other failures are retried as before. `HistoricalDetections`, `GetHistoricEvents` and `GetAuditLogs` do not change.
 
 ### New permissions: Workflows in many organizations
 
