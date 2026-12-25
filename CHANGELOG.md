@@ -12,6 +12,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
+- `WorkflowFleetHeldActions` needs `workflow.run.get` in each organization, and the targets in it `workflow.approve`. `WorkflowFleetDecideHeld` and `WorkflowDecideHeldAction` need both. A client with a user API key and a list of `Permissions` needs both in its list for the first two.
 - `WorkflowSearchRecords`, `WorkflowSearchRecordsPages` and `WorkflowChangeRecords` need `workflow.evidence.get` as well: a record can hold what a run read.
 
 ### Workflows: operations that say why they refused
@@ -33,6 +34,14 @@ These need a workflow service of generation 4. An organization in an older regio
 - `WorkflowFleetActivations` lists an organization where Workflows is not open as `unknown` with `NOT_OPEN`. Before, it was missing.
 - `WorkflowFleetRequest.Health` adds `LastRunMS`, `LastState` and `OpenAlerts` to each activation. `HealthWithheld` says that you lack the permission for them. An activation also has `Stop`, `StaleReference`, `DisabledBecause` and `ExpiredAtMS`.
 - `ParseWorkflowPolicy` and `WorkflowRollback` refuse a setting that could never have an effect, and the error says what it needs: reminders, an escalation or an approval channel without approvals, reminder times that do not rise, approvers of an escalation without `approvers`, an entry of `approvers` twice in other letters, AI agents without `limits.ai_tokens`, and `ai_max_budget_usd` and `ai_max_steps`. The service refuses the same ones. A policy that is stored already can still be read.
+
+### Workflows: decide what waits after the service was restored from a backup
+
+A run from before a restore sends no action outside by itself, because it may have been done already in the time that the backup does not have. An organization in a region that cannot tell yet is unknown with `NOT_SUPPORTED`.
+
+- `WorkflowFleetHeldActions` and `WorkflowFleetHeldActionsPages` list the actions that wait, in many organizations. Those that would reconnect an isolated host come first: the host stays isolated until somebody decides.
+- `WorkflowDecideHeldAction` sends or drops one of them, and `WorkflowFleetDecideHeld` many, with `DryRun`. An action that is sent may happen a second time. Read the result of each organization: when `MaybeDone` says that nobody knows, send the same request again. Nothing is done twice.
+- `Restored` of `Run` and `ApprovalDetail` says that a run is from before a restore, and which time the backup does not have. `RestoreHold` of `Job` says until when its action waits.
 
 ### Workflows: find a run by its subject, and see what it changed
 

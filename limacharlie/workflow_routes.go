@@ -86,6 +86,11 @@ func (org *Organization) WorkflowDecide(ctx context.Context, in wf.DecideRequest
 	return workflowCall[wf.Receipt](ctx, org, "decide", in)
 }
 
+// WorkflowDecideHeldAction sends POST /runs/{run_id}/effects/{effect_id}/held-decision once. Requires workflow.run.get, workflow.approve.
+func (org *Organization) WorkflowDecideHeldAction(ctx context.Context, in wf.DecideHeldActionRequest) (*wf.HeldDecision, error) {
+	return workflowCall[wf.HeldDecision](ctx, org, "decide_held_action", in)
+}
+
 // WorkflowDeleteEvidence sends POST /evidence/delete once. Requires workflow.evidence.del.
 func (org *Organization) WorkflowDeleteEvidence(ctx context.Context, in wf.DeleteEvidenceRequest) (*wf.Capture, error) {
 	return workflowCall[wf.Capture](ctx, org, "delete_evidence", in)

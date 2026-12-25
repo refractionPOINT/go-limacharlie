@@ -1609,6 +1609,10 @@ type Deciders struct {
 	EscalatesAtMS     uint64   `json:"escalates_at_ms,omitempty"`
 	MayDecide         *bool    `json:"may_decide,omitempty"`
 }
+type Restored struct {
+	OpenedMS    uint64 `json:"opened_ms"`
+	DataUntilMS uint64 `json:"data_until_ms"`
+}
 type ApprovalDetail struct {
 	ApprovalID      string          `json:"approval_id"`
 	IntentSHA256    string          `json:"intent_sha256"`
@@ -1629,6 +1633,7 @@ type ApprovalDetail struct {
 	Reason          *ApprovalReason `json:"reason,omitempty"`
 	About           *RunAbout       `json:"about,omitempty"`
 	Deciders        *Deciders       `json:"deciders,omitempty"`
+	Restored        *Restored       `json:"restored,omitempty"`
 }
 type Schedule struct {
 	Cron     string `json:"cron"`
@@ -1792,6 +1797,7 @@ type Run struct {
 	WaitsFor         []string          `json:"waits_for,omitempty"`
 	WaitingSinceMS   uint64            `json:"waiting_since_ms,omitempty"`
 	About            *RunAbout         `json:"about,omitempty"`
+	Restored         *Restored         `json:"restored,omitempty"`
 }
 type WaitCount struct {
 	Runs       uint64 `json:"runs"`
@@ -1940,6 +1946,11 @@ type AddressPart struct {
 	Filled bool   `json:"filled,omitempty"`
 	Hidden bool   `json:"hidden,omitempty"`
 }
+type RestoreHold struct {
+	SinceMS      uint64 `json:"since_ms"`
+	EndsMS       uint64 `json:"ends_ms"`
+	AsksApproval bool   `json:"asks_approval,omitempty"`
+}
 type Job struct {
 	JobID               string         `json:"job_id"`
 	ParentID            string         `json:"parent_id,omitempty"`
@@ -1977,6 +1988,7 @@ type Job struct {
 	EndedMS             uint64         `json:"ended_ms,omitempty"`
 	Ask                 *JobAsk        `json:"ask,omitempty"`
 	AIAsks              []string       `json:"ai_asks,omitempty"`
+	RestoreHold         *RestoreHold   `json:"restore_hold,omitempty"`
 }
 type Event struct {
 	JobID          string       `json:"job_id"`
@@ -2201,6 +2213,8 @@ type HealthEventBody struct {
 	TopRunID      string      `json:"top_run_id,omitempty"`
 	Workflows     []string    `json:"workflows,omitempty"`
 	RebuildByMS   uint64      `json:"rebuild_by_ms,omitempty"`
+	Restored      *Restored   `json:"restored,omitempty"`
+	HostsIsolated uint64      `json:"hosts_isolated,omitempty"`
 }
 type HealthEvent struct {
 	Routing HealthRouting   `json:"routing"`
@@ -2354,6 +2368,63 @@ type StopChangePage struct {
 	Through     *StopChangePosition `json:"through,omitempty"`
 	Counts      []StopChangeCounts  `json:"counts,omitempty"`
 	MissingOids []string            `json:"missing_oids,omitempty"`
+}
+type HeldAction struct {
+	OID             string        `json:"oid"`
+	Workflow        string        `json:"workflow"`
+	TopRunID        string        `json:"top_run_id"`
+	RunID           string        `json:"run_id"`
+	JobID           string        `json:"job_id"`
+	At              Occurrence    `json:"at"`
+	EffectID        string        `json:"effect_id"`
+	JobRevision     string        `json:"job_revision"`
+	Operation       string        `json:"operation"`
+	Connection      string        `json:"connection,omitempty"`
+	TargetLabel     string        `json:"target_label,omitempty"`
+	TargetSensor    *TargetSensor `json:"target_sensor,omitempty"`
+	TargetsWithheld bool          `json:"targets_withheld,omitempty"`
+	HostIsolated    bool          `json:"host_isolated"`
+	RestoreHold     RestoreHold   `json:"restore_hold"`
+	Place           string        `json:"place"`
+}
+type HeldActionPosition struct {
+	HostIsolated bool   `json:"host_isolated"`
+	OID          string `json:"oid"`
+	Place        string `json:"place"`
+}
+type HeldActionCounts struct {
+	OID           string `json:"oid"`
+	Actions       uint64 `json:"actions"`
+	HostsIsolated uint64 `json:"hosts_isolated"`
+	AsksApproval  uint64 `json:"asks_approval"`
+	AtLeast       bool   `json:"at_least,omitempty"`
+}
+type HeldActionPage struct {
+	Items       []HeldAction        `json:"items"`
+	Through     *HeldActionPosition `json:"through,omitempty"`
+	Counts      []HeldActionCounts  `json:"counts,omitempty"`
+	MissingOids []string            `json:"missing_oids,omitempty"`
+	Restored    *Restored           `json:"restored,omitempty"`
+}
+type HeldDecisionResult struct {
+	OID           string  `json:"oid"`
+	Result        string  `json:"result"`
+	Reason        string  `json:"reason,omitempty"`
+	Actions       *uint64 `json:"actions,omitempty"`
+	HostsIsolated *uint64 `json:"hosts_isolated,omitempty"`
+	AsksApproval  *uint64 `json:"asks_approval,omitempty"`
+	AtLeast       bool    `json:"at_least,omitempty"`
+}
+type HeldDecisions struct {
+	Results []HeldDecisionResult `json:"results"`
+}
+type HeldDecision struct {
+	RunID      string `json:"run_id"`
+	JobID      string `json:"job_id"`
+	Outcome    string `json:"outcome"`
+	ApprovalID string `json:"approval_id,omitempty"`
+	State      string `json:"state"`
+	Revision   string `json:"revision"`
 }
 type PlanActivity struct {
 	Entry          string `json:"entry"`
@@ -2924,6 +2995,32 @@ type FleetStopChangesRequest struct {
 	After         *StopChangePosition `json:"after,omitempty"`
 	Counts        bool                `json:"counts,omitempty"`
 	Limit         uint64              `json:"limit"`
+}
+type FleetHeldActionsRequest struct {
+	Oids     []string            `json:"oids"`
+	Workflow string              `json:"workflow,omitempty"`
+	After    *HeldActionPosition `json:"after,omitempty"`
+	Counts   bool                `json:"counts,omitempty"`
+	Limit    uint64              `json:"limit"`
+}
+type FleetDecideHeldRequest struct {
+	Decision   string   `json:"decision"`
+	DecisionID string   `json:"decision_id"`
+	Oids       []string `json:"oids"`
+	Scope      string   `json:"scope"`
+	Workflow   string   `json:"workflow,omitempty"`
+	Reason     string   `json:"reason"`
+	DryRun     bool     `json:"dry_run,omitempty"`
+}
+type DecideHeldActionRequest struct {
+	RunID            string     `json:"run_id"`
+	JobID            string     `json:"job_id"`
+	At               Occurrence `json:"at"`
+	ExpectedRevision string     `json:"expected_revision"`
+	EffectID         string     `json:"effect_id"`
+	Decision         string     `json:"decision"`
+	Note             string     `json:"note,omitempty"`
+	IdempotencyKey   string     `json:"idempotency_key"`
 }
 type GetRunBudgetRequest struct {
 	Period   string `json:"period"`

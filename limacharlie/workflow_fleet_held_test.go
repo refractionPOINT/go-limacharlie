@@ -1,0 +1,174 @@
+package limacharlie
+
+import (
+	"strings"
+	"testing"
+
+	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
+	"github.com/stretchr/testify/require"
+)
+
+func testHeldAction(n int, isolated bool) WorkflowFleetHeldAction {
+	return WorkflowFleetHeldAction{Name: "Tenant", HeldAction: wf.HeldAction{
+		OID: workflowTestOID(n), Workflow: "contain", TopRunID: newArtifact, RunID: oldArtifact, JobID: newArtifact,
+		At: wf.Occurrence{StepID: "act", Path: []wf.PathItem{}, Attempt: 1}, EffectID: oldArtifact, JobRevision: "4",
+		Operation: "sensor.rejoin@1", HostIsolated: isolated, RestoreHold: wf.RestoreHold{SinceMS: 5, EndsMS: 9}, Place: "p",
+	}}
+}
+
+func testHeldActions(first bool, cursor string, items ...WorkflowFleetHeldAction) WorkflowFleetHeldActionsPage {
+	p := WorkflowFleetHeldActionsPage{Items: append([]WorkflowFleetHeldAction{}, items...), Unknown: []WorkflowFleetUnknownOrg{}, Cursor: cursor}
+	if first {
+		p.Totals = &WorkflowFleetHeldTotals{Actions: 3, HostsIsolated: 2, AsksApproval: 1, AtLeast: true}
+		p.Orgs = []WorkflowFleetHeldOrg{{
+			Name: "Tenant", Restored: &wf.Restored{OpenedMS: 5, DataUntilMS: 2},
+			HeldActionCounts: wf.HeldActionCounts{OID: workflowTestOID(1), Actions: 2, HostsIsolated: 1, AsksApproval: 1, AtLeast: true},
+		}}
+		p.WorkflowFleetReach = testReach(2, 1, workflowTestOID(9))
+	}
+	return p
+}
+
+func TestWorkflowFleetHeldActions(t *testing.T) {
+	first := testHeldActions(true, "c1", testHeldAction(1, true), testHeldAction(3, true), testHeldAction(1, false))
+	// A short page, also an empty one, is not the last while it has a cursor.
+	empty, last := testHeldActions(false, "c2"), testHeldActions(false, "", testHeldAction(3, false))
+	g := &testFleetGateway{replies: []any{later(t, first, "", "items"), empty, last}}
+	var got []WorkflowFleetHeldActionsPage
+	in := WorkflowFleetHeldActionsRequest{Workflow: "contain", GroupID: testGroupID, Limit: 3}
+	require.NoError(t, g.org(t).WorkflowFleetHeldActionsPages(t.Context(), in, 5, func(p *WorkflowFleetHeldActionsPage) error {
+		got = append(got, *p)
+		return nil
+	}))
+	require.Equal(t, []WorkflowFleetHeldActionsPage{first, empty, last}, got)
+	require.Equal(t, Dict{"workflow": "contain", "group_id": testGroupID, "limit": 3.}, g.sent[0])
+	require.Equal(t, "c2", g.sent[2]["cursor"])
+	require.True(t, strings.HasSuffix(g.paths[0], "/workflows-fleet/held-actions"))
+
+	for name, in := range map[string]WorkflowFleetHeldActionsRequest{
+		"a workflow": {Workflow: "a b"}, "limit": {Limit: 501}, "an org twice": {OIDs: []string{testOID, testOID}},
+	} {
+		_, err := g.org(t).WorkflowFleetHeldActions(t.Context(), in)
+		require.ErrorIs(t, err, ErrWorkflowRequest, name)
+	}
+	ask := WorkflowFleetHeldActionsRequest{Workflow: "contain", OIDs: []string{workflowTestOID(1), workflowTestOID(3), workflowTestOID(9)}}
+	item := func(d Dict) map[string]any { return d["items"].([]any)[0].(map[string]any) }
+	for name, change := range map[string]func(Dict){
+		"":                 func(Dict) {},
+		"hosts last":       func(d Dict) { d["items"] = []any{d["items"].([]any)[2], d["items"].([]any)[0]} },
+		"another workflow": func(d Dict) { item(d)["workflow"] = "other" },
+		"no hold":          func(d Dict) { delete(item(d), "restore_hold") },
+		"no revision":      func(d Dict) { delete(item(d), "job_revision") },
+		"another org":      func(d Dict) { d["not_allowed"] = []string{workflowTestOID(8)} },
+		"no not_allowed":   func(d Dict) { delete(d, "not_allowed") },
+		"no totals":        func(d Dict) { delete(d, "totals") },
+		"half totals":      func(d Dict) { delete(d["totals"].(map[string]any), "asks_approval") },
+		"no orgs":          func(d Dict) { delete(d, "orgs") },
+		"half an org":      func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "actions") },
+		"half a restore": func(d Dict) {
+			delete(d["orgs"].([]any)[0].(map[string]any)["restored"].(map[string]any), "opened_ms")
+		},
+	} {
+		page := asDict(t, first)
+		change(page)
+		_, err := (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetHeldActions(t.Context(), ask)
+		if name == "" {
+			require.NoError(t, err)
+			continue
+		}
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+	}
+}
+
+func TestWorkflowFleetDecideHeld(t *testing.T) {
+	result := func(n int, result, reason string) WorkflowFleetHeldResult {
+		return WorkflowFleetHeldResult{Name: "Tenant", HeldDecisionResult: wf.HeldDecisionResult{OID: workflowTestOID(n), Result: result, Reason: reason}}
+	}
+	done := result(1, "decided", "")
+	three, one := uint64(3), uint64(1)
+	done.Actions, done.HostsIsolated, done.AsksApproval, done.AtLeast = &three, &one, &one, true
+	page := WorkflowFleetHeldDecisionPage{DecisionID: testStopID, Results: []WorkflowFleetHeldResult{
+		done, result(2, "already_decided", ""), result(3, "unknown", ""), result(4, "unknown", "KEY_REUSED"), result(5, "not_restored", ""),
+		result(6, "not_allowed", ""), result(7, "unknown", "SITE_UNAVAILABLE"),
+	}, Cursor: "c1"}
+	in := WorkflowFleetDecideHeldRequest{DecisionID: testStopID, Decision: WorkflowHeldSend, Workflow: "contain", Reason: "Checked.", GroupID: testGroupID, DryRun: true, Limit: 7}
+	g := &testFleetGateway{replies: []any{page, page}}
+	got, err := g.org(t).WorkflowFleetDecideHeld(t.Context(), in)
+	require.NoError(t, err)
+	require.Equal(t, page, *got)
+	require.Equal(t, Dict{"decision": "send", "decision_id": testStopID, "workflow": "contain", "reason": "Checked.", "group_id": testGroupID, "dry_run": true, "limit": 7.}, g.sent[0])
+	require.True(t, strings.HasSuffix(g.paths[0], "/workflows-fleet/held-actions/decide"))
+	var maybe []bool
+	for _, row := range got.Results {
+		maybe = append(maybe, row.MaybeDone())
+	}
+	require.Equal(t, []bool{false, false, true, false, false, false, true}, maybe)
+
+	all := in
+	all.Workflow, all.Everything, all.Decision, all.DryRun = "", true, WorkflowHeldDrop, false
+	_, err = g.org(t).WorkflowFleetDecideHeld(t.Context(), all)
+	require.NoError(t, err)
+	require.Equal(t, "everything", g.sent[1]["scope"])
+	require.NotContains(t, g.sent[1], "dry_run")
+
+	for name, change := range map[string]func(*WorkflowFleetDecideHeldRequest){
+		"no decision":    func(r *WorkflowFleetDecideHeldRequest) { r.Decision = "" },
+		"no target":      func(r *WorkflowFleetDecideHeldRequest) { r.Workflow = "" },
+		"two targets":    func(r *WorkflowFleetDecideHeldRequest) { r.Everything = true },
+		"no decision ID": func(r *WorkflowFleetDecideHeldRequest) { r.DecisionID = "" },
+		"no reason":      func(r *WorkflowFleetDecideHeldRequest) { r.Reason = "" },
+		"no orgs":        func(r *WorkflowFleetDecideHeldRequest) { r.GroupID = "" },
+		"limit":          func(r *WorkflowFleetDecideHeldRequest) { r.Limit = 2049 },
+	} {
+		bad := in
+		change(&bad)
+		_, err := g.org(t).WorkflowFleetDecideHeld(t.Context(), bad)
+		require.ErrorIs(t, err, ErrWorkflowRequest, name)
+	}
+
+	// An answer that cannot be read leaves open whether anything was sent.
+	for name, change := range map[string]func(Dict){
+		"another decision": func(d Dict) { d["decision_id"] = testOID },
+		"order":            func(d Dict) { d["results"].([]any)[0].(map[string]any)["oid"] = workflowTestOID(3) },
+		"no result":        func(d Dict) { delete(d["results"].([]any)[0].(map[string]any), "result") },
+	} {
+		for _, dry := range []bool{true, false} {
+			reply, ask := asDict(t, page), in
+			change(reply)
+			ask.DryRun = dry
+			_, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetDecideHeld(t.Context(), ask)
+			var refusal *WorkflowError
+			require.ErrorAs(t, err, &refusal, name)
+			require.Equal(t, "invalid_response", refusal.Code, name)
+			require.Equal(t, !dry, refusal.Unknown, name)
+		}
+	}
+}
+
+func TestWorkflowDecideHeldAction(t *testing.T) {
+	row := testHeldAction(1, true)
+	in := wf.DecideHeldActionRequest{
+		RunID: row.RunID, JobID: row.JobID, At: row.At, ExpectedRevision: row.JobRevision, EffectID: row.EffectID,
+		Decision: WorkflowHeldSend, Note: "The host is clean.", IdempotencyKey: "k",
+	}
+	ask := func(decision, outcome, approval string) error {
+		in := in
+		in.Decision = decision
+		reply := wf.HeldDecision{RunID: in.RunID, JobID: in.JobID, Outcome: outcome, ApprovalID: approval, State: "running", Revision: "5"}
+		g := &testFleetGateway{replies: []any{reply}}
+		got, err := g.org(t).WorkflowDecideHeldAction(t.Context(), in)
+		require.True(t, strings.HasSuffix(g.paths[0], "/runs/"+in.RunID+"/effects/"+in.EffectID+"/held-decision"))
+		if err == nil {
+			require.Equal(t, reply, *got)
+		}
+		return err
+	}
+	require.NoError(t, ask(WorkflowHeldSend, "sends", ""))
+	require.NoError(t, ask(WorkflowHeldSend, "asks_approval", newArtifact))
+	require.NoError(t, ask(WorkflowHeldDrop, "dropped", ""))
+	for _, bad := range [][3]string{
+		{WorkflowHeldSend, "dropped", ""}, {WorkflowHeldDrop, "sends", ""}, {WorkflowHeldSend, "asks_approval", ""}, {WorkflowHeldSend, "sends", newArtifact},
+	} {
+		require.Equal(t, "invalid_response", WorkflowErrorCode(ask(bad[0], bad[1], bad[2])), bad)
+	}
+}

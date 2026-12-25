@@ -420,6 +420,14 @@ func TestWorkflowFleetPermissionLimits(t *testing.T) {
 			_, err := org.WorkflowFleetStopChanges(t.Context(), WorkflowFleetStopChangesRequest{StopID: testStopID, GroupID: testGroupID})
 			return err
 		},
+		"workflow.approve workflow.run.get": func(org *Organization) error {
+			_, err := org.WorkflowFleetHeldActions(t.Context(), WorkflowFleetHeldActionsRequest{})
+			return err
+		},
+		" workflow.run.get workflow.approve": func(org *Organization) error {
+			_, err := org.WorkflowFleetDecideHeld(t.Context(), WorkflowFleetDecideHeldRequest{DecisionID: testStopID, Decision: WorkflowHeldDrop, Everything: true, GroupID: testGroupID, Reason: "Done."})
+			return err
+		},
 		"workflow.revoke": func(org *Organization) error {
 			_, err := org.WorkflowFleetLift(t.Context(), WorkflowFleetLiftRequest{StopID: testStopID, GroupID: testGroupID, Reason: "Fixed."})
 			return err
