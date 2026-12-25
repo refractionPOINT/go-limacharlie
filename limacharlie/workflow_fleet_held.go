@@ -131,8 +131,9 @@ type WorkflowFleetHeldResult struct {
 // this yet), KEY_REUSED (the DecisionID belongs to a decision about something
 // else, or to one from before another restore: choose a new one. Or nobody can
 // read what it was for, and that decision may be in force: look at what is still
-// held first), LIMIT_REACHED (too many decisions are in force there, or nobody can
-// read them: decide with WorkflowDecideHeldAction, or drop everything),
+// held first), LIMIT_REACHED (too many decisions are in force there: decide with
+// WorkflowDecideHeldAction. Or nobody can read them: then only a drop works, of
+// Everything or of one action),
 // ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so nothing
 // waits).
 func (r WorkflowFleetHeldResult) MaybeDone() bool {
@@ -289,7 +290,8 @@ func (org *Organization) WorkflowFleetHeldActionsPages(ctx context.Context, in W
 // it may have been done before the restore. WorkflowHeldDrop ends the steps, also
 // those that an earlier WorkflowHeldSend let go, or that somebody approved after
 // the restore, and whose action did not go out yet. The numbers do not have these,
-// and a request that is on its way is not taken back. A host that a dropped step would have
+// and a request that is on its way, or leaves within 2 seconds of the drop, is not
+// taken back. A host that a dropped step would have
 // reconnected stays isolated until somebody reconnects it.
 //
 // A WorkflowHeldDrop is final for every action that it covers. A later
