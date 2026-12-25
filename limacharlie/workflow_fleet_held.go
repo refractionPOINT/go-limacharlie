@@ -228,12 +228,46 @@ func workflowHeldOrgs(rows any) bool {
 }
 
 // WorkflowFleetHeldActionsPages follows the cursor of WorkflowFleetHeldActions
-// until the last page, as WorkflowFleetAttentionPages does.
+// until the last page, as WorkflowFleetAttentionPages does. When a page is about
+// an org that the first one did not count, or named as refused, the call returns
+// ErrWorkflowIncomplete after the last page. Start again.
 func (org *Organization) WorkflowFleetHeldActionsPages(ctx context.Context, in WorkflowFleetHeldActionsRequest, maxPages int, visit func(*WorkflowFleetHeldActionsPage) error) error {
-	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetHeldActionsPage, error) {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	var asked *uint64 // nil in a walk that goes on from a cursor
+	refused, answered := map[string]bool{}, map[string]bool{}
+	err := workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetHeldActionsPage, error) {
 		in.Cursor = cursor
 		return org.WorkflowFleetHeldActions(ctx, in)
-	}, func(p *WorkflowFleetHeldActionsPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+	}, func(p *WorkflowFleetHeldActionsPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, func(p *WorkflowFleetHeldActionsPage) error {
+		asked = cmp.Or(asked, p.Asked)
+		for _, oid := range p.NotAllowed {
+			refused[oid] = true
+		}
+		for _, row := range p.Items {
+			answered[row.OID] = true
+		}
+		for _, row := range p.Unknown {
+			answered[row.OID] = true
+		}
+		for _, row := range p.Orgs {
+			answered[row.OID] = true
+		}
+		return visit(p)
+	})
+	if err != nil {
+		return err
+	}
+	if asked != nil && uint64(len(answered)) > *asked {
+		return ErrWorkflowIncomplete
+	}
+	for oid := range answered {
+		if refused[oid] {
+			return ErrWorkflowIncomplete
+		}
+	}
+	return nil
 }
 
 // WorkflowFleetDecideHeld sends POST /workflows-fleet/held-actions/decide once:

@@ -45,6 +45,15 @@ func TestWorkflowFleetHeldActions(t *testing.T) {
 	require.Equal(t, "c2", g.sent[2]["cursor"])
 	require.True(t, strings.HasSuffix(g.paths[0], "/workflows-fleet/held-actions"))
 
+	// A later page is about an org that the first one refused or did not count.
+	for n, want := range map[int]error{3: nil, 9: ErrWorkflowIncomplete, 5: ErrWorkflowIncomplete} {
+		walk := &testFleetGateway{replies: []any{first, testHeldActions(false, "", testHeldAction(n, false))}}
+		none := func(*WorkflowFleetHeldActionsPage) error { return nil }
+		require.ErrorIs(t, walk.org(t).WorkflowFleetHeldActionsPages(t.Context(), WorkflowFleetHeldActionsRequest{}, 5, none), want, n)
+		walk = &testFleetGateway{replies: []any{testHeldActions(false, "", testHeldAction(n, false))}}
+		require.NoError(t, walk.org(t).WorkflowFleetHeldActionsPages(t.Context(), WorkflowFleetHeldActionsRequest{Cursor: "c1"}, 5, none), n)
+	}
+
 	// More orgs have rows than were asked, also when many others were refused.
 	few := asDict(t, first)
 	few["asked"], few["not_allowed_count"] = 1, 9

@@ -608,8 +608,16 @@ func (org *Organization) workflowFleetStops(ctx context.Context, body Dict, in W
 		if p.StopID != in.StopID || !workflowFleetRows(answer["results"], "FleetStopResult") {
 			return false
 		}
+		// What only the opposite request can do is no answer to this one.
+		other := []string{"stopped", "already_stopped"}
+		if body["action"] == "stop" {
+			other = []string{"not_stopped", "other_stop"}
+		}
 		oids := make([]string, len(p.Results))
 		for i, row := range p.Results {
+			if slices.Contains(other, row.Result) {
+				return false
+			}
 			oids[i] = row.OID
 		}
 		return workflowFleetResults(in.GroupID, in.OIDs, oids, in.Cursor, p.Cursor, in.Limit)
