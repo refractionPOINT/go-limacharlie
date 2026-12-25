@@ -82,6 +82,11 @@ type WorkflowError struct {
 	// the reason APPROVAL_DECIDED, APPROVAL_EXPIRED, RUN_CANCELLED or RUN_ENDED.
 	// "denied" without a reason does not say that it is closed: the caller may
 	// lack a permission.
+	//
+	// The reason CAPACITY_BUSY says that the service had no room and did
+	// nothing. Send the same request again after RetryAfterMS, with the same
+	// IdempotencyKey. WorkflowStartRun gets it when the run would have to wait
+	// longer than max_start_delay_seconds of the policy.
 	Message      string
 	Retryable    bool
 	RetryAfterMS uint64
@@ -334,6 +339,7 @@ var workflowFleetPermissions = map[string][]string{
 	"workflows_fleet":              {"workflow_policy.get"},
 	"workflows_fleet_attention":    {"workflow.run.get"},
 	"workflows_fleet_stops":        {"workflow.revoke"},
+	"workflows_fleet_stop_status":  {"workflow_policy.get"},
 	"workflows_fleet_stop_changes": {"workflow.run.get", "workflow.approve"}, // the second for the targets
 	"workflows_fleet_held_actions": {"workflow.run.get", "workflow.approve"}, // the second for the targets
 	"workflows_fleet_decide_held":  {"workflow.run.get", "workflow.approve"},

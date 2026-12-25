@@ -13,6 +13,7 @@ type WorkflowAnswer struct {
 	// Operation is the operation of the contract, such as "get_replay", or
 	// "workflows_fleet" for WorkflowFleetActivations, "workflows_fleet_attention",
 	// "workflows_fleet_stops", "workflows_fleet_stop_changes",
+	// "workflows_fleet_stop_status",
 	// "workflows_fleet_held_actions" and "workflows_fleet_decide_held" for the
 	// others.
 	Operation string

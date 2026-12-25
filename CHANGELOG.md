@@ -12,6 +12,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
 - `WorkflowFleetStop` and `WorkflowFleetLift` need `workflow.revoke` in each organization.
+- `WorkflowFleetStopStatus` and `WorkflowFleetStopStatusPages` need `workflow_policy.get` in each organization.
 - `WorkflowFleetHeldActions` needs `workflow.run.get` in each organization, and the targets in it `workflow.approve`. `WorkflowFleetDecideHeld` and `WorkflowDecideHeldAction` need both. A client with a user API key and a list of `Permissions` needs both in its list for the first two.
 - `WorkflowSearchRecords`, `WorkflowSearchRecordsPages` and `WorkflowChangeRecords` need `workflow.evidence.get` as well: a record can hold what a run read.
 
@@ -21,6 +22,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - **The earlier versions of these operations are gone from the catalog, and their types from the package**: `adapter.enable@1`, `@2`, `adapter.disable@1`, `@2`, `cases.merge@1` (`CaseMergeInput`), `cases.note@1`, `cases.note_receipt@1` (`CaseNoteLookupResult`), `cases.receipt@1` (`CaseLookupResult`), `cases.update@1` (`CaseUpdateInput`), `event.around@1` (`EventAroundInput`, `EventWindow`), `mail.message@1` (`MailMessage`), `mail.quarantine@1`, `mail.quarantine_copies@1`, `sensor.get@1` (`SensorInput`, `SensorOutput`) and `sensor.list@1` (`SensorPage`).
 - `FilledHeaders` of `HttpEndpoint` names the headers whose value the run fills. `HostReadable` and `TokenHostReadable` are an international host name in its own letters: show it beside the `xn--` form, never instead of it.
 - `By` and `Reason` of `Stop` can be empty: who stopped a workflow and why is kept for 90 days after the stop was lifted.
+
+### Workflows: who stopped a workflow, and what waits or is lost
+
+These need the next workflow service. With an older one the new fields are empty.
+
+- `WorkflowFleetStopStatus` and `WorkflowFleetStopStatusPages` say where one stop holds or was lifted, and who made and lifted it, when and why. `Workflow`, `PackageSHA256` and `ViaChild` of `Stop` say what is stopped, also when it is a child workflow.
+- A region starts only so many runs a minute. `StartsHeldLastHour` and `StartsDroppedLastHour` of `Health` say how many starts waited for that or were dropped, and `NotBeforeMS` of a `Run` when a run that was accepted for later begins. The event `workflow_starts_late` then has the reason `start_pace`.
+- A request that is refused with the reason `CAPACITY_BUSY` did nothing: send it again after `RetryAfterMS`, with the same idempotency key.
+- `SlowHandoffsLastHour` of `Health` counts the steps that waited because the service was slow to send their request, and `MonitorWarnings` names the channels of the `monitor` that can deliver no message.
+- `Detail` and `DetailCode` of `MonitorStatus` say why nobody got a message, `Outcome` how the wait of an alert ended and `RaisedMS` when it was raised. `Incomplete` of `Monitors` says that the service could not read an alert that belongs in the list.
+- `Reason` of `CapturePage` says why a run has no recording. `Status` and `DetailCode` of `HandledFailures` are about the answer that caused the first failure.
 
 ### Workflows: operations that say why they refused
 

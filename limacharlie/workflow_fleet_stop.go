@@ -256,6 +256,44 @@ type WorkflowFleetStopChangesPage struct {
 	Cursor  string                         `json:"cursor,omitempty"`
 }
 
+// WorkflowFleetStopStatusRequest asks about one stop. Without OIDs or GroupID it
+// is about every org the caller can see.
+type WorkflowFleetStopStatusRequest struct {
+	StopID  string
+	GroupID string
+	OIDs    []string
+	// Cursor is the previous page's Cursor. Send the other fields unchanged.
+	Cursor string
+	// Limit is the number of orgs per page, up to WorkflowFleetMaxLimit.
+	Limit int
+}
+
+// WorkflowFleetStopStatus is an org that has the stop. State is "stopped" or
+// "lifted", and Lifted is there with the second. Stop.StopID is another one than
+// was asked for where an earlier stop of the same target held already: only
+// that ID lifts it. By and Reason are empty from 90 days after the lift on. With
+// Ending the stop is still ending runs: ask again.
+type WorkflowFleetStopStatus struct {
+	Name string `json:"name,omitempty"`
+	wf.StopStatus
+}
+
+// WorkflowFleetStopStatusPage lists the orgs that have the stop, by their ID. A
+// page may hold no items and still carry a Cursor. The stop may hold in the
+// NotAllowedCount orgs too, and in the orgs of Unknown with another Reason than
+// NOT_OPEN.
+type WorkflowFleetStopStatusPage struct {
+	// WorkflowFleetReach is about workflow_policy.get.
+	WorkflowFleetReach
+	Items []WorkflowFleetStopStatus `json:"items"`
+	// NotStopped is how many orgs of this page were asked and do not have the
+	// stop. A lift is known for at least 400 days: after that its org can be
+	// counted here.
+	NotStopped uint64                    `json:"not_stopped"`
+	Unknown    []WorkflowFleetUnknownOrg `json:"unknown"`
+	Cursor     string                    `json:"cursor,omitempty"`
+}
+
 var workflowAttentionKinds = []string{"failed", "waiting", "unclear"}
 
 // workflowFleetSelection checks the fields that every fleet request has.
@@ -581,6 +619,34 @@ func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in Workfl
 	})
 }
 
+// WorkflowFleetStopStatus sends POST /workflows-fleet/stops/status once: where
+// one stop holds or was lifted, what it stops, and who made and lifted it, when
+// and why. Requires workflow_policy.get in each org.
+func (org *Organization) WorkflowFleetStopStatus(ctx context.Context, in WorkflowFleetStopStatusRequest) (*WorkflowFleetStopStatusPage, error) {
+	if err := workflowFleetSelection(in.GroupID, in.OIDs, in.Cursor, in.Limit, WorkflowFleetMaxLimit, false); err != nil {
+		return nil, err
+	}
+	if !ValidWorkflowOID(in.StopID) {
+		return nil, workflowRequestError("StopID is a UUID in lowercase")
+	}
+	body := workflowFleetBody(Dict{"stop_id": in.StopID}, in.GroupID, in.OIDs, in.Cursor, in.Limit)
+	return workflowFleetPost(ctx, org, "workflows_fleet_stop_status", "stops/status", body, false, func(p *WorkflowFleetStopStatusPage, answer wf.Object) bool {
+		oids, ok := workflowFleetUnknown(p.Unknown)
+		if !ok || !workflowFleetRows(answer["items"], "StopStatus") || !workflowFleetHas(answer, "not_stopped") ||
+			len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxLimit) || !workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) {
+			return false
+		}
+		for i, row := range p.Items {
+			lifted := row.State == "lifted"
+			if row.Stop == nil || !lifted && row.State != "stopped" || lifted != (row.Lifted != nil) || i > 0 && p.Items[i-1].OID >= row.OID {
+				return false
+			}
+			oids = append(oids, row.OID)
+		}
+		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+	})
+}
+
 // workflowFleetPageWaits is how long to wait before each new request for a page
 // that misses the rows of an org whose region did not answer.
 var workflowFleetPageWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
@@ -658,4 +724,14 @@ func (org *Organization) WorkflowFleetStopChangesPages(ctx context.Context, in W
 		in.Cursor = cursor
 		return org.WorkflowFleetStopChanges(ctx, in)
 	}, func(p *WorkflowFleetStopChangesPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+}
+
+// WorkflowFleetStopStatusPages follows the cursor of WorkflowFleetStopStatus until
+// the last page, as WorkflowFleetAttentionPages does. Add up NotStopped and
+// Unknown over all pages.
+func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in WorkflowFleetStopStatusRequest, maxPages int, visit func(*WorkflowFleetStopStatusPage) error) error {
+	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopStatusPage, error) {
+		in.Cursor = cursor
+		return org.WorkflowFleetStopStatus(ctx, in)
+	}, func(p *WorkflowFleetStopStatusPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
 }
