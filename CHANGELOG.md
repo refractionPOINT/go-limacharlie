@@ -45,7 +45,7 @@ A run from before a restore sends no action outside by itself, because it may ha
 
 ### Workflows: warnings about a policy that was written
 
-- `Warnings` of `HiveResp`, of a `BatchResponse` and of `SyncPushReport` say what has no effect in a workflow policy that was written, for example a channel that does not exist. Each has a `Code`, a `Field` and a `Message`, and in the report of a push also the hive, the key and the operation. The write succeeded: a warning is never an error, and `IsPartial` stays false. Codes may be added, so show the `Message` of one that you do not know. An older service has no warnings.
+- `Warnings` of `HiveResp`, of a `BatchResponse` and of `SyncPushReport` say what has no effect in a workflow policy that was written, for example a channel that does not exist. Each has a `Code`, a `Field` and a `Message`, and in the report of a push also the hive, the key and the operation. The write succeeded: a warning is never an error, and `IsPartial` stays false. Codes may be added, so show the `Message` of one that you do not know. No warnings does not prove that a channel exists: the service could not always look, and an older one has none.
 - `SyncPushWithReport` has them with and without `ContinuePastRefusedRecords`, also when the push failed after the write. `SyncPush` cannot return them.
 
 ### Workflows: find a run by its subject, and see what it changed

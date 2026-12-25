@@ -107,9 +107,10 @@ func TestHiveWritesHaveTheWarnings(t *testing.T) {
 
 	var answer hiveBatchResponses
 	require.NoError(t, json.Unmarshal([]byte(`{"responses": [
-		{"data": {"guid": "g"}, "warnings": [{"code": "channel_unusable", "field": "monitor.channel", "message": "m"}]},
-		{"data": {"guid": "h"}}
+		{"Data": {"guid": "g"}, "Error": null, "warnings": [{"code": "channel_unusable", "field": "monitor.channel", "message": "m"}]},
+		{"Data": {"guid": "h"}, "Error": null}
 	]}`), &answer))
 	require.Equal(t, []HiveWarning{{Code: "channel_unusable", Field: "monitor.channel", Message: "m"}}, answer.Responses[0].Warnings)
+	require.Equal(t, Dict{"guid": "g"}, answer.Responses[0].Data)
 	require.Empty(t, answer.Responses[1].Warnings)
 }
