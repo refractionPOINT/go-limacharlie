@@ -187,9 +187,18 @@ var workflowFleetNothingDone = []string{
 	"CAPACITY_BUSY", "KEY_REUSED", "LIMIT_REACHED", "NOT_OPEN", "NOT_SUPPORTED", "ORG_NOT_IN_REGION", "REGION_PAUSED",
 }
 
+// workflowFleetMaybe reports whether nobody knows what a request did in an org.
+// certain are the results that say it. A later service may have others.
+func workflowFleetMaybe(result, reason string, certain ...string) bool {
+	if result == "unknown" {
+		return !slices.Contains(workflowFleetNothingDone, reason)
+	}
+	return !slices.Contains(certain, result)
+}
+
 // MaybeDone reports whether nobody knows what became of the request in the
-// org, also when the Reason is one that this SDK does not know. Send the same
-// request again: nothing is done twice. An unknown result with one of these
+// org, also when the Result or Reason is one that this SDK does not know. Send the
+// same request again: nothing is done twice. An unknown result with one of these
 // reasons was not done. CAPACITY_BUSY and REGION_PAUSED: the same request works
 // later. With the others it does not help: NOT_SUPPORTED (the region cannot do
 // this yet, and what runs there goes on), KEY_REUSED (the StopID belongs to a
@@ -197,7 +206,7 @@ var workflowFleetNothingDone = []string{
 // ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so there is
 // nothing to stop).
 func (r WorkflowFleetStopResult) MaybeDone() bool {
-	return r.Result == "unknown" && !slices.Contains(workflowFleetNothingDone, r.Reason)
+	return workflowFleetMaybe(r.Result, r.Reason, "stopped", "already_stopped", "lifted", "not_stopped", "other_stop", "not_allowed")
 }
 
 // WorkflowFleetStopPage has one result for each org, by org ID.
@@ -601,8 +610,16 @@ func (org *Organization) workflowFleetStops(ctx context.Context, body Dict, in W
 		if p.StopID != in.StopID || !workflowFleetRows(answer["results"], "FleetStopResult") {
 			return false
 		}
+		// What only the opposite request can do is no answer to this one.
+		other := []string{"stopped", "already_stopped"}
+		if body["action"] == "stop" {
+			other = []string{"not_stopped", "other_stop"}
+		}
 		oids := make([]string, len(p.Results))
 		for i, row := range p.Results {
+			if slices.Contains(other, row.Result) {
+				return false
+			}
 			oids[i] = row.OID
 		}
 		return workflowFleetResults(in.GroupID, in.OIDs, oids, in.Cursor, p.Cursor, in.Limit)
@@ -689,7 +706,8 @@ func (org *Organization) WorkflowFleetStopStatus(ctx context.Context, in Workflo
 			count > uint64(cmp.Or(in.Limit, WorkflowFleetMaxLimit)) {
 			return false
 		}
-		if in.Cursor == "" && (p.Asked == nil || count > *p.Asked || p.Cursor == "" && count != *p.Asked) {
+		if first := in.Cursor == ""; !workflowFleetReachOnce(answer, first) ||
+			first && (p.Asked == nil || count > *p.Asked || p.Cursor == "" && count != *p.Asked) {
 			return false
 		}
 		return p.accept(answer, in.GroupID, in.OIDs, oids)

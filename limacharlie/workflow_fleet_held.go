@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"slices"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -121,8 +120,8 @@ type WorkflowFleetHeldResult struct {
 }
 
 // MaybeDone reports whether nobody knows what became of the request in the
-// org, also when the Reason is one that this SDK does not know. Send the same
-// request again: nothing is done twice. An unknown result with one of these
+// org, also when the Result or Reason is one that this SDK does not know. Send the
+// same request again: nothing is done twice. An unknown result with one of these
 // reasons was not done. CAPACITY_BUSY and REGION_PAUSED: the same request works
 // later. With the others it does not help: NOT_SUPPORTED (the region cannot do
 // this yet), KEY_REUSED (the DecisionID belongs to a decision about something
@@ -130,7 +129,7 @@ type WorkflowFleetHeldResult struct {
 // ORG_NOT_IN_REGION or NOT_OPEN (Workflows is not open in the region, so nothing
 // waits).
 func (r WorkflowFleetHeldResult) MaybeDone() bool {
-	return r.Result == "unknown" && !slices.Contains(workflowFleetNothingDone, r.Reason)
+	return workflowFleetMaybe(r.Result, r.Reason, "decided", "already_decided", "not_restored", "not_allowed")
 }
 
 // WorkflowFleetHeldDecisionPage has one result for each org, by org ID.
@@ -168,8 +167,8 @@ func (org *Organization) WorkflowFleetHeldActions(ctx context.Context, in Workfl
 		oids, ok := workflowFleetUnknown(p.Unknown)
 		first := in.Cursor == ""
 		if !ok || !workflowFleetRows(answer["items"], "HeldAction") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
-			!workflowFleetNext(p.Cursor, in.Cursor) ||
-			first && (!workflowFleetHas(answer["totals"], "actions", "hosts_isolated", "asks_approval", "at_least") || p.NotAllowed == nil) ||
+			!workflowFleetNext(p.Cursor, in.Cursor) || !workflowFleetReachOnce(answer, first) ||
+			first && !workflowFleetHas(answer["totals"], "actions", "hosts_isolated", "asks_approval", "at_least") ||
 			(first || answer["orgs"] != nil) && !workflowHeldOrgs(answer["orgs"]) || first && !p.addsUp() {
 			return false
 		}
@@ -229,12 +228,46 @@ func workflowHeldOrgs(rows any) bool {
 }
 
 // WorkflowFleetHeldActionsPages follows the cursor of WorkflowFleetHeldActions
-// until the last page, as WorkflowFleetAttentionPages does.
+// until the last page, as WorkflowFleetAttentionPages does. When a page is about
+// an org that the first one did not count, or named as refused, the call returns
+// ErrWorkflowIncomplete after the last page. Start again.
 func (org *Organization) WorkflowFleetHeldActionsPages(ctx context.Context, in WorkflowFleetHeldActionsRequest, maxPages int, visit func(*WorkflowFleetHeldActionsPage) error) error {
-	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetHeldActionsPage, error) {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	var asked *uint64 // nil in a walk that goes on from a cursor
+	refused, answered := map[string]bool{}, map[string]bool{}
+	err := workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetHeldActionsPage, error) {
 		in.Cursor = cursor
 		return org.WorkflowFleetHeldActions(ctx, in)
-	}, func(p *WorkflowFleetHeldActionsPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+	}, func(p *WorkflowFleetHeldActionsPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, func(p *WorkflowFleetHeldActionsPage) error {
+		asked = cmp.Or(asked, p.Asked)
+		for _, oid := range p.NotAllowed {
+			refused[oid] = true
+		}
+		for _, row := range p.Items {
+			answered[row.OID] = true
+		}
+		for _, row := range p.Unknown {
+			answered[row.OID] = true
+		}
+		for _, row := range p.Orgs {
+			answered[row.OID] = true
+		}
+		return visit(p)
+	})
+	if err != nil {
+		return err
+	}
+	if asked != nil && uint64(len(answered)) > *asked {
+		return ErrWorkflowIncomplete
+	}
+	for oid := range answered {
+		if refused[oid] {
+			return ErrWorkflowIncomplete
+		}
+	}
+	return nil
 }
 
 // WorkflowFleetDecideHeld sends POST /workflows-fleet/held-actions/decide once:
