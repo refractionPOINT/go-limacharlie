@@ -43,6 +43,9 @@ type Client struct {
 	// positive. Set before making requests; kept per client for the same
 	// reason.
 	rateLimitRetryDelay time.Duration
+	// limitedRecordsTimeout overrides the constant of that name when positive.
+	// Set before making requests; kept per client for the same reason.
+	limitedRecordsTimeout time.Duration
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
 }
@@ -99,6 +102,10 @@ type restRequest struct {
 	// noGatewayTimeoutRetry makes a 504 final instead of retried, for heavy
 	// requests that must not be replayed against the backend.
 	noGatewayTimeoutRetry bool
+	// noTimeoutRetry makes an attempt that ran out of timeout final instead of
+	// retried, for a read that would take as long again. Every other failure,
+	// a connection that could not be made in time included, is retried as usual.
+	noTimeoutRetry bool
 	// noAmbiguousRetry makes every failure except a 401 and a 429 final
 	// instead of retried (transport errors, any 5xx, a 4xx refusal, a 200 that
 	// cannot be read or parsed), for requests whose replay would change what
@@ -187,6 +194,13 @@ func (r restRequest) withExtraHeaders(headers map[string]string) restRequest {
 // withoutGatewayTimeoutRetry reports a 504 to the caller instead of retrying.
 func (r restRequest) withoutGatewayTimeoutRetry() restRequest {
 	r.noGatewayTimeoutRetry = true
+	return r
+}
+
+// withoutTimeoutRetry reports an attempt that ran out of time to the caller
+// instead of repeating it, see noTimeoutRetry.
+func (r restRequest) withoutTimeoutRetry() restRequest {
+	r.noTimeoutRetry = true
 	return r
 }
 
@@ -425,6 +439,7 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 			*request.ambiguousRetry = true
 		}
 		var statusCode int
+		started := time.Now()
 		statusCode, err = c.request(ctx, verb, path, request)
 		// Every failed attempt may have been applied except an
 		// Unauthorized or Too Many Requests answer, which the API gives
@@ -438,6 +453,10 @@ func (c *Client) reliableRequest(ctx context.Context, verb string, path string, 
 
 		// The response itself is the problem, and would be again.
 		if errors.As(err, new(*unusableResponseError)) {
+			return err
+		}
+
+		if request.noTimeoutRetry && errors.Is(err, context.DeadlineExceeded) && time.Since(started) >= request.timeout {
 			return err
 		}
 

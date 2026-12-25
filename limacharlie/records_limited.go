@@ -24,7 +24,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 )
+
+// limitedRecordsTimeout is how long one page may take. The API searches for up
+// to 50 seconds without a match before it gives a page up, with an error that
+// says so: the time is above that, for the caller to get that error, or the page.
+const limitedRecordsTimeout = 60 * time.Second
 
 // LimitedRecords is one page of historic records, read within limits.
 type LimitedRecords struct {
@@ -82,10 +88,16 @@ func firstPageCursor(cursor string) string {
 	return cursor
 }
 
-// fetchLimitedRecords gets a page whose records are the array field.
+// fetchLimitedRecords gets a page whose records are the array field. A page that
+// does not come in time is not requested again: the API would search the same data
+// once more, for as long.
 func (org *Organization) fetchLimitedRecords(ctx context.Context, path string, query any, field string, limits PageLimits) (*LimitedRecords, error) {
 	var page LimitedRecords
-	q := makeDefaultRequest(nil).withQueryData(query)
+	timeout := limitedRecordsTimeout
+	if org.client.limitedRecordsTimeout > 0 {
+		timeout = org.client.limitedRecordsTimeout
+	}
+	q := makeDefaultRequest(nil).withQueryData(query).withTimeout(timeout).withoutTimeoutRetry()
 	q.decodeBody = func(body io.Reader) error {
 		// A retried request starts over.
 		page = LimitedRecords{}
