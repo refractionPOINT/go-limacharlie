@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Changed: a page of historic records has 60 seconds, once
+
+- `HistoricalDetectionsLimited`, `HistoricEventsLimited` and `AuditLogsLimited` wait up to 60 seconds for a page, and do not request it again after that time-out. A shorter deadline or a cancellation of the `ctx` you pass still ends the call first. They waited 30 seconds and requested the page up to four times. The API searches events and audit logs for up to 50 seconds without a match before it gives up, so a slow search ended after 2 minutes with a bare time-out, and the error of the API that says why was never seen. Other failures are retried as before. `HistoricalDetections`, `GetHistoricEvents` and `GetAuditLogs` do not change.
+
 ### New permissions: Workflows in many organizations
 
 - `WorkflowFleetAttention`, `WorkflowFleetStopChanges` and `Health` of `WorkflowFleetActivations` need `workflow.run.get` in each organization. The targets of the changes need `workflow.approve`. A client with a user API key and a list of `Permissions` needs both in its list for `WorkflowFleetStopChanges`: otherwise the call is refused before it is sent.
