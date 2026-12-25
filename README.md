@@ -199,4 +199,7 @@ and prunes only with `IsForce`. Dry runs compare records locally.
 `SyncPushWithReport` with `ContinuePastRefusedRecords` reports permanent
 refusals by hive and key. Inspect `ErrorCode`, `ReasonCode` and `Field`
 on the refused record, `RESTError` or individual `BatchResponse`.
+Its `Warnings` name the policies that were written although something in them
+has no effect, such as a channel that does not exist. Show the `Message`: the
+push succeeded. Only the push that writes the policy has them.
 Conflicts and transient failures still stop the push.

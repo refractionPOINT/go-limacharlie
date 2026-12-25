@@ -171,8 +171,9 @@ var strictSyncHives = map[string]bool{"secret": true, "yara": true, "lookup": tr
 // nil it stops at the first failed write. With a state (the push continues
 // past refused records) a write or removal the API refuses is recorded there
 // and the push goes on; a record that depends on a held one is skipped (see
-// sync_push_report.go).
-func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions, state *syncPushState) ([]OrgSyncOperation, error) {
+// sync_push_report.go). The warnings about the records it wrote go into report,
+// with and without a state.
+func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions, state *syncPushState, report *SyncPushReport) ([]OrgSyncOperation, error) {
 	orgInfo, err := org.GetInfo()
 	if err != nil {
 		return nil, err
@@ -255,13 +256,14 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					continue
 				}
 				ha := HiveArgs{Key: hiveKey, HiveName: hiveName, PartitionKey: orgInfo.OID}
-				err = org.writeCASHive(ha, ncd, "")
+				warnings, err := org.writeCASHive(ha, ncd, "")
 				if err != nil {
 					if writeFailed(SyncRecordAdd, err) {
 						continue
 					}
 					return orgOps, asRecordRefused(hiveName, hiveKey, SyncRecordAdd, err)
 				}
+				report.warn(hiveName, hiveKey, SyncRecordAdd, warnings)
 				orgOps = append(orgOps, op)
 			} else {
 				// if new config data exists in current config
@@ -298,13 +300,14 @@ func (org *Organization) syncHive(hiveConfigData orgSyncHives, opts SyncOptions,
 					if curData.etag == "" {
 						return orgOps, fmt.Errorf("%s/%s: missing native etag; reload before applying", hiveName, hiveKey)
 					}
-					err = org.writeCASHive(ha, ncd, curData.etag)
+					warnings, err := org.writeCASHive(ha, ncd, curData.etag)
 					if err != nil {
 						if writeFailed(SyncRecordUpdate, err) {
 							continue
 						}
 						return orgOps, asRecordRefused(hiveName, hiveKey, SyncRecordUpdate, err)
 					}
+					report.warn(hiveName, hiveKey, SyncRecordUpdate, warnings)
 					op.IsAdded = true
 					orgOps = append(orgOps, op)
 				}
@@ -645,13 +648,14 @@ func (hd HiveData) AsSyncData() SyncHiveData {
 
 // writeCASHive uses the listing baseline once. A nonmatching etag makes a
 // create fail if another writer got there first. Only pass a write version
-// when the listing advertised one.
-func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) error {
+// when the listing advertised one. It returns the warnings about the record
+// that was written.
+func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string) ([]HiveWarning, error) {
 	if ha.PartitionKey != org.GetOID() || ha.Key == "" || etag == "0" {
-		return errors.New("invalid hive write")
+		return nil, errors.New("invalid hive write")
 	}
 	if err := encodeDecodeHiveData(&hd.Data); err != nil {
-		return err
+		return nil, err
 	}
 	if hd.UsrMtd.Tags == nil {
 		hd.UsrMtd.Tags = []string{}
@@ -663,7 +667,7 @@ func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string)
 		etag = "create-only: the record must not exist"
 		compressed, err := compressedHiveData(hd.Data)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		form["gzdata"] = compressed
 	} else if len(hd.Data) == 0 {
@@ -679,11 +683,11 @@ func (org *Organization) writeCASHive(ha HiveArgs, hd SyncHiveData, etag string)
 		// acknowledgement is a committed write receipt.
 		form["expected_version"] = ""
 	}
-	_, err := NewHiveClient(org).set(ha, target, form, true)
+	resp, err := NewHiveClient(org).set(ha, target, form, true)
 	if err != nil {
-		return fmt.Errorf("%s/%s: %w", ha.HiveName, ha.Key, err)
+		return nil, fmt.Errorf("%s/%s: %w", ha.HiveName, ha.Key, err)
 	}
-	return nil
+	return resp.Warnings, nil
 }
 
 // removeStaleHiveRecords removes the records of a hive that the new

@@ -67,7 +67,7 @@ func TestPolicyComparisonFields(t *testing.T) {
 		"connections":     Object{"a": Object{"host": "a.example.com", "secret": "hive://secret/a", "kind": "bearer"}},
 		"inspect_seconds": 60, "inspect_fields": []any{"input.a"}, "shared_connections": Object{"a": "b"}, "require_review": true,
 		"tables": Object{"a": "read"}, "ai_agents": []any{"a"}, "ai_max_budget_usd": 1.5, "ai_max_steps": 3, "private_actions": []any{"a"},
-		"operations": []any{"sensor.get@1"}, "activity_classes": []any{"small"}, "targets": Object{"a": Object{"oid": oid, "api_key": "hive://secret/a"}},
+		"operations": []any{"sensor.get@2"}, "activity_classes": []any{"small"}, "targets": Object{"a": Object{"oid": oid, "api_key": "hive://secret/a"}},
 		"limits": Object{"run_seconds": 60}, "capture": Object{"fields": []any{"input.a"}, "retention_seconds": 60, "required": false},
 		"inspect_step_values": true}
 	var schema struct {

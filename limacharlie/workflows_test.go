@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "85e762f381fd6370699609196c6cd9cf7c7815745f6d6e1811a98c399f51a895", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
+	hashes := map[string]string{"schema": "e2fb4fce2119174b8d6bf19075a8da560f2fc79fdbf08f8b70183845baaa9e26", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -43,7 +43,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 71, count)
+	require.Equal(t, 72, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)
@@ -139,7 +139,7 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 		},
 		"sample": {
 			func(fields wf.Object) any {
-				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "sensor.get@1", ObservedAtMS: 3, Fields: fields}
+				return wf.Sample{Workflow: "demo", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, At: at, Operation: "http.get@1", ObservedAtMS: 3, Fields: fields}
 			},
 			func(org *Organization) (wf.Object, error) {
 				out, e := org.WorkflowPreviewRead(t.Context(), wf.PreviewReadRequest{Workflow: "demo", ReleaseSHA256: oldArtifact, At: at, Inputs: wf.Object{}, Consent: true, IdempotencyKey: "k"})
@@ -151,12 +151,12 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			empty, e := json.Marshal(x.reply(wf.Object{"hostname": ""}))
+			empty, e := json.Marshal(x.reply(wf.Object{"text": ""}))
 			require.NoError(t, e)
 			for over := range 2 {
 				text := strings.Repeat("x", bound-len(empty)+over)
 				org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-					return workflowResponse(200, x.reply(wf.Object{"hostname": text}))
+					return workflowResponse(200, x.reply(wf.Object{"text": text}))
 				})
 				fields, e := x.call(org)
 				if over > 0 {
@@ -164,7 +164,7 @@ func TestWorkflowValueReplyLimit(t *testing.T) {
 					continue
 				}
 				require.NoError(t, e)
-				require.Equal(t, text, fields["hostname"])
+				require.Equal(t, text, fields["text"])
 			}
 		})
 	}

@@ -357,7 +357,7 @@ func TestSyncPushUnknownHiveWithRecordsStillFails(t *testing.T) {
 		"mailsec_policy": {
 			"rec": {Data: map[string]interface{}{"a": "b"}, UsrMtd: UsrMtd{Enabled: true}},
 		},
-	}, SyncOptions{SyncHives: map[string]bool{"mailsec_policy": true}, SkipUnauthorizedHives: true}, nil)
+	}, SyncOptions{SyncHives: map[string]bool{"mailsec_policy": true}, SkipUnauthorizedHives: true}, nil, &SyncPushReport{})
 	r.Error(err)
 	r.Contains(err.Error(), "UNKNOWN_HIVE")
 }

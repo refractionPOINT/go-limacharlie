@@ -18,7 +18,7 @@ func TestWorkflowFindRuns(t *testing.T) {
 		Subject: "Isolate ws-14", SubjectFrom: "workflow",
 		Sensor: &wf.RunSensor{Sid: testOID, Hostname: "ws-14", From: "event"}, Case: &wf.RunCase{Number: 4411, From: "workflow"},
 	}
-	pages := []wf.RunPage{{Items: []wf.Run{}, Cursor: "c1", FindFromMS: 5}, {Items: []wf.Run{run}, FindFromMS: 5}}
+	pages := []wf.RunPage{{Items: []wf.Run{}, Cursor: "c1"}, {Items: []wf.Run{run}}}
 	var bodies []string
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		body, _ := io.ReadAll(r.Body)
@@ -178,7 +178,7 @@ func TestWorkflowEventsKeepTheQuestionsToAnAI(t *testing.T) {
 func TestWorkflowRunChangesSayThatTheMakerIsNotKnown(t *testing.T) {
 	page := wf.RunChanges{Complete: true, Items: []wf.RunChange{
 		{ChangeID: "c1", RunID: oldArtifact, Workflow: "tidy", At: wf.Occurrence{StepID: "merge", Path: []wf.PathItem{}, Attempt: 1},
-			Operation: "cases.merge@1", State: "applied", SentMS: 1, MakerUnknown: true},
+			Operation: "cases.merge@2", State: "applied", SentMS: 1, MakerUnknown: true},
 	}}
 	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
 	got, err := org.WorkflowListRunChanges(t.Context(), wf.ListRunChangesRequest{RunID: oldArtifact})

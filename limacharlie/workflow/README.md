@@ -20,6 +20,7 @@ pin:
   (`ProjectAnswer` and `DecodeAnswer` in codes.go, whose definitions the `init`
   in contract.go adds, and whose names `validateModel` there reads without their
   prefix).
+- `TestAdapterEffects` in contract_test.go checks the refusals of the operations.
 
 Use Decode or Validate at trust boundaries, and ProjectAnswer or DecodeAnswer for
 an answer of the service: they leave out the fields that this version does not

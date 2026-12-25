@@ -80,7 +80,7 @@ func TestHiveConditionalWriteIsSentOnce(t *testing.T) {
 	posts := applyFirstHivePostThenTimeout(ms, "/v1/hive/")
 	ha := HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "cas"}
 
-	err := org.writeCASHive(ha, SyncHiveData{Data: Dict{"v": "1"}}, "")
+	_, err := org.writeCASHive(ha, SyncHiveData{Data: Dict{"v": "1"}}, "")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "504")
 	require.NotContains(t, err.Error(), "ETAG_MISMATCH")
@@ -249,7 +249,7 @@ func TestHiveWriteReceiptCheckOnlyForConditionalWrites(t *testing.T) {
 	_, err := h.Add(args)
 	require.NoError(t, err)
 
-	err = org.writeCASHive(HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "r"}, SyncHiveData{Data: Dict{"v": "1"}}, "")
+	_, err = org.writeCASHive(HiveArgs{HiveName: "dr-general", PartitionKey: testOID, Key: "r"}, SyncHiveData{Data: Dict{"v": "1"}}, "")
 	require.ErrorIs(t, err, ErrHiveWriteOutcomeUnknown)
 	require.Equal(t, int32(2), posts.Load())
 }
@@ -318,7 +318,8 @@ func TestSyncCASCreateVersionedForWorkflowHives(t *testing.T) {
 				ms.handleHive(w, req)
 			}
 			ha := HiveArgs{HiveName: hive, PartitionKey: testOID, Key: "default"}
-			require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"v": "1"}}, ""))
+			_, err := org.writeCASHive(ha, SyncHiveData{Data: Dict{"v": "1"}}, "")
+			require.NoError(t, err)
 			form := <-forms
 			require.Equal(t, "create-only: the record must not exist", form.Get("etag"))
 			versioned := hive == WorkflowHive || hive == WorkflowPolicyHive
@@ -356,7 +357,7 @@ func TestSyncForcedRemovalRetriedDeleteNotFound(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"lc_error_code:RECORD_NOT_FOUND - record not found"}`))
 	}
 	cfg := orgSyncHives{"dr-general": {"keep": {Data: Dict{"v": "1"}}}}
-	ops, err := org.syncHive(cfg, SyncOptions{SyncHives: map[string]bool{"dr-general": true}, IsForce: true}, nil)
+	ops, err := org.syncHive(cfg, SyncOptions{SyncHives: map[string]bool{"dr-general": true}, IsForce: true}, nil, &SyncPushReport{})
 	require.NoError(t, err)
 	require.Equal(t, int32(2), deletes.Load())
 	require.Contains(t, ops, OrgSyncOperation{ElementType: OrgSyncOperationElementType.Hives, ElementName: "dr-general/stale", IsRemoved: true})

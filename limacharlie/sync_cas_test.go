@@ -40,7 +40,7 @@ func TestSyncNativeCASConflict(t *testing.T) {
 				req.Body = io.NopCloser(bytes.NewReader(body))
 				ms.handleHive(w, req)
 			}
-			_, err := org.syncHive(orgSyncHives{hive: {"default": {Data: Dict{"value": "desired"}}}}, SyncOptions{SyncHives: map[string]bool{hive: true}}, nil)
+			_, err := org.syncHive(orgSyncHives{hive: {"default": {Data: Dict{"value": "desired"}}}}, SyncOptions{SyncHives: map[string]bool{hive: true}}, nil, &SyncPushReport{})
 			require.ErrorContains(t, err, "ETAG_MISMATCH")
 			select {
 			case etag := <-forms:
@@ -57,14 +57,18 @@ func TestSyncNativeCASCreateAndUpdate(t *testing.T) {
 	ms, org := setupMock(t)
 	for _, hive := range OptInSyncHives {
 		ha := HiveArgs{HiveName: hive, PartitionKey: testOID, Key: "default"}
-		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "original"}}, ""))
+		write := func(hd SyncHiveData, etag string) error {
+			_, err := org.writeCASHive(ha, hd, etag)
+			return err
+		}
+		require.NoError(t, write(SyncHiveData{Data: Dict{"keep": "original"}}, ""))
 		// A second create does not overwrite the record.
-		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}}, ""), "ETAG_MISMATCH")
+		require.ErrorContains(t, write(SyncHiveData{Data: Dict{"keep": "bad"}}, ""), "ETAG_MISMATCH")
 		record := ms.HiveStore[hive+"/"+testOID]["default"]
 		require.Equal(t, "original", record.Data["keep"])
 		// A stale version fails; the current one succeeds.
-		require.ErrorContains(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "bad"}, writeVersion: record.SysMtd.WriteVersion}, "stale"), "ETAG_MISMATCH")
-		require.NoError(t, org.writeCASHive(ha, SyncHiveData{Data: Dict{"keep": "updated"}, writeVersion: record.SysMtd.WriteVersion}, record.SysMtd.Etag))
+		require.ErrorContains(t, write(SyncHiveData{Data: Dict{"keep": "bad"}, writeVersion: record.SysMtd.WriteVersion}, "stale"), "ETAG_MISMATCH")
+		require.NoError(t, write(SyncHiveData{Data: Dict{"keep": "updated"}, writeVersion: record.SysMtd.WriteVersion}, record.SysMtd.Etag))
 	}
 }
 
@@ -136,7 +140,7 @@ func TestSyncCASTimeout(t *testing.T) {
 				ms.handleHive(httptest.NewRecorder(), r)
 				w.WriteHeader(http.StatusGatewayTimeout)
 			}
-			err := org.writeCASHive(HiveArgs{HiveName: hive, Key: "default", PartitionKey: testOID}, SyncHiveData{Data: Dict{"message": "original"}}, "")
+			_, err := org.writeCASHive(HiveArgs{HiveName: hive, Key: "default", PartitionKey: testOID}, SyncHiveData{Data: Dict{"message": "original"}}, "")
 			var failure RESTError
 			require.ErrorAs(t, err, &failure)
 			require.Equal(t, 504, failure.StatusCode())
