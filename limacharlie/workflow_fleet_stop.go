@@ -776,8 +776,9 @@ func (org *Organization) WorkflowFleetStopChangesPages(ctx context.Context, in W
 // WorkflowFleetStopStatusPages follows the cursor of WorkflowFleetStopStatus until
 // the last page, as WorkflowFleetAttentionPages does. Add up NotStopped and
 // Unknown over all pages. When the pages are not about as many orgs as the first
-// one says, some joined or left meanwhile and one may be missing: the call then
-// returns ErrWorkflowIncomplete after the last page. Start again.
+// one says, or have one twice, some joined or left meanwhile and one may be
+// missing: the call then returns ErrWorkflowIncomplete after the last page. Start
+// again.
 func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in WorkflowFleetStopStatusRequest, maxPages int, visit func(*WorkflowFleetStopStatusPage) error) error {
 	if visit == nil {
 		return ErrWorkflowRequest
@@ -785,15 +786,26 @@ func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in Wo
 	whole := in.Cursor == "" // the number of a walk that goes on from a cursor is not known
 	var asked *uint64
 	var count uint64
+	seen, twice := map[string]bool{}, false
 	err := workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopStatusPage, error) {
 		in.Cursor = cursor
 		return org.WorkflowFleetStopStatus(ctx, in)
 	}, func(p *WorkflowFleetStopStatusPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, func(p *WorkflowFleetStopStatusPage) error {
 		asked = cmp.Or(asked, p.Asked)
 		count += uint64(len(p.Items)+len(p.Unknown)) + p.NotStopped
+		// One that comes a second time, or was refused before, takes the place of
+		// one that is missing.
+		oids, _ := workflowFleetUnknown(p.Unknown)
+		for _, row := range p.Items {
+			oids = append(oids, row.OID)
+		}
+		twice = twice || slices.ContainsFunc(oids, func(oid string) bool { return seen[oid] })
+		for _, oid := range append(oids, p.NotAllowed...) {
+			seen[oid] = true
+		}
 		return visit(p)
 	})
-	if err == nil && whole && count != *asked {
+	if err == nil && (twice || whole && count != *asked) {
 		return ErrWorkflowIncomplete
 	}
 	return err

@@ -470,6 +470,23 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 	require.Equal(t, 2, pages)
 	require.NoError(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, Cursor: "c1"}, 5, count))
 	require.ErrorIs(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, nil), ErrWorkflowRequest)
+
+	// One that comes again, or was refused before, does not count for another.
+	for _, oid := range []string{workflowTestOID(3), workflowTestOID(9)} {
+		again := WorkflowFleetStopStatusPage{Items: []WorkflowFleetStopStatus{}, Unknown: []WorkflowFleetUnknownOrg{{OID: oid, Reason: "ORG_NOT_IN_REGION"}}}
+		require.ErrorIs(t, (&testFleetGateway{replies: []any{first, again}}).org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, count), ErrWorkflowIncomplete)
+	}
+
+	// Beside a group, an org that was named is one of those that were asked.
+	last := asDict(t, first)
+	delete(last, "cursor")
+	last["not_stopped"], last["asked"] = 0, 2
+	ask := WorkflowFleetStopStatusRequest{StopID: testStopID, GroupID: testGroupID, OIDs: []string{workflowTestOID(1)}}
+	_, err := (&testFleetGateway{replies: []any{last}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
+	require.NoError(t, err)
+	ask.OIDs = []string{workflowTestOID(2)}
+	_, err = (&testFleetGateway{replies: []any{last}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 }
 
 // With a user API key a fleet call has a token for all orgs, which cannot carry

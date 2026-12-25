@@ -149,9 +149,13 @@ func (r *WorkflowFleetReach) accept(answer wf.Object, groupID string, asked, oid
 		uint64(len(r.NotAllowed)) > r.NotAllowedCount || len(r.NotAllowed) == 0 && r.NotAllowedCount > 0 {
 		return false
 	}
-	// An org that was named is asked or refused, whether it exists or not.
-	named, count := uint64(len(asked)), *r.Asked+r.NotAllowedCount
-	return named == 0 || count == named || groupID != "" && count > named
+	// An org that was named is asked or refused, whether it exists or not, and so
+	// is each that has a row.
+	for _, oid := range slices.Concat(asked, oids) {
+		seen[oid] = true
+	}
+	count := *r.Asked + r.NotAllowedCount
+	return count >= uint64(len(seen)) && (len(asked) == 0 || groupID != "" || count == uint64(len(asked)))
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
