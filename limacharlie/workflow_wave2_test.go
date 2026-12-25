@@ -1271,6 +1271,9 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 		return nil, r.Context().Err()
 	}
 	busy := wf.Error{ErrorCode: "unavailable", Retryable: true, RetryAfterMS: 60_000}
+	// The shortest of the pauses that chance allows: the most requests.
+	defer func(spread func(time.Duration) time.Duration) { workflowPollSpread = spread }(workflowPollSpread)
+	workflowPollSpread = func(pause time.Duration) time.Duration { return pause }
 	limit := 10 * time.Minute
 	var prepare func(*Organization, context.CancelFunc)
 	wait := func(replies []reply, last reply) (build *wf.Build, err error, polls int, took time.Duration) {
@@ -1311,9 +1314,51 @@ func TestWorkflowPublicationSurvivesLostPolls(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, completed, build)
 	require.Equal(t, len(lost)+1, polls)
-	// 1+2+4+8+15+15 s of backoff, 15 s for the poll that hangs, 5 s after an
-	// answer and the 60 s the service asks for.
-	require.Equal(t, 125*time.Second, took)
+	// 1+2+4+8+15+15 s of backoff and 15 s for the poll that hangs, a tenth of these
+	// 60 s after an answer, and the 60 s the service asks for.
+	require.Equal(t, 126*time.Second, took)
+
+	// The service allows a caller 7200 reads an hour in one organization, for all its
+	// tools: 21 publications that wait together for 25 minutes need less than half.
+	limit = 25 * time.Minute
+	_, err, polls, _ = wait(nil, status(200, building))
+	require.Equal(t, context.DeadlineExceeded, err)
+	require.Less(t, 21*polls, 7200/2)
+	limit = 10 * time.Minute
+
+	// A build that ends during the last long pause is seen.
+	start := time.Time{}
+	build, err, _, took = wait(nil, func(*http.Request) (*http.Response, error) {
+		if start.IsZero() {
+			start = time.Now()
+		}
+		if time.Since(start) >= limit-5*time.Second {
+			return workflowResponse(200, completed)
+		}
+		return workflowResponse(200, building)
+	})
+	require.NoError(t, err)
+	require.Equal(t, completed, build)
+	require.Equal(t, limit-workflowLastPoll, took)
+
+	// A limit of requests does not end the wait. When the time is up all the same,
+	// the error names it.
+	limited := status(429, Dict{"error_code": "budget_exceeded", "reason_code": "LIMIT_REACHED", "retryable": true, "retry_after_ms": 60_000, "message": "the limit of 7200 requests is reached"})
+	build, err, _, took = wait([]reply{limited, limited}, status(200, completed))
+	require.NoError(t, err)
+	require.Equal(t, completed, build)
+	require.Equal(t, 2*time.Minute, took)
+	limit = 570 * time.Second // between two polls
+	build, err, polls, took = wait(nil, limited)
+	require.Equal(t, building, build)
+	require.Equal(t, 10, polls)
+	require.Equal(t, limit, took)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	var refused *WorkflowError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, []any{"unavailable", "LIMIT_REACHED", 429, uint64(60_000)}, []any{refused.Code, refused.Reason, refused.Status, refused.RetryAfterMS})
+	require.Equal(t, "the last polls of build job were refused because of too many requests (the limit of 7200 requests is reached). The service accepted the build, and it may still be running: do not publish it again, go on with WorkflowGetBuild", refused.Message)
+	limit = 10 * time.Minute
 
 	for name, last := range map[string]reply{"504": status(504, ""), "no answer": hangs} {
 		build, err, _, took = wait(nil, last)

@@ -31,6 +31,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `Publish` sends the same request again, with the same key, for up to 12 minutes or until the deadline of the context. The time to send the files does not count. Before, it ended with an error at once. The same goes for a refusal because of too many requests (`Status` 429) that says when to come back. When the service took nothing all the time, `Message` of the error says which idempotency key to use for the next try. To publish many packages, publish at most 8 at the same time.
 - An upload that expires before the build is taken ends with the code `upload_expired`. Before, it was `context.DeadlineExceeded`.
 - A refusal because of the limit of requests says that in `Message`.
+- Many calls of `Publish` at once stay within the hourly limit for reads. A build is polled every second at first, and less often the longer it takes, up to every 15 to 19 seconds. Before, it was every 5 seconds. After a 429, the wait goes on when the service says so. When the deadline comes all the same, the code is `unavailable` as before, and `Message` and `Reason` name the limit. The build may still be running: do not publish it again, go on with `WorkflowGetBuild`.
 
 ### Workflows: look at and stop many organizations
 

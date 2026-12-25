@@ -528,8 +528,10 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		ctx, cancel = context.WithTimeout(ctx, workflowPublicationTimeout)
 		defer cancel()
 	}
-	var lost *WorkflowError // why the last poll got no answer
-	for delay := time.Duration(0); ; {
+	began := time.Now()
+	deadline, _ := ctx.Deadline()
+	var lost *WorkflowError // why the last poll did not show the build
+	for delay, failures := time.Duration(0), 0; ; {
 		if build.PackageSHA256 != digest {
 			return build, &WorkflowError{Code: "package_mismatch"}
 		}
@@ -547,9 +549,13 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 			if lost == nil || !errors.Is(err, context.DeadlineExceeded) {
 				return build, err
 			}
+			why := "got no answer"
+			if lost.Status == http.StatusTooManyRequests {
+				why = "were refused because of too many requests (" + lost.Message + ")"
+			}
 			return build, &WorkflowError{
-				Code: "unavailable", Status: lost.Status, Retryable: true, cause: err,
-				Message: "the last polls of build " + build.BuildID + " got no answer, and it may still be running: go on with WorkflowGetBuild",
+				Code: "unavailable", Reason: lost.Reason, Status: lost.Status, Retryable: true, RetryAfterMS: lost.RetryAfterMS, cause: err,
+				Message: "the last polls of build " + build.BuildID + " " + why + ". The service accepted the build, and it may still be running: do not publish it again, go on with WorkflowGetBuild",
 			}
 		}
 		poll, cancel := context.WithTimeout(ctx, workflowPollTimeout)
@@ -558,19 +564,42 @@ func (org *Organization) waitForPublication(ctx context.Context, build *wf.Build
 		cancel()
 		switch failure, again := workflowLostRead(err); {
 		case err == nil:
-			build, lost = next, nil
-			delay = min(5*time.Second, max(500*time.Millisecond, delay*2))
+			build, lost, failures = next, nil, 0
 		case ctx.Err() != nil: // the next turn says how the wait ended
 		case !again && !(late && failure.Code == "decode_refused"): // a BeforeDecode hook that was cut off gets another turn
 			return build, err
 		default:
 			lost = failure
-			delay = min(workflowPollTimeout, max(time.Second, delay*2))
-			// The service may ask for more, here at most an hour.
-			delay = max(delay, time.Duration(min(failure.RetryAfterMS, 3_600_000))*time.Millisecond)
+			failures++
+		}
+		delay = workflowPollPause(time.Since(began), failures, lost)
+		// The last poll is shortly before the deadline, to see a build that ended during a long pause.
+		if left := time.Until(deadline) - workflowLastPoll; left > 0 && (lost == nil || lost.RetryAfterMS == 0) {
+			delay = min(delay, left)
 		}
 	}
 }
+
+// workflowPollPause is the time until the next poll of a build. All that a caller
+// does in an organization shares one hourly limit for reads, so the pause is a tenth
+// of the time waited so far, between 1 and 15 seconds. After failures polls in a row
+// that failed, the last one with lost, it is never shorter than the service asks for.
+func workflowPollPause(waited time.Duration, failures int, lost *WorkflowError) time.Duration {
+	const longest = 15 * time.Second
+	pause := min(max(time.Second, waited/10), longest)
+	if lost != nil {
+		pause = max(pause, min(time.Second<<min(failures-1, 4), longest))
+		// Here at most an hour.
+		pause = max(pause, time.Duration(min(lost.RetryAfterMS, 3_600_000))*time.Millisecond)
+	}
+	return workflowPollSpread(pause)
+}
+
+// workflowPollSpread makes a pause up to a quarter longer, so that publications
+// that began together do not poll together.
+var workflowPollSpread = func(pause time.Duration) time.Duration { return pause + rand.N(pause/4) }
+
+const workflowLastPoll = 2 * time.Second
 
 // workflowPollTimeout bounds one poll of a build: a small read, so rather ask
 // again than wait long for a lost answer.
