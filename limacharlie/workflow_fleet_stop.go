@@ -785,13 +785,14 @@ func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in Wo
 	}
 	whole := in.Cursor == "" // the number of a walk that goes on from a cursor is not known
 	var asked *uint64
-	var count uint64
+	var count, refused uint64
 	seen, twice := map[string]bool{}, false
 	err := workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopStatusPage, error) {
 		in.Cursor = cursor
 		return org.WorkflowFleetStopStatus(ctx, in)
 	}, func(p *WorkflowFleetStopStatusPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, func(p *WorkflowFleetStopStatusPage) error {
 		asked = cmp.Or(asked, p.Asked)
+		refused += p.NotAllowedCount
 		count += uint64(len(p.Items)+len(p.Unknown)) + p.NotStopped
 		// One that comes a second time, or was refused before, takes the place of
 		// one that is missing.
@@ -805,8 +806,15 @@ func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in Wo
 		}
 		return visit(p)
 	})
-	if err == nil && (twice || whole && count != *asked) {
+	if err != nil {
+		return err
+	}
+	for _, oid := range in.OIDs {
+		seen[oid] = true
+	}
+	// Those that were named or have a row are never more than were asked or refused.
+	if twice || whole && (count != *asked || uint64(len(seen)) > *asked+refused) {
 		return ErrWorkflowIncomplete
 	}
-	return err
+	return nil
 }

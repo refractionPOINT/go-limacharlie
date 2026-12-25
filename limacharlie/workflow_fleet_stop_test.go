@@ -477,6 +477,16 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 		require.ErrorIs(t, (&testFleetGateway{replies: []any{first, again}}).org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, count), ErrWorkflowIncomplete)
 	}
 
+	// Page by page the numbers fit, and yet the org that was named is not there.
+	for n, want := range map[int]error{4: nil, 5: ErrWorkflowIncomplete} {
+		all := asDict(t, first)
+		all["not_stopped"], all["asked"] = 0, 3
+		last := WorkflowFleetStopStatusPage{Items: []WorkflowFleetStopStatus{}, Unknown: []WorkflowFleetUnknownOrg{{OID: workflowTestOID(4), Reason: "ORG_NOT_IN_REGION"}}}
+		require.ErrorIs(t, (&testFleetGateway{replies: []any{all, last}}).org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{
+			StopID: testStopID, GroupID: testGroupID, OIDs: []string{workflowTestOID(n)},
+		}, 5, count), want)
+	}
+
 	// Beside a group, an org that was named is one of those that were asked.
 	last := asDict(t, first)
 	delete(last, "cursor")
