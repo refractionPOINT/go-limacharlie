@@ -335,7 +335,8 @@ func TestWorkflowFleetStopAndLift(t *testing.T) {
 		"order":        func(d Dict) { d["results"].([]any)[0].(map[string]any)["oid"] = workflowTestOID(3) },
 		"no results":   func(d Dict) { delete(d, "results") },
 		"no result":    func(d Dict) { delete(d["results"].([]any)[0].(map[string]any), "result") },
-		"another org":  func(d Dict) { d["results"].([]any)[4].(map[string]any)["oid"] = workflowTestOID(6) },
+		"an org twice": func(d Dict) { d["results"].([]any)[4].(map[string]any)["oid"] = workflowTestOID(6) },
+		"another org":  func(d Dict) { d["results"].([]any)[9].(map[string]any)["oid"] = workflowTestOID(12) },
 	} {
 		for _, dry := range []bool{true, false} {
 			reply := asDict(t, page)
@@ -427,22 +428,23 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 	}
 	row := func(d Dict, i int) map[string]any { return d["items"].([]any)[i].(map[string]any) }
 	for name, change := range map[string]func(Dict){
-		"order":          func(d Dict) { d["items"] = []any{row(d, 1), row(d, 0)} },
-		"no stop":        func(d Dict) { delete(row(d, 0), "stop") },
-		"no lift":        func(d Dict) { delete(row(d, 1), "lifted") },
-		"a lift":         func(d Dict) { row(d, 0)["lifted"] = Dict{"at_ms": 1} },
-		"not stopped":    func(d Dict) { row(d, 0)["state"] = "not_stopped" },
-		"no not_stopped": func(d Dict) { delete(d, "not_stopped") },
-		"no unknown":     func(d Dict) { delete(d, "unknown") },
-		"no asked":       func(d Dict) { delete(d, "asked"); delete(d, "not_allowed_count") },
-		"too many":       func(d Dict) { d["not_stopped"] = 3 },
-		"over the limit": func(d Dict) { d["not_stopped"], d["asked"] = 4, 9 },
-		"the last page":  func(d Dict) { delete(d, "cursor") },
-		"an org twice":   func(d Dict) { d["unknown"] = []any{Dict{"oid": workflowTestOID(1), "reason": "NOT_OPEN"}} },
-		"another org":    func(d Dict) { row(d, 1)["oid"] = workflowTestOID(5) },
-		"a refused org":  func(d Dict) { d["not_allowed"] = []string{workflowTestOID(8)} },
+		"order":           func(d Dict) { d["items"] = []any{row(d, 1), row(d, 0)} },
+		"no stop":         func(d Dict) { delete(row(d, 0), "stop") },
+		"no lift":         func(d Dict) { delete(row(d, 1), "lifted") },
+		"a lift":          func(d Dict) { row(d, 0)["lifted"] = Dict{"at_ms": 1} },
+		"not stopped":     func(d Dict) { row(d, 0)["state"] = "not_stopped" },
+		"no not_stopped":  func(d Dict) { delete(d, "not_stopped") },
+		"no unknown":      func(d Dict) { delete(d, "unknown") },
+		"no asked":        func(d Dict) { delete(d, "asked"); delete(d, "not_allowed_count") },
+		"too many":        func(d Dict) { d["not_stopped"] = 3 },
+		"the last page":   func(d Dict) { delete(d, "cursor") },
+		"an org twice":    func(d Dict) { d["unknown"] = []any{Dict{"oid": workflowTestOID(1), "reason": "NOT_OPEN"}} },
+		"another org":     func(d Dict) { row(d, 1)["oid"] = workflowTestOID(5) },
+		"too few asked":   func(d Dict) { d["asked"] = 3 },
+		"refused as well": func(d Dict) { d["not_allowed"] = []string{workflowTestOID(3)} },
+		"a refused org":   func(d Dict) { d["not_allowed"] = []string{workflowTestOID(8)} },
 	} {
-		ask := WorkflowFleetStopStatusRequest{StopID: testStopID, Limit: 5, OIDs: []string{workflowTestOID(1), workflowTestOID(3), workflowTestOID(9)}}
+		ask := WorkflowFleetStopStatusRequest{StopID: testStopID, Limit: 5, OIDs: []string{workflowTestOID(1), workflowTestOID(2), workflowTestOID(3), workflowTestOID(4), workflowTestOID(9)}}
 		page := asDict(t, first)
 		_, err := (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
 		require.NoError(t, err)
@@ -450,6 +452,24 @@ func TestWorkflowFleetStopStatus(t *testing.T) {
 		_, err = (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetStopStatus(t.Context(), ask)
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
 	}
+
+	// Of the orgs of a group, one page has at most as many as the limit.
+	over := asDict(t, first)
+	over["not_stopped"], over["asked"] = 4, 9
+	for limit, code := range map[int]string{5: "invalid_response", 6: ""} {
+		_, err := (&testFleetGateway{replies: []any{over}}).org(t).WorkflowFleetStopStatus(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, GroupID: testGroupID, Limit: limit})
+		require.Equal(t, code, WorkflowErrorCode(err))
+	}
+
+	// A walk that is not about all of the orgs is no all-clear.
+	empty := WorkflowFleetStopStatusPage{Items: []WorkflowFleetStopStatus{}, Unknown: []WorkflowFleetUnknownOrg{}}
+	short := &testFleetGateway{replies: []any{first, empty, empty}}
+	pages := 0
+	count := func(*WorkflowFleetStopStatusPage) error { pages++; return nil }
+	require.ErrorIs(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, count), ErrWorkflowIncomplete)
+	require.Equal(t, 2, pages)
+	require.NoError(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID, Cursor: "c1"}, 5, count))
+	require.ErrorIs(t, short.org(t).WorkflowFleetStopStatusPages(t.Context(), WorkflowFleetStopStatusRequest{StopID: testStopID}, 5, nil), ErrWorkflowRequest)
 }
 
 // With a user API key a fleet call has a token for all orgs, which cannot carry
@@ -517,11 +537,11 @@ func TestWorkflowFleetPermissionLimits(t *testing.T) {
 // A list never reads as an all-clear for orgs that nobody asked: the first page
 // says how many there are.
 func TestWorkflowFleetReach(t *testing.T) {
-	oids := []string{workflowTestOID(1), workflowTestOID(2)}
+	oids, group := []string{workflowTestOID(1), workflowTestOID(2)}, ""
 	calls := map[string]func(reply any) (WorkflowFleetReach, error){
 		"attention": func(reply any) (r WorkflowFleetReach, err error) {
 			g := &testFleetGateway{replies: []any{reply, testAttentionPage(false, "")}}
-			err = g.org(t).WorkflowFleetAttentionPages(t.Context(), WorkflowFleetAttentionRequest{OIDs: oids}, 5, func(p *WorkflowFleetAttentionPage) error {
+			err = g.org(t).WorkflowFleetAttentionPages(t.Context(), WorkflowFleetAttentionRequest{GroupID: group, OIDs: oids}, 5, func(p *WorkflowFleetAttentionPage) error {
 				if p.Totals != nil {
 					r = p.WorkflowFleetReach
 				}
@@ -530,14 +550,14 @@ func TestWorkflowFleetReach(t *testing.T) {
 			return r, err
 		},
 		"activations": func(reply any) (WorkflowFleetReach, error) {
-			p, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{OIDs: oids})
+			p, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{GroupID: group, OIDs: oids})
 			if err != nil {
 				return WorkflowFleetReach{}, err
 			}
 			return p.WorkflowFleetReach, nil
 		},
 		"stop-changes": func(reply any) (WorkflowFleetReach, error) {
-			p, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetStopChanges(t.Context(), WorkflowFleetStopChangesRequest{StopID: testStopID, OIDs: oids})
+			p, err := (&testFleetGateway{replies: []any{reply}}).org(t).WorkflowFleetStopChanges(t.Context(), WorkflowFleetStopChangesRequest{StopID: testStopID, GroupID: group, OIDs: oids})
 			if err != nil {
 				return WorkflowFleetReach{}, err
 			}
@@ -561,10 +581,15 @@ func TestWorkflowFleetReach(t *testing.T) {
 		got, err := call(reply(Dict{"asked": 1, "not_allowed": one, "not_allowed_count": 1}))
 		require.NoError(t, err, name)
 		require.Equal(t, testReach(1, 1, one...), got, name)
-		// The list of them ends at some number.
+		// The list of them ends at some number. The orgs of a group are more than
+		// those that were named.
+		group = testGroupID
 		got, err = call(reply(Dict{"asked": 0, "not_allowed": one, "not_allowed_count": 1298}))
 		require.NoError(t, err, name)
 		require.Equal(t, testReach(0, 1298, one...), got, name)
+		_, err = call(reply(Dict{"asked": 1, "not_allowed_count": 0}))
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+		group = ""
 		got, err = call(reply(Dict{"asked": 2, "not_allowed_count": 0}))
 		require.NoError(t, err, name)
 		require.Equal(t, testReach(2, 0, []string{}...), got, name)
@@ -579,7 +604,7 @@ func TestWorkflowFleetReach(t *testing.T) {
 		require.Equal(t, WorkflowFleetReach{NotAllowed: one, NotAllowedCount: uint64(len(one))}, got, name)
 
 		for _, bad := range []Dict{
-			{"asked": -1}, {"asked": nil}, {"not_allowed_count": nil}, {"not_allowed_count": 0}, {"not_allowed": nil}, {"not_allowed": []string{}},
+			{"asked": -1}, {"asked": 0}, {"asked": 2}, {"asked": nil}, {"not_allowed_count": nil}, {"not_allowed_count": 0}, {"not_allowed": nil}, {"not_allowed": []string{}},
 			{"not_allowed": []string{"x"}}, {"not_allowed": []string{workflowTestOID(3)}}, {"not_allowed": []string{oids[1], oids[1]}, "not_allowed_count": 2},
 		} {
 			answer := reply(Dict{"asked": 1, "not_allowed": []string{oids[1]}, "not_allowed_count": 1})

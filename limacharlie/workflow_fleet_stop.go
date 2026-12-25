@@ -422,8 +422,8 @@ func workflowFleetOrgs(groupID string, asked []string, oids ...string) bool {
 }
 
 // workflowFleetResults reports whether an answer has the results of the orgs that
-// a request with this cursor is about: by org ID, and of explicit orgs without a
-// gap. An org without a result would look as if it was done there.
+// a request with this cursor is about: by org ID, and one for each org that was
+// named. An org without a result would look as if it was done there.
 func workflowFleetResults(groupID string, asked, oids []string, sent, next string, limit int) bool {
 	if !workflowFleetNext(next, sent) || !workflowFleetOrgs(groupID, asked, oids...) || len(oids) > cmp.Or(limit, WorkflowFleetMaxLimit) {
 		return false
@@ -433,17 +433,21 @@ func workflowFleetResults(groupID string, asked, oids []string, sent, next strin
 			return false
 		}
 	}
-	if groupID != "" {
+	if len(asked) == 0 {
 		return true
 	}
 	if len(oids) == 0 {
 		return false
 	}
-	named := slices.Sorted(slices.Values(asked))
-	at := slices.Index(named, oids[0])
-	end := at + len(oids)
-	return at >= 0 && end <= len(named) && slices.Equal(named[at:end], oids) &&
-		(at == 0) == (sent == "") && (end == len(named)) == (next == "")
+	first, last := oids[0], oids[len(oids)-1]
+	for _, oid := range asked {
+		// Before the first row are those of an earlier page, and after the last one
+		// those of a later page.
+		if _, found := slices.BinarySearch(oids, oid); !found && (sent == "" || oid > first) && (next == "" || oid < last) {
+			return false
+		}
+	}
+	return groupID != "" || (sent == "" || slices.Min(asked) < first) && (next == "" || last < slices.Max(asked))
 }
 
 func workflowFleetNext(cursor, sent string) bool {
@@ -499,7 +503,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		oids, ok := workflowFleetUnknown(p.Unknown)
 		first := in.Cursor == ""
 		if !ok || !workflowFleetRows(answer["items"], "AttentionItem") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
-			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) ||
+			p.SinceMS == 0 || p.AsOfMS == 0 || !workflowFleetNext(p.Cursor, in.Cursor) ||
 			first && totals != nil && !workflowFleetHas(answer["totals"], totals...) ||
 			(first && len(counted) > 0 || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "AttentionCounts") {
 			return false
@@ -531,7 +535,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 		for _, row := range p.Incomplete {
 			oids = append(oids, row.OID)
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+		return p.accept(answer, in.GroupID, in.OIDs, oids)
 	})
 }
 
@@ -628,7 +632,6 @@ func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in Workfl
 		rows, isList := answer["items"].([]any)
 		first := in.Cursor == ""
 		if !ok || !isList || len(rows) > cmp.Or(in.Limit, WorkflowFleetMaxRows) || !workflowFleetNext(p.Cursor, in.Cursor) ||
-			!p.accept(answer) ||
 			first && (!workflowFleetHas(answer["totals"], "runs", "hosts_isolated", "changes", "at_least", "ending") || p.NotAllowed == nil) ||
 			(first || answer["orgs"] != nil) && !workflowFleetRows(answer["orgs"], "StopChangeCounts") {
 			return false
@@ -649,7 +652,7 @@ func (org *Organization) WorkflowFleetStopChanges(ctx context.Context, in Workfl
 		for _, row := range p.Orgs {
 			oids = append(oids, row.OID)
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+		return p.accept(answer, in.GroupID, in.OIDs, oids)
 	})
 }
 
@@ -667,7 +670,7 @@ func (org *Organization) WorkflowFleetStopStatus(ctx context.Context, in Workflo
 	return workflowFleetPost(ctx, org, "workflows_fleet_stop_status", "stops/status", body, false, func(p *WorkflowFleetStopStatusPage, answer wf.Object) bool {
 		oids, ok := workflowFleetUnknown(p.Unknown)
 		if !ok || !workflowFleetRows(answer["items"], "StopStatus") || !workflowFleetHas(answer, "not_stopped") ||
-			len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxLimit) || !workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) {
+			len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxLimit) || !workflowFleetNext(p.Cursor, in.Cursor) {
 			return false
 		}
 		for i, row := range p.Items {
@@ -687,7 +690,7 @@ func (org *Organization) WorkflowFleetStopStatus(ctx context.Context, in Workflo
 		if in.Cursor == "" && (p.Asked == nil || count > *p.Asked || p.Cursor == "" && count != *p.Asked) {
 			return false
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+		return p.accept(answer, in.GroupID, in.OIDs, oids)
 	})
 }
 
@@ -772,10 +775,26 @@ func (org *Organization) WorkflowFleetStopChangesPages(ctx context.Context, in W
 
 // WorkflowFleetStopStatusPages follows the cursor of WorkflowFleetStopStatus until
 // the last page, as WorkflowFleetAttentionPages does. Add up NotStopped and
-// Unknown over all pages.
+// Unknown over all pages. When the pages are not about as many orgs as the first
+// one says, some joined or left meanwhile and one may be missing: the call then
+// returns ErrWorkflowIncomplete after the last page. Start again.
 func (org *Organization) WorkflowFleetStopStatusPages(ctx context.Context, in WorkflowFleetStopStatusRequest, maxPages int, visit func(*WorkflowFleetStopStatusPage) error) error {
-	return workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopStatusPage, error) {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+	whole := in.Cursor == "" // the number of a walk that goes on from a cursor is not known
+	var asked *uint64
+	var count uint64
+	err := workflowFleetPages(ctx, maxPages, in.Cursor, func(cursor string) (*WorkflowFleetStopStatusPage, error) {
 		in.Cursor = cursor
 		return org.WorkflowFleetStopStatus(ctx, in)
-	}, func(p *WorkflowFleetStopStatusPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, visit)
+	}, func(p *WorkflowFleetStopStatusPage) (string, []WorkflowFleetUnknownOrg) { return p.Cursor, p.Unknown }, func(p *WorkflowFleetStopStatusPage) error {
+		asked = cmp.Or(asked, p.Asked)
+		count += uint64(len(p.Items)+len(p.Unknown)) + p.NotStopped
+		return visit(p)
+	})
+	if err == nil && whole && count != *asked {
+		return ErrWorkflowIncomplete
+	}
+	return err
 }

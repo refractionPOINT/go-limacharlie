@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"time"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -120,25 +121,37 @@ type WorkflowFleetReach struct {
 	NotAllowedCount uint64 `json:"not_allowed_count,omitempty"`
 }
 
-// accept checks the fields against the answer as it came: all of them or none.
-// An older service has only the NotAllowed of WorkflowFleetStopChanges, with
-// all orgs, so the number is set from it.
-func (r *WorkflowFleetReach) accept(answer wf.Object) bool {
+// accept checks the fields against the answer as it came, all of them or none,
+// and against the request: asked are the orgs that it names, and oids those that
+// the rows of the page are about. An older service has only the NotAllowed of
+// WorkflowFleetStopChanges, with all orgs, so the number is set from it.
+func (r *WorkflowFleetReach) accept(answer wf.Object, groupID string, asked, oids []string) bool {
+	if !workflowFleetOrgs(groupID, asked, oids...) || !workflowFleetOrgs(groupID, asked, r.NotAllowed...) {
+		return false
+	}
 	seen := make(map[string]bool, len(r.NotAllowed))
 	for _, oid := range r.NotAllowed {
-		if !ValidWorkflowOID(oid) || seen[oid] {
+		if seen[oid] {
 			return false
 		}
 		seen[oid] = true
 	}
-	_, asked := answer["asked"]
-	_, counted := answer["not_allowed_count"]
-	if !asked && !counted {
+	if slices.ContainsFunc(oids, func(oid string) bool { return seen[oid] }) {
+		return false
+	}
+	_, hasAsked := answer["asked"]
+	_, hasCount := answer["not_allowed_count"]
+	if !hasAsked && !hasCount {
 		r.NotAllowedCount = uint64(len(r.NotAllowed))
 		return true
 	}
-	return workflowFleetHas(answer, "asked", "not_allowed", "not_allowed_count") &&
-		uint64(len(r.NotAllowed)) <= r.NotAllowedCount && (len(r.NotAllowed) > 0 || r.NotAllowedCount == 0)
+	if !workflowFleetHas(answer, "asked", "not_allowed", "not_allowed_count") ||
+		uint64(len(r.NotAllowed)) > r.NotAllowedCount || len(r.NotAllowed) == 0 && r.NotAllowedCount > 0 {
+		return false
+	}
+	// An org that was named is asked or refused, whether it exists or not.
+	named, count := uint64(len(asked)), *r.Asked+r.NotAllowedCount
+	return named == 0 || count == named || groupID != "" && count > named
 }
 
 // WorkflowFleetPage is one page of fleet status, sorted by org then workflow.
@@ -224,12 +237,19 @@ func (org *Organization) WorkflowFleetActivations(ctx context.Context, in Workfl
 	unknown, err := workflowReplyDecodeUnknown(raw, &page)
 	parsed, _ := wf.Parse(raw)
 	answer, _ := parsed.(wf.Object)
-	if err != nil || page.Items == nil || !page.valid(in) || !page.accept(answer) ||
-		!workflowFleetOrgs(in.GroupID, in.OIDs, page.NotAllowed...) {
+	if err != nil || page.Items == nil || !page.valid(in) || !page.accept(answer, in.GroupID, in.OIDs, page.oids()) {
 		return nil, &WorkflowError{Code: "invalid_response", Status: 200}
 	}
 	workflowAnswered(ctx, "workflows_fleet", raw, unknown)
 	return &page, nil
+}
+
+func (p WorkflowFleetPage) oids() []string {
+	oids := make([]string, len(p.Items))
+	for i, item := range p.Items {
+		oids[i] = item.OID
+	}
+	return slices.Compact(oids)
 }
 
 // valid binds a page to its request: sorted unique items of valid orgs in

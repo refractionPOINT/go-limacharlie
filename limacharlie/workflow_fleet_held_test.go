@@ -60,6 +60,8 @@ func TestWorkflowFleetHeldActions(t *testing.T) {
 		"no hold":          func(d Dict) { delete(item(d), "restore_hold") },
 		"no revision":      func(d Dict) { delete(item(d), "job_revision") },
 		"another org":      func(d Dict) { d["not_allowed"] = []string{workflowTestOID(8)} },
+		"a refused one":    func(d Dict) { d["not_allowed"] = []string{workflowTestOID(3)} },
+		"too few asked":    func(d Dict) { d["asked"] = 1 },
 		"no not_allowed":   func(d Dict) { delete(d, "not_allowed") },
 		"no totals":        func(d Dict) { delete(d, "totals") },
 		"other totals":     func(d Dict) { d["totals"].(map[string]any)["actions"] = 4 },
@@ -188,6 +190,25 @@ func TestWorkflowFleetResultsHaveNoGap(t *testing.T) {
 			require.True(t, refusal.Unknown, name)
 		}
 		require.Equal(t, orgs(3, 1, 2), asked)
+	}
+
+	// An org that is named beside a group has a result too.
+	for name, c := range map[string]struct {
+		rows       []string
+		sent, next string
+		ok         bool
+	}{
+		"there": {rows: orgs(1, 3), ok: true}, "on a later page": {rows: orgs(1, 2), next: "c1", ok: true}, "on an earlier page": {rows: orgs(4), sent: "c1", ok: true},
+		"missing": {rows: orgs(1, 2)}, "skipped": {rows: orgs(1, 4), next: "c1"}, "none": {},
+	} {
+		page := WorkflowFleetStopPage{StopID: testStopID, Cursor: c.next, Results: []WorkflowFleetStopResult{}}
+		for _, oid := range c.rows {
+			page.Results = append(page.Results, WorkflowFleetStopResult{FleetStopResult: wf.FleetStopResult{OID: oid, Result: "stopped"}})
+		}
+		_, err := (&testFleetGateway{replies: []any{page}}).org(t).WorkflowFleetStop(t.Context(), WorkflowFleetStopRequest{
+			StopID: testStopID, Target: WorkflowFleetTarget{Everything: true}, Reason: "r", GroupID: testGroupID, OIDs: orgs(3), Cursor: c.sent,
+		})
+		require.Equal(t, c.ok, err == nil, name)
 	}
 }
 

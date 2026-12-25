@@ -27,7 +27,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 These need the next workflow service. With an older one the new fields are empty.
 
-- `WorkflowFleetStopStatus` and `WorkflowFleetStopStatusPages` say where one stop holds or was lifted, and who made and lifted it, when and why. `Workflow`, `PackageSHA256` and `ViaChild` of `Stop` say what is stopped, also when it is a child workflow.
+- `WorkflowFleetStopStatus` and `WorkflowFleetStopStatusPages` say where one stop holds or was lifted, and who made and lifted it, when and why. `Workflow`, `PackageSHA256` and `ViaChild` of `Stop` say what is stopped, also when it is a child workflow. The second one returns `ErrWorkflowIncomplete` when its pages are not about all organizations that the first page counted.
 - A region starts only so many runs a minute. `StartsHeldLastHour` and `StartsDroppedLastHour` of `Health` say how many starts waited for that or were dropped, and `NotBeforeMS` of a `Run` when a run that was accepted for later begins. The event `workflow_starts_late` then has the reason `start_pace`.
 - A request that is refused with the reason `CAPACITY_BUSY` did nothing: send it again after `RetryAfterMS`, with the same idempotency key.
 - `SlowHandoffsLastHour` of `Health` counts the steps that waited because the service was slow to send their request, and `MonitorWarnings` names the channels of the `monitor` that can deliver no message.

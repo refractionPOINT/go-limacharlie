@@ -168,7 +168,7 @@ func (org *Organization) WorkflowFleetHeldActions(ctx context.Context, in Workfl
 		oids, ok := workflowFleetUnknown(p.Unknown)
 		first := in.Cursor == ""
 		if !ok || !workflowFleetRows(answer["items"], "HeldAction") || len(p.Items) > cmp.Or(in.Limit, WorkflowFleetMaxRows) ||
-			!workflowFleetNext(p.Cursor, in.Cursor) || !p.accept(answer) ||
+			!workflowFleetNext(p.Cursor, in.Cursor) ||
 			first && (!workflowFleetHas(answer["totals"], "actions", "hosts_isolated", "asks_approval", "at_least") || p.NotAllowed == nil) ||
 			(first || answer["orgs"] != nil) && !workflowHeldOrgs(answer["orgs"]) || first && !p.addsUp() {
 			return false
@@ -189,7 +189,7 @@ func (org *Organization) WorkflowFleetHeldActions(ctx context.Context, in Workfl
 		for _, row := range p.Orgs {
 			oids = append(oids, row.OID)
 		}
-		return workflowFleetOrgs(in.GroupID, in.OIDs, append(oids, p.NotAllowed...)...)
+		return p.accept(answer, in.GroupID, in.OIDs, oids)
 	})
 }
 
