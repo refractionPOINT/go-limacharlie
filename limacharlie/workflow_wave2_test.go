@@ -1709,6 +1709,54 @@ func TestWorkflowUsageBySourceRefusesPagesThatDisagree(t *testing.T) {
 	}
 }
 
+// The numbers that are counted by day must agree between the pages as well.
+func TestWorkflowUsageBySourceWithTheNumbersByDay(t *testing.T) {
+	byDay := func(cursor string, first int, python string) wf.Usage {
+		u := usagePage(cursor, first, 2)
+		u.RunsStarted, u.StepsByKind = "3", map[string]string{"python": python, "later_kind": "1"}
+		return u
+	}
+	for python, code := range map[string]string{"4": "", "5": "invalid_response"} {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			raw, _ := io.ReadAll(r.Body)
+			if bytes.Contains(raw, []byte("cursor")) {
+				return workflowResponse(200, byDay("", 3, python))
+			}
+			return workflowResponse(200, byDay("c1", 1, "4"))
+		})
+		usage, err := org.WorkflowUsageBySource(t.Context(), "2026-12", "")
+		require.Equal(t, code, WorkflowErrorCode(err))
+		if code == "" {
+			require.Len(t, usage.Sources, 4)
+			require.Equal(t, map[string]string{"python": "4", "later_kind": "1"}, usage.StepsByKind)
+		}
+	}
+}
+
+func TestWorkflowUsageOfAMonthOrADay(t *testing.T) {
+	var sent []string
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		sent = append(sent, string(raw))
+		return workflowResponse(200, usagePage("", 1, 0))
+	})
+	for _, period := range []string{"2026-12", "2026-12-25", "2028-02-29"} {
+		_, err := org.WorkflowRunUsage(t.Context(), wf.RunUsageRequest{Period: period})
+		require.NoError(t, err)
+		require.JSONEq(t, `{"period":"`+period+`"}`, sent[len(sent)-1])
+	}
+	require.Len(t, sent, 3)
+	for _, period := range []string{"2026-13", "2026-12-32", "2026-02-29", "2026-12-5", "2026", "20261225", "2026-12-25T00"} {
+		_, err := org.WorkflowRunUsage(t.Context(), wf.RunUsageRequest{Period: period})
+		require.ErrorIs(t, err, ErrWorkflowRequest, period)
+	}
+	_, err := org.WorkflowUsageBySource(t.Context(), "2026-12-25", "")
+	require.ErrorIs(t, err, ErrWorkflowRequest)
+	_, err = org.WorkflowGetRunBudget(t.Context(), wf.GetRunBudgetRequest{Period: "2026-12-25"})
+	require.ErrorIs(t, err, ErrWorkflowRequest)
+	require.Len(t, sent, 3)
+}
+
 func TestWorkflowUsageRequestAndPage(t *testing.T) {
 	sent := 0
 	var answer wf.Usage
