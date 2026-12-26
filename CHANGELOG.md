@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Fixed: `firehose` accepts every port
+
+- The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.
+
 ### Workflows: runs are kept for 30 days, and usage of one day
 
 - The Workflows service keeps a run for 30 days after its end, and not for 90. So `SinceMS` of `WorkflowFleetAttention` finds no failed run from before that, `WorkflowObserveRuns` takes a window of at most 30 days, and `By` and `Reason` of a stop are empty from 30 days after its lift on. The history keeps an event for 60 days. `RetentionSeconds` of `CapturePolicy` is at most 2592000 (30 days), as before.
