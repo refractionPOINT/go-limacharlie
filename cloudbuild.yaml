@@ -20,8 +20,8 @@ steps:
 # The step above tests only the root SDK package (`go test .`). This step runs
 # the offline unit tests of the subpackages (the portable Workflows contract
 # vectors in limacharlie/workflow), runs the offline Workflows and Hive batch
-# tests with the race detector, and checks that the firehose module, which
-# builds against ../limacharlie through a replace directive, still compiles.
+# tests with the race detector, and builds and tests the firehose module, which
+# uses ../limacharlie through a replace directive.
 # No credentials. waitFor '-' runs it alongside the integration tests, so the
 # step above starts exactly as before.
 - name: 'golang'
@@ -34,7 +34,7 @@ steps:
       set -euo pipefail
       cd limacharlie && go test ./workflow/... -v
       go test -race . -run 'Workflow|TestHiveBatch'
-      cd ../firehose && go build ./...
+      cd ../firehose && go build ./... && go test ./...
 availableSecrets:
   secretManager:
   - versionName: projects/${PROJECT_ID}/secrets/GO_LIMACHARLIE_TEST_KEY/versions/latest

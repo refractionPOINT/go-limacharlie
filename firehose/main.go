@@ -40,8 +40,9 @@ func validateUUID(s []string) error {
 	return err
 }
 
-func parsePort(s string) (int64, error) {
-	return strconv.ParseInt(s, 10, 16)
+func parsePort(s string) (uint16, error) {
+	port, err := strconv.ParseUint(s, 10, 16)
+	return uint16(port), err
 }
 
 func validateIPPort(s []string) error {
@@ -64,7 +65,7 @@ func getIPPort(s string) (net.IP, uint16) {
 	arrArgListenOn := strings.Split(s, ":")
 	listenOnIP := net.ParseIP(arrArgListenOn[0])
 	listenOnPort, _ := parsePort(arrArgListenOn[1])
-	return listenOnIP, uint16(listenOnPort)
+	return listenOnIP, listenOnPort
 }
 
 // FirehoseCLIOptions holds all options entered at the CLI
