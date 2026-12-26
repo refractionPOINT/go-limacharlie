@@ -657,7 +657,11 @@ func workflowRequestOK(oid string, m wf.Object, in any) bool {
 		return false
 	}
 	if s, ok := m["period"].(string); ok && !workflowMonth.MatchString(s) {
-		return false
+		// Usage is also counted by day. A budget and a split by source are for a month.
+		usage, day := in.(wf.RunUsageRequest)
+		if _, err := time.Parse(time.DateOnly, s); !day || usage.By != "" || err != nil {
+			return false
+		}
 	}
 	if s, ok := m["cursor"].(string); ok && !workflowText(s, 4096) {
 		return false

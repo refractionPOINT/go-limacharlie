@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: runs are kept for 30 days, and usage of one day
+
+- The Workflows service keeps a run for 30 days after its end, and not for 90. So `SinceMS` of `WorkflowFleetAttention` finds no failed run from before that, `WorkflowObserveRuns` takes a window of at most 30 days, and `By` and `Reason` of a stop are empty from 30 days after its lift on. The history keeps an event for 60 days. `RetentionSeconds` of `CapturePolicy` is at most 2592000 (30 days), as before.
+- `WorkflowRunUsage` takes one UTC day as its `Period` too (`2026-12-25`). Before, only a month was accepted. A day has no split by source, and a budget is still for a month.
+- `Usage` has new fields, which are empty when the service does not count them yet: `RunsStarted`, `StartedByTrigger`, `PythonSteps`, `PythonMS`, `PythonMSAtLeast10S`, `StepsByKind`, `RunsByPythonTime`, `RunsBySteps` and `KeptBytes`.
+
 ### Changed: a page of historic records has 60 seconds, once
 
 - `HistoricalDetectionsLimited`, `HistoricEventsLimited` and `AuditLogsLimited` wait up to 60 seconds for a page, and do not request it again after that time-out. A shorter deadline or a cancellation of the `ctx` you pass still ends the call first. They waited 30 seconds and requested the page up to four times. The API searches events and audit logs for up to 50 seconds without a match before it gives up, so a slow search ended after 2 minutes with a bare time-out, and the error of the API that says why was never seen. Other failures are retried as before. `HistoricalDetections`, `GetHistoricEvents` and `GetAuditLogs` do not change.
@@ -26,7 +32,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `DefaultCatalog` is the catalog of generation 6. `cases.merge@2` takes the version that the workflow read of each case (`CaseMergeInput2`), and `adapter.enable@3` and `adapter.disable@3` the `Version` that the new read `adapter.get@1` gives (`AdapterSwitchInput`, `AdapterView`), which needs the permission `cloudsensor.get.mtd`. When the object has another one by then, nothing is changed. `mail.quarantine_copies@2` refuses when the message that the workflow decided on changed.
 - **The earlier versions of these operations are gone from the catalog, and their types from the package**: `adapter.enable@1`, `@2`, `adapter.disable@1`, `@2`, `cases.merge@1` (`CaseMergeInput`), `cases.note@1`, `cases.note_receipt@1` (`CaseNoteLookupResult`), `cases.receipt@1` (`CaseLookupResult`), `cases.update@1` (`CaseUpdateInput`), `event.around@1` (`EventAroundInput`, `EventWindow`), `mail.message@1` (`MailMessage`), `mail.quarantine@1`, `mail.quarantine_copies@1`, `sensor.get@1` (`SensorInput`, `SensorOutput`) and `sensor.list@1` (`SensorPage`).
 - `FilledHeaders` of `HttpEndpoint` names the headers whose value the run fills. `HostReadable` and `TokenHostReadable` are an international host name in its own letters: show it beside the `xn--` form, never instead of it.
-- `By` and `Reason` of `Stop` can be empty: who stopped a workflow and why is kept for 90 days after the stop was lifted.
+- `By` and `Reason` of `Stop` can be empty: who stopped a workflow and why is kept for 30 days after the stop was lifted.
 
 ### Workflows: who stopped a workflow, and what waits or is lost
 

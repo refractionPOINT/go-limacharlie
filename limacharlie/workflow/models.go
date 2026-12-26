@@ -2055,16 +2055,25 @@ type SourceUsage struct {
 	EventCount string `json:"event_count"`
 }
 type Usage struct {
-	RunCount      string        `json:"run_count"`
-	ProviderCalls string        `json:"provider_calls"`
-	CPUMS         string        `json:"cpu_ms"`
-	MemoryMibMS   string        `json:"memory_mib_ms"`
-	StorageBytes  string        `json:"storage_bytes"`
-	EgressBytes   string        `json:"egress_bytes"`
-	AITokens      string        `json:"ai_tokens"`
-	CostMicros    string        `json:"cost_micros"`
-	Sources       []SourceUsage `json:"sources,omitempty"`
-	Cursor        string        `json:"cursor,omitempty"`
+	RunCount           string            `json:"run_count"`
+	ProviderCalls      string            `json:"provider_calls"`
+	CPUMS              string            `json:"cpu_ms"`
+	MemoryMibMS        string            `json:"memory_mib_ms"`
+	StorageBytes       string            `json:"storage_bytes"`
+	EgressBytes        string            `json:"egress_bytes"`
+	AITokens           string            `json:"ai_tokens"`
+	CostMicros         string            `json:"cost_micros"`
+	Sources            []SourceUsage     `json:"sources,omitempty"`
+	Cursor             string            `json:"cursor,omitempty"`
+	RunsStarted        string            `json:"runs_started,omitempty"`
+	StartedByTrigger   map[string]string `json:"started_by_trigger,omitempty"`
+	PythonSteps        string            `json:"python_steps,omitempty"`
+	PythonMS           string            `json:"python_ms,omitempty"`
+	PythonMSAtLeast10S string            `json:"python_ms_at_least_10s,omitempty"`
+	StepsByKind        map[string]string `json:"steps_by_kind,omitempty"`
+	RunsByPythonTime   map[string]string `json:"runs_by_python_time,omitempty"`
+	RunsBySteps        map[string]string `json:"runs_by_steps,omitempty"`
+	KeptBytes          string            `json:"kept_bytes,omitempty"`
 }
 type SharedRecord struct {
 	Key         string `json:"key"`

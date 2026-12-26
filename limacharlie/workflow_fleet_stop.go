@@ -49,8 +49,9 @@ type WorkflowFleetAttentionRequest struct {
 	Kinds []string `json:"kinds,omitempty"`
 	// Workflow keeps only this workflow.
 	Workflow string `json:"workflow,omitempty"`
-	// SinceMS is since when to list failed runs; 0 is the last 24 hours. What
-	// waits or is unclear is listed however old it is.
+	// SinceMS is since when to list failed runs; 0 is the last 24 hours. A run
+	// is kept for 30 days after its end. What waits or is unclear is listed
+	// however old it is.
 	SinceMS uint64 `json:"since_ms,omitempty"`
 	// Order is empty or WorkflowFleetNewest for the newest first, or
 	// WorkflowFleetEndsFirst for the wait that ends first, only with the kind
@@ -290,7 +291,7 @@ type WorkflowFleetStopStatusRequest struct {
 // WorkflowFleetStopStatus is an org that has the stop. State is "stopped" or
 // "lifted", and Lifted is there with the second. Stop.StopID is another one than
 // was asked for where an earlier stop of the same target held already: only
-// that ID lifts it. By and Reason are empty from 90 days after the lift on. With
+// that ID lifts it. By and Reason are empty from 30 days after the lift on. With
 // Ending the stop is still ending runs: ask again.
 type WorkflowFleetStopStatus struct {
 	Name string `json:"name,omitempty"`

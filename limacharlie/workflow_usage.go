@@ -2,6 +2,7 @@ package limacharlie
 
 import (
 	"context"
+	"reflect"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
 )
@@ -38,7 +39,8 @@ func workflowUsagePage(p *wf.Usage, request wf.Object) bool {
 // come from the same snapshot, so the totals and the sources always agree.
 // An error returns no usage, never a partial list. Use
 // WorkflowRunUsagePages to handle the sources one page at a time: a request by
-// source without a Limit asks for pages of 100. Requires workflow_policy.get.
+// source without a Limit asks for pages of 100. For one UTC day ("YYYY-MM-DD"),
+// which has no split by source, use WorkflowRunUsage. Requires workflow_policy.get.
 func (org *Organization) WorkflowUsageBySource(ctx context.Context, period, workflow string) (*wf.Usage, error) {
 	var out *wf.Usage
 	in := wf.RunUsageRequest{Period: period, Workflow: workflow, By: "source"}
@@ -66,8 +68,7 @@ func workflowUsageFollows(usage, next *wf.Usage) bool {
 	if n := len(usage.Sources); n > 0 && len(next.Sources) > 0 && usage.Sources[n-1].SourceOID >= next.Sources[0].SourceOID {
 		return false
 	}
-	return usage.RunCount == next.RunCount && usage.ProviderCalls == next.ProviderCalls &&
-		usage.CPUMS == next.CPUMS && usage.MemoryMibMS == next.MemoryMibMS &&
-		usage.StorageBytes == next.StorageBytes && usage.EgressBytes == next.EgressBytes &&
-		usage.AITokens == next.AITokens && usage.CostMicros == next.CostMicros
+	a, b := *usage, *next
+	a.Sources, a.Cursor, b.Sources, b.Cursor = nil, "", nil, ""
+	return reflect.DeepEqual(a, b)
 }
