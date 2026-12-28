@@ -26,6 +26,7 @@ These need the next workflow service. With an older one the new fields are empty
 - `ACLScopes` of `Run` and `QueueEntry` are the access scopes (`acl:`) that the content of a run is under. `ContentWithheld` of `Run` says why you do not see that content, and `Withheld` of `QueuePage` how many entries of the page are left out for it. A refusal for it has the reason `ACL_CONTENT_RESTRICTED`.
 - `LateStartsLastHour` and `LostStartsLastHour` of `Health` count the starts of D&R rules that ran late, and those that never ran. `LastLateStartMS` and `LastLostStartMS` say when the last one was.
 - `ConnectionProblems` of `Health`, `FleetActivation` and `WorkflowFleetActivation` says that connections of a workflow cannot sign in: how many (`Count`), and the first of their codes (`Code`: `credential_incomplete` or `token_refused`, and others may come). `State` and `Alerts` stay as they are. In `Health` it needs `workflow_policy.get`. For many organizations it comes with `WorkflowFleetRequest.Health`.
+- `WorkflowGetAuthoringCatalog` takes a `Generation`: `newest`, or the ID of a generation of the toolchain. The answer is then for that one, and its `Generations` lists all that the region builds with, the newest first. The ID is the SHA-256 of the canonical JSON of the `catalog`, `compiler` and `runtime` of a lock. A generation that the region does not build with is refused with the reason `UNSUPPORTED_VERSION`, and an older service refuses the field (`Status` 400).
 
 ### Workflows: runs are kept for 30 days, and usage of one day
 

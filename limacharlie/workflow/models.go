@@ -1122,12 +1122,20 @@ type Starter struct {
 	Prerequisites []string          `json:"prerequisites,omitempty"`
 	Files         map[string][]byte `json:"files"`
 }
+type ServedGeneration struct {
+	ID       string  `json:"id"`
+	Epoch    uint64  `json:"epoch"`
+	Runtime  Runtime `json:"runtime"`
+	Compiler Tool    `json:"compiler"`
+	Catalog  Blob    `json:"catalog"`
+}
 type AuthoringCatalog struct {
-	Runtime  Runtime         `json:"runtime"`
-	Compiler Tool            `json:"compiler"`
-	Catalog  Blob            `json:"catalog"`
-	Adapters map[string]Tool `json:"adapters"`
-	Starters []Starter       `json:"starters"`
+	Runtime     Runtime            `json:"runtime"`
+	Compiler    Tool               `json:"compiler"`
+	Catalog     Blob               `json:"catalog"`
+	Adapters    map[string]Tool    `json:"adapters"`
+	Starters    []Starter          `json:"starters"`
+	Generations []ServedGeneration `json:"generations,omitempty"`
 }
 type Issue struct {
 	Code    string `json:"code"`
@@ -2696,6 +2704,7 @@ type CompileProjectRequest struct {
 	IdempotencyKey   string `json:"idempotency_key"`
 }
 type GetAuthoringCatalogRequest struct {
+	Generation string `json:"generation,omitempty"`
 }
 type GetBuildRequest struct {
 	BuildID string `json:"build_id"`
