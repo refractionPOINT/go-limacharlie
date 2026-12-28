@@ -110,6 +110,24 @@ type WorkflowSharedConnection struct {
 	// ClientAuth says where an oauth2 connection sends the client's ID and
 	// secret: WorkflowClientAuthBody, the default, or WorkflowClientAuthBasic.
 	ClientAuth string `json:"client_auth,omitempty"`
+	// Region and Service are those that the requests of an aws connection are
+	// signed for, such as eu-west-1 and ec2. Required for aws and refused for any
+	// other kind, as are RoleArn and ExternalID.
+	Region  string `json:"region,omitempty"`
+	Service string `json:"service,omitempty"`
+	// RoleArn is a role that the key of an aws connection takes on, and ExternalID
+	// what that role asks for. The policy's http_hosts must also list the host of
+	// STS in the region. Optional.
+	RoleArn    string `json:"role_arn,omitempty"`
+	ExternalID string `json:"external_id,omitempty"`
+	// Subject is the user of Google Workspace that a google_service_account
+	// connection acts as (domain-wide delegation). Such a connection needs Scope.
+	// Optional.
+	Subject string `json:"subject,omitempty"`
+	// Reads are the searches that http.query@1 may send as a POST through this
+	// connection, without an approval and more than once: 1 to 64. The service
+	// refuses an entry that is not surely a read. Optional.
+	Reads []wf.DeclaredRead `json:"reads,omitempty"`
 }
 
 // WorkflowLibraryItem is a workflow_library record.
@@ -157,6 +175,9 @@ type WorkflowSharedRecord[T any] struct {
 
 // encoding/json also accepts case-folded aliases, including Unicode ones.
 func workflowExactJSON(v any, typ reflect.Type) bool {
+	if typ.Kind() == reflect.Interface {
+		return true // any JSON value, such as a member of fixed in a DeclaredRead
+	}
 	if v == nil {
 		return false
 	}
@@ -301,12 +322,22 @@ func workflowDataJSON(d Dict) ([]byte, error) {
 
 // ValidateWorkflowSharedConnection checks a workflow_connection record
 // locally: the same host, kind, header and token URL rules as a policy
-// connection, secret references only, and what an oauth2 connection asks its
-// token service for. A policy that uses it must also list its host (and token
-// URL host) in http_hosts.
+// connection, secret references only, what an oauth2 connection asks its
+// token service for, and the form of what an aws or google_service_account
+// connection and an entry of Reads need. The service has more rules for these
+// three, with tables of the hosts and calls of both clouds. A policy that uses
+// it must also list its host (and token URL host) in http_hosts.
 func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
-	if err := c.WorkflowConnection.validate("connection", nil); err != nil {
+	if err := c.validateCloud(); err != nil {
 		return err
+	}
+	if err := c.validateReads(); err != nil {
+		return err
+	}
+	if !c.cloud() {
+		if err := c.WorkflowConnection.validate("connection", nil); err != nil {
+			return err
+		}
 	}
 	if c.TestSecret != "" {
 		if c.TestSecret == c.Secret {
@@ -328,6 +359,100 @@ func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 	return c.validateTokenRequest()
 }
 
+var (
+	workflowAWSRegionRe     = regexp.MustCompile(`^[a-z]{2,4}(-[a-z]+)+-[0-9]+$`)
+	workflowAWSServiceRe    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	workflowAWSRoleRe       = regexp.MustCompile(`^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$`)
+	workflowAWSExternalIDRe = regexp.MustCompile(`^[A-Za-z0-9_+=,.@:/-]+$`)
+)
+
+// cloud reports whether the service signs the requests of this connection.
+func (c WorkflowSharedConnection) cloud() bool {
+	return c.Kind == WorkflowConnectionAWS || c.Kind == WorkflowConnectionGoogle
+}
+
+// validateCloud checks the form of a connection to AWS or Google Cloud, and that no
+// other one has a field of these. No message repeats a value: people paste a key into
+// the wrong field.
+func (c WorkflowSharedConnection) validateCloud() error {
+	aws, google := c.Kind == WorkflowConnectionAWS, c.Kind == WorkflowConnectionGoogle
+	for _, f := range []struct {
+		name, value string
+		allowed     bool
+	}{
+		{"region", c.Region, aws},
+		{"service", c.Service, aws},
+		{"role_arn", c.RoleArn, aws},
+		{"external_id", c.ExternalID, aws},
+		{"subject", c.Subject, google},
+		{"header", c.Header, !c.cloud()},
+		{"token_url", c.TokenURL, !c.cloud()},
+		{"client_auth", c.ClientAuth, !c.cloud()},
+		{"scope", c.Scope, !aws},
+		{"idempotency_header", c.IdempotencyHeader, !aws},
+	} {
+		if f.value != "" && !f.allowed {
+			return fmt.Errorf("connection.%s is not for this kind of connection", f.name)
+		}
+	}
+	if !c.cloud() {
+		return nil
+	}
+	if len(c.TokenParams) != 0 {
+		return errors.New("connection.token_params is not for this kind of connection")
+	}
+	if !workflowPublicHost(c.Host) {
+		return errors.New("connection.host must be a public host name (lowercase, no IP, no port)")
+	}
+	if err := workflowSecretRef("connection.secret", c.Secret); err != nil {
+		return err
+	}
+	switch {
+	case google && (strings.TrimSpace(c.Scope) == "" || !workflowTokenText(c.Scope)):
+		return errors.New("connection.scope must say what the access token may do")
+	case google && c.Subject != "" && !workflowTokenText(c.Subject):
+		return errors.New("connection.subject must be the user that the service account acts as")
+	case google:
+		return nil
+	case !workflowAWSRegionRe.MatchString(c.Region):
+		return errors.New("connection.region must be the region that the requests are signed for, such as eu-west-1")
+	case !workflowAWSServiceRe.MatchString(c.Service):
+		return errors.New("connection.service must be the name that AWS signs with, such as ec2")
+	case c.RoleArn != "" && !workflowAWSRoleRe.MatchString(c.RoleArn):
+		return errors.New("connection.role_arn must be the ARN of a role, such as arn:aws:iam::123456789012:role/reader")
+	case c.ExternalID != "" && c.RoleArn == "":
+		return errors.New("connection.external_id is only for a connection with a role_arn")
+	case c.ExternalID != "" && (len(c.ExternalID) < 2 || len(c.ExternalID) > 1224 || !workflowAWSExternalIDRe.MatchString(c.ExternalID)):
+		return errors.New("connection.external_id must have 2 to 1224 letters, digits or _+=,.@:/-")
+	}
+	return nil
+}
+
+const workflowMaxReads = 64
+
+// validateReads checks the form of the entries by the contract. Whether one of them is
+// a read at all is for the service to say.
+func (c WorkflowSharedConnection) validateReads() error {
+	if len(c.Reads) > workflowMaxReads {
+		return fmt.Errorf("connection.reads must hold at most %d entries", workflowMaxReads)
+	}
+	names := map[string]bool{}
+	for i, read := range c.Reads {
+		raw, err := wf.Canonical(read)
+		if err == nil {
+			err = wf.Validate("DeclaredRead", raw)
+		}
+		if err != nil {
+			return fmt.Errorf("connection.reads[%d]: %w", i, err)
+		}
+		if names[read.Name] {
+			return fmt.Errorf("connection.reads[%d].name is there twice", i)
+		}
+		names[read.Name] = true
+	}
+	return nil
+}
+
 const (
 	workflowMaxTokenParams     = 8
 	workflowMaxTokenFieldBytes = 1024
@@ -343,6 +468,9 @@ var (
 
 // validateTokenRequest checks what the token service of an oauth2 connection is asked for.
 func (c WorkflowSharedConnection) validateTokenRequest() error {
+	if c.cloud() {
+		return nil
+	}
 	if c.Kind != WorkflowConnectionOAuth2 {
 		if c.Scope != "" || len(c.TokenParams) != 0 || c.ClientAuth != "" {
 			return errors.New("connection.scope, token_params and client_auth are only for oauth2 connections")

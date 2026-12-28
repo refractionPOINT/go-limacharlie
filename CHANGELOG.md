@@ -12,6 +12,21 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.
 
+### Workflows: what a reviewer has to know, and connections to AWS and Google Cloud
+
+These need the next workflow service. With an older one the new fields are empty.
+
+- `WorkflowSharedConnection` has the kinds `WorkflowConnectionAWS` (with `Region`, `Service`, `RoleArn` and `ExternalID`) and `WorkflowConnectionGoogle` (with `Scope` and `Subject`). The service signs each request. Before, `WorkflowGetSharedConnection` failed for such a record.
+- `Reads` of `WorkflowSharedConnection` declares the searches that a workflow may send as a `POST` without an approval, with `http.query@1` (`HttpQueryInput`). `DeclaredRead` of an `HttpEndpoint` marks such a call for a reviewer.
+- After most changes of a connection, a Secret or an AI agent the service prepares a new release by itself. `Cause` of `ActivationStatus`, `ReviewTarget`, `Release` and the entries of the lists says which records changed and who changed them, and `ChangeRefusal` why a change was not taken over. Nobody in `Editors` can approve the release.
+- `ReviewTarget` also has `NewRecords`, `PolicySaves`, `Unreviewed`, `ApprovalTakenBack` and `ClearedStops`: what happened since the last approval, and who did it. `NeedsSave` there, in `ActivationStatus` and in `WorkflowFleetActivation` says that nobody can approve the release until somebody saves the policy again.
+- `ExpiresAtMS` of `ActivationStatus`, `Health`, `Release`, `ReviewTarget` and `WorkflowFleetActivation` is when the policy expires. Nothing starts from then on.
+- `LastReason` of `WorkflowFleetActivation`, and `Reason` of `RecentRun` and `AttentionItem`, say why a run ended as its state says.
+- `WithheldFields` of `HttpResponse` names the credentials in the answer of an outside service that a step did not get. `CredentialFields` of `HttpEndpoint` names those that a step asked for by name.
+- `CapturePolicy.Fields` and `InspectFields` of a policy take any field but a credential, and only the last name of a place counts, as in the service: `create.json.token.id`, `input.headers` and `input.session_id` are allowed now. The names of a credential end with `password`, `passwd`, `passphrase`, `secret`, `authorization`, `token`, `jwt`, `api_key`, `access_key`, `private_key` or `secret_key`, in any spelling. A page mark such as `next_page_token` is none.
+- `Checked` of `Probe` says what an "ok" of `WorkflowCheckConnection` stands on: `signed_in`, or `form_only` when nobody asked the service. `Code` can have a cause after a dot, such as `token_refused.invalid_client`: compare the part before the dot.
+- `Record` of `WorkflowError` is the record that `WorkflowGetActivationStatus` did not find.
+
 ### Workflows: an update that waits for its review, and a stop that works at the first press
 
 These need the next workflow service. With an older one the new fields are empty.

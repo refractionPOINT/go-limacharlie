@@ -90,7 +90,11 @@ type WorkflowError struct {
 	Message      string
 	Retryable    bool
 	RetryAfterMS uint64
-	Unknown      bool
+	// Record is the Hive record that WorkflowGetActivationStatus did not find: its
+	// Kind ("workflow" or "workflow_policy") and its Name. It is nil when you may
+	// not read the records of that kind.
+	Record  *wf.MissingRecord
+	Unknown bool
 	// UnknownFields are the paths of the fields in the refusal that this
 	// version does not know, such as "retry_hint". Never their values.
 	UnknownFields []string
@@ -229,6 +233,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.UnknownFields = unknown
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
+			e.Record = x.Record
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
 			// A code of a later service: the status says what it means here.

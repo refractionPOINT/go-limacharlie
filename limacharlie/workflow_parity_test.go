@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,7 +43,7 @@ func TestWorkflowPolicyParity(t *testing.T) {
 		`"monitor":{"failures":false}`, `"monitor":{"failures":true,"volume_per_hour":0}`, `"inspect_seconds":60`, `"inspect_fields":[]`,
 		`"capture":{"fields":["input.password"],"retention_seconds":60,"required":false}`,
 		`"capture":{"fields":["input.value","input.value"],"retention_seconds":60,"required":true}`,
-		`"inspect_fields":["input.headers"],"inspect_seconds":60`, `"inspect_fields":["input.00"],"inspect_seconds":60`,
+		`"inspect_fields":["input.token"],"inspect_seconds":60`, `"inspect_fields":["input.00"],"inspect_seconds":60`,
 		`"shared_connections":{"a":"A"}`, `"tables":{"foo":"admin"}`, `"dr_rules":["*"]`, `"http_hosts":["a.0xff"]`,
 		`"extensions":["bad"]`, `"extensions":["a/b","a/b"]`, `"private_actions":[]`, `"ai_agents":["a"]`, `"max_starts_per_hour":1000001`,
 		`"http_hosts":["example.test"],"connections":{"conn":{"host":"example.test","kind":"bearer","secret":"hive://secret/key"}},"shared_connections":{"conn":"other"}`,
@@ -77,14 +76,12 @@ var workflowCaptureCases []byte
 // The case file is the service's own, unchanged: what it says of a field, ParseWorkflowPolicy says too.
 func TestWorkflowPolicyCaptureFields(t *testing.T) {
 	var lists struct {
-		Accepted    []string `json:"accepted"`
-		Refused     []string `json:"refused"`
-		HiveRefused []string `json:"hive_refused"`
+		Accepted []string `json:"accepted"`
+		Refused  []string `json:"refused"`
 	}
 	require.NoError(t, json.Unmarshal(workflowCaptureCases, &lists))
 	require.NotEmpty(t, lists.Accepted)
 	require.NotEmpty(t, lists.Refused)
-	require.NotEmpty(t, lists.HiveRefused)
 	parse := func(fields ...string) error {
 		raw, err := json.Marshal(Dict{"version": 3, "package_sha256": oldArtifact, "profile": "default", "profile_sha256": newArtifact,
 			"capture": Dict{"fields": fields, "retention_seconds": 60, "required": false}})
@@ -100,7 +97,7 @@ func TestWorkflowPolicyCaptureFields(t *testing.T) {
 		require.NoError(t, parse(field), field)
 		require.Error(t, parse(field, field), "%s twice", field)
 	}
-	for _, field := range slices.Concat(lists.Refused, lists.HiveRefused) {
+	for _, field := range lists.Refused {
 		require.Error(t, parse(field), field)
 		require.Error(t, parse("input.name", field), field)
 	}
@@ -111,6 +108,31 @@ func TestWorkflowPolicyCaptureFields(t *testing.T) {
 	}
 	require.NoError(t, parse(many[:256]...))
 	require.Error(t, parse(many...))
+}
+
+//go:embed tests/workflow/withheld_fields.json
+var workflowWithheldCases []byte
+
+func TestWorkflowCredentialNames(t *testing.T) {
+	var cases struct {
+		Names struct{ Withheld, Kept []string } `json:"names"`
+	}
+	require.NoError(t, json.Unmarshal(workflowWithheldCases, &cases))
+	require.NotEmpty(t, cases.Names.Withheld)
+	require.NotEmpty(t, cases.Names.Kept)
+	for _, name := range cases.Names.Withheld {
+		require.True(t, workflowCredentialName(name), name)
+	}
+	for _, name := range cases.Names.Kept {
+		require.False(t, workflowCredentialName(name), name)
+	}
+	for path, ok := range map[string]bool{
+		"input.headers": true, "read.body.0.id": true, "input.token.id": true, "input.session_id": true, "input.next_page_token": true,
+		"input.token": false, "input.items.0.api_key": false, "input.tokens.0": false, "input.tokens.0.1": false, "input.01": false,
+		"0.name": false, "input": false, "input.webUrl": false,
+	} {
+		require.Equal(t, ok, workflowSelector(path), path)
+	}
 }
 
 func TestWorkflowPolicyControls(t *testing.T) {

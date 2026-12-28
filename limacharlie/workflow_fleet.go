@@ -91,6 +91,8 @@ type WorkflowFleetActivation struct {
 	// expired.
 	DisabledBecause string `json:"disabled_because,omitempty"`
 	ExpiredAtMS     uint64 `json:"expired_at_ms,omitempty"`
+	// ExpiresAtMS is when the policy will expire. Nothing starts from then on.
+	ExpiresAtMS uint64 `json:"expires_at_ms,omitempty"`
 	// Stop says that somebody stopped the workflow. State is then revoked, and
 	// only WorkflowFleetLift with its StopID brings the workflow back.
 	Stop *wf.Stop `json:"stop,omitempty"`
@@ -100,11 +102,15 @@ type WorkflowFleetActivation struct {
 	// Nil when nothing runs until the approval.
 	WaitingSinceMS uint64              `json:"waiting_since_ms,omitempty"`
 	Standing       *wf.StandingRelease `json:"standing,omitempty"`
-	// LastRunMS is when the last run was created, LastState its state and
-	// OpenAlerts how many alerts of the workflow are open. They come with
+	// NeedsSave says that nobody can approve the update until somebody saves the
+	// policy again.
+	NeedsSave bool `json:"needs_save,omitempty"`
+	// LastRunMS is when the last run was created, LastState its state, LastReason
+	// why it ended so, and OpenAlerts how many alerts of the workflow are open. They come with
 	// Health. Without the permission the item has HealthWithheld instead.
 	LastRunMS      uint64  `json:"last_run_ms,omitempty"`
 	LastState      string  `json:"last_state,omitempty"`
+	LastReason     string  `json:"last_reason,omitempty"`
 	OpenAlerts     *uint64 `json:"open_alerts,omitempty"`
 	HealthWithheld bool    `json:"health_withheld,omitempty"`
 	// ConnectionProblems says how many connections of the release that runs
@@ -306,7 +312,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.NeedsSave || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
 				return false
 			}
 			continue
@@ -317,6 +323,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
 			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
+			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
 			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") ||
 			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") {

@@ -40,6 +40,7 @@ type Read struct {
 	Projection []string `json:"projection"`
 	MaxCalls   uint64   `json:"max_calls"`
 	Paths      []string `json:"paths,omitempty"`
+	Entries    []string `json:"entries,omitempty"`
 }
 type Connection struct {
 	Adapter    string   `json:"adapter"`
@@ -818,12 +819,22 @@ type HttpSendInput struct {
 	Text    string                     `json:"text,omitempty"`
 	Form    map[string]json.RawMessage `json:"form,omitempty"`
 }
+type HttpQueryInput struct {
+	Read    string                     `json:"read"`
+	Params  map[string]string          `json:"params,omitempty"`
+	Query   map[string]string          `json:"query,omitempty"`
+	Headers map[string]string          `json:"headers,omitempty"`
+	Json    Object                     `json:"json,omitempty"`
+	Form    map[string]json.RawMessage `json:"form,omitempty"`
+}
 type HttpResponse struct {
-	Status      uint64          `json:"status"`
-	ContentType string          `json:"content_type,omitempty"`
-	Json        json.RawMessage `json:"json,omitempty"`
-	Text        string          `json:"text,omitempty"`
-	Omitted     string          `json:"omitted,omitempty"`
+	Status         uint64          `json:"status"`
+	ContentType    string          `json:"content_type,omitempty"`
+	Json           json.RawMessage `json:"json,omitempty"`
+	Text           string          `json:"text,omitempty"`
+	Omitted        string          `json:"omitted,omitempty"`
+	WithheldFields []string        `json:"withheld_fields,omitempty"`
+	WithheldMore   bool            `json:"withheld_more,omitempty"`
 }
 type AdapterRestartResult struct {
 	Name          string `json:"name"`
@@ -1085,13 +1096,18 @@ type Class struct {
 	MemoryMib      uint64 `json:"memory_mib"`
 	TimeoutSeconds uint64 `json:"timeout_seconds"`
 }
+type MissingRecord struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
 type Error struct {
-	ErrorCode    string `json:"error_code"`
-	ReasonCode   string `json:"reason_code,omitempty"`
-	Field        string `json:"field,omitempty"`
-	Message      string `json:"message,omitempty"`
-	Retryable    bool   `json:"retryable"`
-	RetryAfterMS uint64 `json:"retry_after_ms,omitempty"`
+	ErrorCode    string         `json:"error_code"`
+	ReasonCode   string         `json:"reason_code,omitempty"`
+	Field        string         `json:"field,omitempty"`
+	Message      string         `json:"message,omitempty"`
+	Retryable    bool           `json:"retryable"`
+	RetryAfterMS uint64         `json:"retry_after_ms,omitempty"`
+	Record       *MissingRecord `json:"record,omitempty"`
 }
 type Success struct {
 	OID       string          `json:"oid"`
@@ -1246,6 +1262,8 @@ type ReleaseSummary struct {
 	GrantChanges   *GrantChanges `json:"grant_changes,omitempty"`
 	Lift           string        `json:"lift,omitempty"`
 	BlockingChild  string        `json:"blocking_child,omitempty"`
+	Cause          *ReleaseCause `json:"cause,omitempty"`
+	NeedsSave      bool          `json:"needs_save,omitempty"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -1284,6 +1302,7 @@ type ReleaseDetails struct {
 	Gate           ReleaseGate     `json:"gate"`
 	Cursor         string          `json:"cursor,omitempty"`
 	About          *About          `json:"about,omitempty"`
+	Cause          *ReleaseCause   `json:"cause,omitempty"`
 	Asks           []AskDetail     `json:"asks,omitempty"`
 	AISteps        []AiStep        `json:"ai_steps,omitempty"`
 }
@@ -1299,31 +1318,139 @@ type HttpEndpoint struct {
 	TokenHostReadable string            `json:"token_host_readable,omitempty"`
 	Method            string            `json:"method"`
 	Path              string            `json:"path"`
+	Action            string            `json:"action,omitempty"`
+	RoleArn           string            `json:"role_arn,omitempty"`
+	Scope             string            `json:"scope,omitempty"`
+	Subject           string            `json:"subject,omitempty"`
 	Headers           map[string]string `json:"headers,omitempty"`
 	FilledHeaders     []string          `json:"filled_headers,omitempty"`
 	Query             []HttpQuery       `json:"query,omitempty"`
 	Activity          string            `json:"activity,omitempty"`
 	CodeChooses       []string          `json:"code_chooses,omitempty"`
+	CredentialFields  []string          `json:"credential_fields,omitempty"`
+	DeclaredRead      bool              `json:"declared_read,omitempty"`
+	Read              string            `json:"read,omitempty"`
+	ChangedBy         string            `json:"changed_by,omitempty"`
+	ChangedByLabel    string            `json:"changed_by_label,omitempty"`
+	ChangedMS         uint64            `json:"changed_ms,omitempty"`
+	Body              string            `json:"body,omitempty"`
+	Fixed             map[string]string `json:"fixed,omitempty"`
+	Sets              []string          `json:"sets,omitempty"`
+	PathUnclear       bool              `json:"path_unclear,omitempty"`
+}
+type ChangedField struct {
+	Field  string `json:"field"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
+type ChangedRecord struct {
+	Kind       string         `json:"kind"`
+	Name       string         `json:"name"`
+	Child      string         `json:"child,omitempty"`
+	Fields     []ChangedField `json:"fields"`
+	By         string         `json:"by,omitempty"`
+	ByLabel    string         `json:"by_label,omitempty"`
+	AtMS       uint64         `json:"at_ms,omitempty"`
+	LastWriter bool           `json:"last_writer,omitempty"`
+	Notes      []string       `json:"notes,omitempty"`
+}
+type RecordEditor struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	By      string `json:"by,omitempty"`
+	ByLabel string `json:"by_label,omitempty"`
+	AtMS    uint64 `json:"at_ms,omitempty"`
+	Yours   bool   `json:"yours,omitempty"`
+}
+type ReleaseCause struct {
+	ReplacedSHA256 string          `json:"replaced_sha256"`
+	SinceSHA256    string          `json:"since_sha256"`
+	AtMS           uint64          `json:"at_ms"`
+	Saved          bool            `json:"saved"`
+	Records        []ChangedRecord `json:"records"`
+	RecordsMore    uint64          `json:"records_more,omitempty"`
+	Editors        []RecordEditor  `json:"editors,omitempty"`
+	EditorsMore    uint64          `json:"editors_more,omitempty"`
+}
+type NewRecord struct {
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Child       string `json:"child,omitempty"`
+	MadeBy      string `json:"made_by,omitempty"`
+	MadeByLabel string `json:"made_by_label,omitempty"`
+	MadeMS      uint64 `json:"made_ms,omitempty"`
+	By          string `json:"by,omitempty"`
+	ByLabel     string `json:"by_label,omitempty"`
+	AtMS        uint64 `json:"at_ms,omitempty"`
+	Yours       bool   `json:"yours,omitempty"`
+}
+type UnreviewedChanges struct {
+	Editors     []RecordEditor `json:"editors"`
+	EditorsMore uint64         `json:"editors_more,omitempty"`
+	OffBy       string         `json:"off_by,omitempty"`
+	OffByLabel  string         `json:"off_by_label,omitempty"`
+	OffMS       uint64         `json:"off_ms,omitempty"`
+	OnBy        string         `json:"on_by,omitempty"`
+	OnByLabel   string         `json:"on_by_label,omitempty"`
+	OnMS        uint64         `json:"on_ms,omitempty"`
+}
+type ClearedStop struct {
+	Scope          string `json:"scope"`
+	Reason         string `json:"reason"`
+	By             string `json:"by,omitempty"`
+	ByLabel        string `json:"by_label,omitempty"`
+	AtMS           uint64 `json:"at_ms"`
+	ClearedBy      string `json:"cleared_by,omitempty"`
+	ClearedByLabel string `json:"cleared_by_label,omitempty"`
+	ClearedMS      uint64 `json:"cleared_ms"`
+}
+type PolicySave struct {
+	Child         string   `json:"child,omitempty"`
+	By            string   `json:"by,omitempty"`
+	ByLabel       string   `json:"by_label,omitempty"`
+	AtMS          uint64   `json:"at_ms"`
+	ReleaseSHA256 string   `json:"release_sha256,omitempty"`
+	Fields        []string `json:"fields,omitempty"`
+	Added         uint64   `json:"added,omitempty"`
+	Removed       uint64   `json:"removed,omitempty"`
+	Yours         bool     `json:"yours,omitempty"`
+}
+type ApprovalTakenBack struct {
+	ReleaseSHA256 string `json:"release_sha256"`
+	By            string `json:"by,omitempty"`
+	ByLabel       string `json:"by_label,omitempty"`
+	AtMS          uint64 `json:"at_ms"`
 }
 type ReviewTarget struct {
-	Workflow      string         `json:"workflow"`
-	ReleaseSHA256 string         `json:"release_sha256"`
-	PackageSHA256 string         `json:"package_sha256"`
-	ProofSHA256   string         `json:"proof_sha256"`
-	Revision      string         `json:"revision"`
-	Author        string         `json:"author"`
-	AuthorLabel   string         `json:"author_label,omitempty"`
-	Reviewer      string         `json:"reviewer,omitempty"`
-	ReviewerLabel string         `json:"reviewer_label,omitempty"`
-	Review        string         `json:"review"`
-	CanReview     bool           `json:"can_review"`
-	CanDeny       bool           `json:"can_deny,omitempty"`
-	ConstantTags  []string       `json:"constant_tags,omitempty"`
-	DynamicTags   bool           `json:"dynamic_tags,omitempty"`
-	About         *About         `json:"about,omitempty"`
-	Asks          []AskDetail    `json:"asks,omitempty"`
-	AISteps       []AiStep       `json:"ai_steps,omitempty"`
-	HttpCalls     []HttpEndpoint `json:"http_calls,omitzero"`
+	Workflow          string             `json:"workflow"`
+	ReleaseSHA256     string             `json:"release_sha256"`
+	PackageSHA256     string             `json:"package_sha256"`
+	ProofSHA256       string             `json:"proof_sha256"`
+	Revision          string             `json:"revision"`
+	Author            string             `json:"author"`
+	AuthorLabel       string             `json:"author_label,omitempty"`
+	Reviewer          string             `json:"reviewer,omitempty"`
+	ReviewerLabel     string             `json:"reviewer_label,omitempty"`
+	Review            string             `json:"review"`
+	CanReview         bool               `json:"can_review"`
+	CanDeny           bool               `json:"can_deny,omitempty"`
+	ConstantTags      []string           `json:"constant_tags,omitempty"`
+	DynamicTags       bool               `json:"dynamic_tags,omitempty"`
+	About             *About             `json:"about,omitempty"`
+	Cause             *ReleaseCause      `json:"cause,omitempty"`
+	NewRecords        []NewRecord        `json:"new_records,omitempty"`
+	NewRecordsMore    uint64             `json:"new_records_more,omitempty"`
+	Unreviewed        *UnreviewedChanges `json:"unreviewed,omitempty"`
+	ClearedStops      []ClearedStop      `json:"cleared_stops,omitempty"`
+	NeedsSave         bool               `json:"needs_save,omitempty"`
+	PolicySaves       []PolicySave       `json:"policy_saves,omitempty"`
+	PolicySavesMore   uint64             `json:"policy_saves_more,omitempty"`
+	ApprovalTakenBack *ApprovalTakenBack `json:"approval_taken_back,omitempty"`
+	ExpiresAtMS       uint64             `json:"expires_at_ms,omitempty"`
+	Asks              []AskDetail        `json:"asks,omitempty"`
+	AISteps           []AiStep           `json:"ai_steps,omitempty"`
+	HttpCalls         []HttpEndpoint     `json:"http_calls,omitzero"`
 }
 type StaleReference struct {
 	Kind string `json:"kind"`
@@ -1348,6 +1475,10 @@ type StandingRelease struct {
 	Reason        string   `json:"reason,omitempty"`
 	LostTriggers  []string `json:"lost_triggers,omitempty"`
 }
+type ChangeRefusal struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
 type ActivationStatus struct {
 	Workflow        string           `json:"workflow"`
 	State           string           `json:"state"`
@@ -1365,9 +1496,13 @@ type ActivationStatus struct {
 	StaleReference  *StaleReference  `json:"stale_reference,omitempty"`
 	DisabledBecause string           `json:"disabled_because,omitempty"`
 	ExpiredAtMS     uint64           `json:"expired_at_ms,omitempty"`
+	ExpiresAtMS     uint64           `json:"expires_at_ms,omitempty"`
 	Stop            *Stop            `json:"stop,omitempty"`
 	WaitingSinceMS  uint64           `json:"waiting_since_ms,omitempty"`
 	Standing        *StandingRelease `json:"standing,omitempty"`
+	Cause           *ReleaseCause    `json:"cause,omitempty"`
+	ChangeRefusal   *ChangeRefusal   `json:"change_refusal,omitempty"`
+	NeedsSave       bool             `json:"needs_save,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -1377,6 +1512,7 @@ type PolicyWarning struct {
 	Code    string `json:"code"`
 	Field   string `json:"field"`
 	Message string `json:"message"`
+	SinceMS uint64 `json:"since_ms,omitempty"`
 }
 type PolicyCheck struct {
 	Workflow      string          `json:"workflow"`
@@ -1515,6 +1651,24 @@ type WorkflowTable struct {
 	TtlFrom    string            `json:"ttl_from,omitempty"`
 	MaxRecords uint64            `json:"max_records,omitempty"`
 }
+type ReadParameter struct {
+	Value *string `json:"value,omitempty"`
+	Free  bool    `json:"free,omitempty"`
+}
+type ReadHeader struct {
+	Value *string `json:"value,omitempty"`
+	Free  bool    `json:"free,omitempty"`
+}
+type DeclaredRead struct {
+	Name    string                   `json:"name"`
+	Path    string                   `json:"path"`
+	Body    string                   `json:"body,omitempty"`
+	Query   map[string]ReadParameter `json:"query,omitempty"`
+	Headers map[string]ReadHeader    `json:"headers,omitempty"`
+	Action  string                   `json:"action,omitempty"`
+	Fixed   Object                   `json:"fixed,omitempty"`
+	Free    []string                 `json:"free,omitempty"`
+}
 type WorkflowConnection struct {
 	Host              string            `json:"host"`
 	Secret            string            `json:"secret"`
@@ -1526,6 +1680,12 @@ type WorkflowConnection struct {
 	Scope             string            `json:"scope,omitempty"`
 	TokenParams       map[string]string `json:"token_params,omitempty"`
 	ClientAuth        string            `json:"client_auth,omitempty"`
+	Region            string            `json:"region,omitempty"`
+	Service           string            `json:"service,omitempty"`
+	RoleArn           string            `json:"role_arn,omitempty"`
+	ExternalID        string            `json:"external_id,omitempty"`
+	Subject           string            `json:"subject,omitempty"`
+	Reads             []DeclaredRead    `json:"reads,omitempty"`
 }
 type WorkflowLibrary struct {
 	Kind     string `json:"kind"`
@@ -1734,6 +1894,7 @@ type Release struct {
 	BlockingChild  string                `json:"blocking_child,omitempty"`
 	StaleReference *StaleReference       `json:"stale_reference,omitempty"`
 	Stop           *Stop                 `json:"stop,omitempty"`
+	ExpiresAtMS    uint64                `json:"expires_at_ms,omitempty"`
 }
 type Fence struct {
 	RevocationID string `json:"revocation_id"`
@@ -1934,6 +2095,7 @@ type JobFailure struct {
 	ObservedItems uint64         `json:"observed_items,omitempty"`
 	ExceptionType string         `json:"exception_type,omitempty"`
 	Frames        []FailureFrame `json:"frames,omitempty"`
+	Hint          string         `json:"hint,omitempty"`
 }
 type BlockingChild struct {
 	RunID      string `json:"run_id"`
@@ -1952,6 +2114,7 @@ type OutsideCall struct {
 	ReceivedBytes uint64 `json:"received_bytes"`
 	DurationMS    uint64 `json:"duration_ms"`
 	OperationID   string `json:"operation_id,omitempty"`
+	Read          string `json:"read,omitempty"`
 }
 type Resend struct {
 	Reason     string `json:"reason"`
@@ -2188,6 +2351,7 @@ type RecentRun struct {
 	RunID     string `json:"run_id"`
 	State     string `json:"state"`
 	CreatedMS uint64 `json:"created_ms"`
+	Reason    string `json:"reason,omitempty"`
 }
 type StartTrigger struct {
 	Kind     string   `json:"kind"`
@@ -2239,6 +2403,7 @@ type Health struct {
 	MonitorWarnings          []PolicyWarning     `json:"monitor_warnings,omitempty"`
 	BlockingChild            string              `json:"blocking_child,omitempty"`
 	ConnectionProblems       *ConnectionProblems `json:"connection_problems,omitempty"`
+	ExpiresAtMS              uint64              `json:"expires_at_ms,omitempty"`
 }
 type HealthPage struct {
 	Items  []Health `json:"items"`
@@ -2291,6 +2456,11 @@ type HealthEventBody struct {
 	TablesNotCompared     []string         `json:"tables_not_compared,omitempty"`
 	TablesNotComparedMore uint64           `json:"tables_not_compared_more,omitempty"`
 	Standing              bool             `json:"standing,omitempty"`
+	Cause                 *ReleaseCause    `json:"cause,omitempty"`
+	StateBefore           string           `json:"state_before,omitempty"`
+	DisabledBecause       string           `json:"disabled_because,omitempty"`
+	ExpiredAtMS           uint64           `json:"expired_at_ms,omitempty"`
+	ExpiresAtMS           uint64           `json:"expires_at_ms,omitempty"`
 }
 type StillForbidden struct {
 	Kind          string `json:"kind"`
@@ -2337,18 +2507,20 @@ type QueuePage struct {
 	Cursor      string       `json:"cursor,omitempty"`
 }
 type ReleaseHistoryEntry struct {
-	ReleaseSHA256 string `json:"release_sha256"`
-	PackageSHA256 string `json:"package_sha256"`
-	Profile       string `json:"profile"`
-	SelectedMS    uint64 `json:"selected_ms"`
-	DeselectedMS  uint64 `json:"deselected_ms,omitempty"`
-	Author        string `json:"author"`
-	AuthorLabel   string `json:"author_label,omitempty"`
-	Policy        Object `json:"policy"`
-	Live          bool   `json:"live"`
-	Reviewer      string `json:"reviewer,omitempty"`
-	ReviewerLabel string `json:"reviewer_label,omitempty"`
-	Review        string `json:"review,omitempty"`
+	ReleaseSHA256 string        `json:"release_sha256"`
+	PackageSHA256 string        `json:"package_sha256"`
+	Profile       string        `json:"profile"`
+	SelectedMS    uint64        `json:"selected_ms"`
+	DeselectedMS  uint64        `json:"deselected_ms,omitempty"`
+	Author        string        `json:"author"`
+	AuthorLabel   string        `json:"author_label,omitempty"`
+	Policy        Object        `json:"policy"`
+	Live          bool          `json:"live"`
+	Reviewer      string        `json:"reviewer,omitempty"`
+	ReviewerLabel string        `json:"reviewer_label,omitempty"`
+	Review        string        `json:"review,omitempty"`
+	Cause         *ReleaseCause `json:"cause,omitempty"`
+	NeedsSave     bool          `json:"needs_save,omitempty"`
 }
 type ReleaseHistoryPage struct {
 	Workflow string                `json:"workflow"`
@@ -2377,12 +2549,15 @@ type FleetActivation struct {
 	StaleReference     *StaleReference     `json:"stale_reference,omitempty"`
 	DisabledBecause    string              `json:"disabled_because,omitempty"`
 	ExpiredAtMS        uint64              `json:"expired_at_ms,omitempty"`
+	ExpiresAtMS        uint64              `json:"expires_at_ms,omitempty"`
 	Stop               *Stop               `json:"stop,omitempty"`
 	LastRunMS          uint64              `json:"last_run_ms,omitempty"`
 	LastState          string              `json:"last_state,omitempty"`
+	LastReason         string              `json:"last_reason,omitempty"`
 	OpenAlerts         *uint64             `json:"open_alerts,omitempty"`
 	HealthWithheld     bool                `json:"health_withheld,omitempty"`
 	WaitingSinceMS     uint64              `json:"waiting_since_ms,omitempty"`
+	NeedsSave          bool                `json:"needs_save,omitempty"`
 	Standing           *StandingRelease    `json:"standing,omitempty"`
 	ConnectionProblems *ConnectionProblems `json:"connection_problems,omitempty"`
 }
@@ -2403,6 +2578,7 @@ type AttentionItem struct {
 	RunsAtLeast    bool      `json:"runs_at_least,omitempty"`
 	About          *RunAbout `json:"about,omitempty"`
 	WaitingSinceMS uint64    `json:"waiting_since_ms,omitempty"`
+	Reason         string    `json:"reason,omitempty"`
 }
 type AttentionWaits struct {
 	Approval uint64 `json:"approval"`
@@ -2627,6 +2803,7 @@ type Probe struct {
 	ReleaseSHA256 string `json:"release_sha256"`
 	Connection    string `json:"connection"`
 	Status        string `json:"status"`
+	Checked       string `json:"checked,omitempty"`
 	Code          string `json:"code,omitempty"`
 	Message       string `json:"message,omitempty"`
 }
