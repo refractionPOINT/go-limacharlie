@@ -25,7 +25,8 @@ func TestWorkflowCloudConnections(t *testing.T) {
 		}
 		data, err := json.Marshal(record)
 		require.NoError(t, err)
-		return c, workflowStrictDecode(data, &c)
+		err = workflowStrictDecode(data, &c)
+		return c, err
 	}
 	for _, record := range cases.Accepted {
 		c, err := read(record)
