@@ -250,6 +250,10 @@ func TestRefSiblings(t *testing.T) {
 					t.Errorf("%s bounds what is not a string", at)
 				}
 			}
+			// Without one, check takes no number above 0.
+			if v["type"] == "integer" && v["maximum"] == nil {
+				t.Errorf("%s is a number without a maximum", at)
+			}
 			for k, x := range v {
 				walk(x, at+"/"+k)
 			}
