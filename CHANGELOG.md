@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Fixed: the status of a workflow whose policy has just expired
+
+- `WorkflowGetActivationStatus`, `WorkflowListActivationStatus`, `WorkflowGetHealth`, `WorkflowListHealth`, `WorkflowGetRelease`, `WorkflowGetCurrentRelease`, `WorkflowGetReviewTarget` and `WorkflowAddReview` no longer refuse the whole answer when the policy expired while the answer was on its way, or when the clock of this computer is ahead.
+
 ### Fixed: `firehose` accepts every port
 
 - The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.

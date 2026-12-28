@@ -963,11 +963,22 @@ func workflowStopRevision(stop bool, v any, next string) bool {
 	return err == nil && made > 0 && strconv.FormatUint(made, 10) == next
 }
 
+// workflowOutlives says whether an answer holds after its expires_at_ms: that is when the policy
+// ends, which can be while the answer is on its way, or a little earlier on this computer's clock.
+func workflowOutlives(result any) bool {
+	switch result.(type) {
+	case *wf.ActivationStatus, *wf.ActivationStatusPage, *wf.Health, *wf.HealthPage, *wf.Release, *wf.ReviewTarget:
+		return true
+	}
+	return false
+}
+
 func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	if !workflowEcho(m, out) {
 		return false
 	}
-	if expires, ok := out["expires_at_ms"].(float64); ok && op != "delete_evidence" && op != "close_read_session" && int64(expires) <= time.Now().UnixMilli() {
+	outlives := workflowOutlives(result)
+	if expires, ok := out["expires_at_ms"].(float64); ok && !outlives && op != "delete_evidence" && op != "close_read_session" && int64(expires) <= time.Now().UnixMilli() {
 		return false
 	}
 	if rows, ok := out["items"].([]any); ok {
@@ -1021,7 +1032,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 			// workflowLiveRows already left out the expired rows of these pages.
-			if expires, ok := item["expires_at_ms"].(float64); ok && !workflowExpiringRows(op) && int64(expires) <= time.Now().UnixMilli() {
+			if expires, ok := item["expires_at_ms"].(float64); ok && !outlives && !workflowExpiringRows(op) && int64(expires) <= time.Now().UnixMilli() {
 				return false
 			}
 		}

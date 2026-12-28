@@ -117,6 +117,18 @@ func TestWorkflowConsoleFieldsOfAnswers(t *testing.T) {
 		require.Equal(t, want, *got)
 	}
 
+	// A policy that expired while the answer was on its way.
+	ended := wf.ActivationStatus{Workflow: "demo", State: "ready", ExpiresAtMS: 5}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, ended) })
+	one, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "demo"})
+	require.NoError(t, err)
+	require.Equal(t, ended, *one)
+	page := wf.ActivationStatusPage{Items: []wf.ActivationStatus{ended}}
+	org = workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })
+	all, err := org.WorkflowListActivationStatus(t.Context(), wf.ListActivationStatusRequest{Workflow: "demo"})
+	require.NoError(t, err)
+	require.Equal(t, page, *all)
+
 	at := wf.Occurrence{StepID: "send", Path: []wf.PathItem{}, Attempt: 1}
 	jobs := wf.JobPage{Items: []wf.Job{
 		{JobID: oldArtifact, At: at, State: "needs_resolution", Revision: "3", EndedMS: 5, Address: []wf.AddressPart{
@@ -124,7 +136,7 @@ func TestWorkflowConsoleFieldsOfAnswers(t *testing.T) {
 		}},
 		{JobID: newArtifact, At: at, State: "needs_resolution", Revision: "3", AddressWithheld: true},
 	}}
-	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, jobs) })
+	org = workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, jobs) })
 	got, err := org.WorkflowListJobs(t.Context(), wf.ListJobsRequest{RunID: oldArtifact})
 	require.NoError(t, err)
 	require.Equal(t, jobs, *got)
