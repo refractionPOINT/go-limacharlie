@@ -93,7 +93,14 @@ func TestWorkflowServedGenerations(t *testing.T) {
 	}{
 		{"newest", "newest", func(*wf.AuthoringCatalog) {}, true},
 		{"by ID", newer, func(*wf.AuthoringCatalog) {}, true},
+		{"older by ID", older, func(c *wf.AuthoringCatalog) {
+			g := c.Generations
+			g[0].Catalog, g[1].Catalog = g[1].Catalog, g[0].Catalog
+		}, true},
+		{"same epoch", "newest", func(c *wf.AuthoringCatalog) { c.Generations[1].Epoch = 7 }, true},
 		{"not asked", "", func(c *wf.AuthoringCatalog) { c.Generations = nil }, true},
+		{"not asked, order", "", func(c *wf.AuthoringCatalog) { c.Generations[0].Epoch = 5 }, false},
+		{"not asked, twice", "", func(c *wf.AuthoringCatalog) { c.Generations[1].ID = newer }, false},
 		{"another one than asked", older, func(*wf.AuthoringCatalog) {}, false},
 		{"not in the list", oldArtifact, func(*wf.AuthoringCatalog) {}, false},
 		{"no list", "newest", func(c *wf.AuthoringCatalog) { c.Generations = nil }, false},
