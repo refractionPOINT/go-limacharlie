@@ -3,7 +3,9 @@ package limacharlie
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	wf "github.com/refractionPOINT/go-limacharlie/limacharlie/workflow"
@@ -113,4 +115,71 @@ func TestWorkflowPublicationFailure(t *testing.T) {
 	cancel()
 	_, err = org.waitForPublication(ctx, job, oldArtifact)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+// While an update waits for its review, the status says since when, and which release goes on.
+func TestWorkflowStandingRelease(t *testing.T) {
+	standing := &wf.StandingRelease{ReleaseSHA256: oldArtifact, PackageSHA256: oldArtifact, SinceMS: 5, State: "blocked", Reason: "GRANT_EXCEEDED", LostTriggers: []string{"dr_rules", "webhook_secret"}}
+	want := wf.ActivationStatus{Workflow: "demo", State: "awaiting_review", ReleaseSHA256: newArtifact, PackageSHA256: newArtifact, WaitingSinceMS: 7, Standing: standing}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, want) })
+	got, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "demo"})
+	require.NoError(t, err)
+	require.Equal(t, want, *got)
+
+	item := testFleetItem(workflowTestOID(1), "demo", "awaiting_review")
+	item.WaitingSinceMS, item.Standing = 7, standing
+	fleet := func(item WorkflowFleetActivation) (*WorkflowFleetPage, error) {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+			return workflowResponse(200, WorkflowFleetPage{Items: []WorkflowFleetActivation{item}})
+		})
+		return org.WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+	}
+	page, err := fleet(item)
+	require.NoError(t, err)
+	require.Equal(t, []WorkflowFleetActivation{item}, page.Items)
+	_, err = fleet(WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE"})
+	require.NoError(t, err)
+	for name, bad := range map[string]WorkflowFleetActivation{
+		"unknown, but waits":     {OID: item.OID, State: "unknown", WaitingSinceMS: 7},
+		"unknown, but runs":      {OID: item.OID, State: "unknown", Standing: standing},
+		"a release without a ID": {OID: item.OID, Workflow: "demo", State: "awaiting_review", Standing: &wf.StandingRelease{State: "ready", SinceMS: 5}},
+	} {
+		_, err = fleet(bad)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+	}
+}
+
+// A run and a build can be cancelled without a revision, which the engine does not compare.
+func TestWorkflowCancelWithoutARevision(t *testing.T) {
+	var sent []string
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		sent = append(sent, string(raw))
+		if strings.Contains(r.URL.Path, "/builds/") {
+			return workflowResponse(200, wf.Build{BuildID: "job", Revision: "9", State: "cancelled", PackageSHA256: oldArtifact})
+		}
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "cancelling", Revision: "9"})
+	})
+	_, err := org.WorkflowCancelBuild(t.Context(), wf.CancelBuildRequest{BuildID: "job", IdempotencyKey: "a"})
+	require.NoError(t, err)
+	_, err = org.WorkflowCancelRun(t.Context(), wf.CancelRunRequest{RunID: oldArtifact, IdempotencyKey: "b"})
+	require.NoError(t, err)
+	require.Len(t, sent, 2)
+	for _, body := range sent {
+		require.NotContains(t, body, "expected_revision")
+	}
+}
+
+// A region that cannot find a package by its digest yet says so.
+func TestWorkflowFindPackageNotSupported(t *testing.T) {
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "POST /v1/workflows/"+testOID+"/packages/find", r.Method+" "+r.URL.Path)
+		return workflowResponse(503, map[string]any{"error_code": "unavailable", "reason_code": "NOT_SUPPORTED", "message": "this region does not support find_package yet", "retryable": false})
+	})
+	_, err := org.WorkflowFindPackage(t.Context(), wf.FindPackageRequest{PackageSHA256: oldArtifact})
+	var refused *WorkflowError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, "NOT_SUPPORTED", refused.Reason)
+	require.False(t, IsWorkflowOutcomeUnknown(err))
 }

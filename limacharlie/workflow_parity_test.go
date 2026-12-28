@@ -252,7 +252,8 @@ func TestWorkflowPolicyOfBeforeARuleIsReadable(t *testing.T) {
 // Reading a connection record and writing it back keeps every field of it.
 func TestWorkflowSharedConnectionRoundTrip(t *testing.T) {
 	stored := Dict{"host": "example.test", "kind": "oauth2", "secret": "hive://secret/key",
-		"token_url": "https://example.test/token", "test_secret": "hive://secret/test-key"}
+		"token_url": "https://example.test/token", "test_secret": "hive://secret/test-key",
+		"scope": "https://example.test/.default", "token_params": Dict{"audience": "api"}, "client_auth": "basic"}
 	var written url.Values
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		if r.Method == http.MethodGet {
@@ -273,6 +274,57 @@ func TestWorkflowSharedConnectionRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, string(want), written.Get("data"))
 	require.Equal(t, "etag-1", written.Get("etag"))
+}
+
+// What the token service of a connection is asked for: the same rules as those of the service.
+func TestWorkflowConnectionTokenRequest(t *testing.T) {
+	many := map[string]string{}
+	for i := range 9 {
+		many[fmt.Sprintf("p%d", i)] = "x"
+	}
+	oauth := func(change func(*WorkflowSharedConnection)) WorkflowSharedConnection {
+		c := WorkflowSharedConnection{WorkflowConnection: WorkflowConnection{Host: "example.test", Secret: "hive://secret/key", Kind: "oauth2", TokenURL: "https://example.test/token"}}
+		change(&c)
+		return c
+	}
+	for name, change := range map[string]func(*WorkflowSharedConnection){
+		"nothing": func(*WorkflowSharedConnection) {},
+		"all": func(c *WorkflowSharedConnection) {
+			c.Scope, c.ClientAuth = "https://example.test/.default", WorkflowClientAuthBasic
+			c.TokenParams = map[string]string{"audience": "https://example.test", "resource": strings.Repeat("r", 1024)}
+		},
+		"body": func(c *WorkflowSharedConnection) { c.ClientAuth = WorkflowClientAuthBody },
+	} {
+		require.NoError(t, ValidateWorkflowSharedConnection(oauth(change)), name)
+	}
+	param := func(name, value string) func(*WorkflowSharedConnection) {
+		return func(c *WorkflowSharedConnection) { c.TokenParams = map[string]string{name: value} }
+	}
+	for name, change := range map[string]func(*WorkflowSharedConnection){
+		"scope":        func(c *WorkflowSharedConnection) { c.Scope = strings.Repeat("s", 1025) },
+		"scope line":   func(c *WorkflowSharedConnection) { c.Scope = "a\nb" },
+		"client_auth":  func(c *WorkflowSharedConnection) { c.ClientAuth = "post" },
+		"nine":         func(c *WorkflowSharedConnection) { c.TokenParams = many },
+		"name":         param("1st", "x"),
+		"own field":    param("Grant-Type", "password"),
+		"credential":   param("Client_Secret", "x"),
+		"a credential": param("my.api-key", "x"),
+		"empty":        param("audience", ""),
+		"control":      param("audience", "a\x7f"),
+		"not UTF-8":    param("audience", "a\xff"),
+	} {
+		require.Error(t, ValidateWorkflowSharedConnection(oauth(change)), name)
+	}
+	for name, change := range map[string]func(*WorkflowSharedConnection){
+		"scope":        func(c *WorkflowSharedConnection) { c.Scope = "read" },
+		"token_params": param("audience", "x"),
+		"client_auth":  func(c *WorkflowSharedConnection) { c.ClientAuth = "body" },
+	} {
+		require.Error(t, ValidateWorkflowSharedConnection(oauth(func(c *WorkflowSharedConnection) {
+			c.Kind, c.TokenURL = "bearer", ""
+			change(c)
+		})), name)
+	}
 }
 
 func TestWorkflowSharedParity(t *testing.T) {
@@ -349,6 +401,34 @@ func TestWorkflowMutationSuccessEcho(t *testing.T) {
 	}
 	for _, field := range []string{"disposition", "reason", "state"} {
 		require.False(t, workflowEcho(nil, wf.Object{field: "1bad"}))
+	}
+}
+
+// A denial and a revocation take effect whatever revision they name, so the one that they made can
+// be more than one higher. What lets something happen makes the next one.
+func TestWorkflowStopWithAnOldRevision(t *testing.T) {
+	for _, tc := range []struct {
+		revision       string
+		stop, approval bool
+	}{{"6", false, false}, {"7", false, false}, {"8", true, true}, {"9", true, false}, {"12", true, false}} {
+		var response any
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, response) })
+		for decision, review := range map[string]string{"approve": "approved", "deny": "denied", "revoke": "revoked"} {
+			response = wf.ReviewTarget{Workflow: "triage", Author: "apikey:writer", Reviewer: "user:reviewer", PackageSHA256: oldArtifact, ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, Review: review, Revision: tc.revision}
+			_, e := org.WorkflowAddReview(t.Context(), wf.AddReviewRequest{ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, ExpectedRevision: "7", IdempotencyKey: "review", Decision: decision})
+			ok := tc.stop
+			if decision == "approve" {
+				ok = tc.approval
+			}
+			require.Equal(t, ok, e == nil, "%s to %s: %v", decision, tc.revision, e)
+			require.Equal(t, !ok, IsWorkflowOutcomeUnknown(e))
+		}
+		response = wf.Fence{RevocationID: oldArtifact, Generation: tc.revision, Denied: true}
+		_, e := org.WorkflowRevoke(t.Context(), wf.RevokeRequest{Selector: "workflow", Value: "triage", Reason: "stop", ExpectedGeneration: "7", IdempotencyKey: "revoke"})
+		require.Equal(t, tc.stop, e == nil, "revoke to %s: %v", tc.revision, e)
+		response = wf.Fence{RevocationID: oldArtifact, Generation: tc.revision}
+		_, e = org.WorkflowClearRevocation(t.Context(), wf.ClearRevocationRequest{RevocationID: oldArtifact, Reason: "go", ExpectedGeneration: "7", IdempotencyKey: "clear"})
+		require.Equal(t, tc.approval, e == nil, "clear to %s: %v", tc.revision, e)
 	}
 }
 

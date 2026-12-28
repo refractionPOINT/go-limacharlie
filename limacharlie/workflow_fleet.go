@@ -94,6 +94,12 @@ type WorkflowFleetActivation struct {
 	// Stop says that somebody stopped the workflow. State is then revoked, and
 	// only WorkflowFleetLift with its StopID brings the workflow back.
 	Stop *wf.Stop `json:"stop,omitempty"`
+	// WaitingSinceMS is since when an update waits for its review. Standing is
+	// the release that new starts use until then, or after a denial of the
+	// update: State, ReleaseSHA256 and PackageSHA256 are those of the update.
+	// Nil when nothing runs until the approval.
+	WaitingSinceMS uint64              `json:"waiting_since_ms,omitempty"`
+	Standing       *wf.StandingRelease `json:"standing,omitempty"`
 	// LastRunMS is when the last run was created, LastState its state and
 	// OpenAlerts how many alerts of the workflow are open. They come with
 	// Health. Without the permission the item has HealthWithheld instead.
@@ -295,7 +301,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.LastRunMS != 0 || item.OpenAlerts != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.LastRunMS != 0 || item.OpenAlerts != nil {
 				return false
 			}
 			continue
@@ -306,7 +312,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
 			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
-			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") {
+			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
+			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") {
 			return false
 		}
 	}

@@ -25,8 +25,17 @@ const (
 	// WorkflowConnectionAPIKey: the secret is a raw key, sent in Header.
 	WorkflowConnectionAPIKey = "api_key"
 	// WorkflowConnectionOAuth2: the secret is JSON
-	// {"client_id", "client_secret", "refresh_token"}, exchanged at TokenURL.
+	// {"client_id", "client_secret"}, and "refresh_token" if the service needs
+	// one. The access token comes from TokenURL.
 	WorkflowConnectionOAuth2 = "oauth2"
+)
+
+// Where an oauth2 connection sends the client's ID and secret.
+const (
+	// WorkflowClientAuthBody: in the form of the request. The default.
+	WorkflowClientAuthBody = "body"
+	// WorkflowClientAuthBasic: in the Authorization header.
+	WorkflowClientAuthBasic = "basic"
 )
 const workflowSecretPrefix = "hive://secret/"
 
@@ -54,7 +63,7 @@ type WorkflowConnection struct {
 	// Header is the header an api_key connection sends its key in. Required
 	// for api_key and refused for any other kind.
 	Header string `json:"header,omitempty"`
-	// TokenURL is where an oauth2 connection exchanges its refresh token:
+	// TokenURL is where an oauth2 connection gets its access token:
 	// an absolute https URL whose host http_hosts lists. Required for
 	// oauth2 and refused for any other kind.
 	TokenURL string `json:"token_url,omitempty"`
