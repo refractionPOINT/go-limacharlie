@@ -14,11 +14,6 @@ var (
 	workflowOpName    = regexp.MustCompile(`^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)*(@[1-9][0-9]*)?$`)
 	workflowExtension = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}/[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 	workflowIndex     = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})$`)
-
-	// workflowCaptureProtected matches the fields that no run records: credentials, headers and bodies.
-	workflowCaptureProtected = regexp.MustCompile(`(?i)(auth|password|passwd|secret|token|cookie|credential|api[_-]?key|private[_-]?key|headers?|body|signature|session[_-]?id)`)
-	// workflowCaptureRefused are whole member names, in any case, that a policy may not capture either.
-	workflowCaptureRefused = []string{"response", "passphrase", "jwt"}
 )
 
 // workflowAgentName is the contract's rule for the name of an AI agent record.
@@ -41,18 +36,10 @@ func workflowListValid(list []string, limit int, valid func(string) bool) bool {
 }
 
 // workflowCaptureField accepts a step ID, "input" or "config", then a dot and the field. The members are names from
-// the data itself, such as create.json.webUrl, so any name goes unless it is a protected one.
+// the data itself, such as create.json.webUrl, so any name goes unless the last one is that of a credential.
 func workflowCaptureField(field string) bool {
 	step, members, _ := strings.Cut(field, ".")
-	if !ValidWorkflowName(step) || members == "" || workflowCaptureProtected.MatchString(field) {
-		return false
-	}
-	for _, name := range strings.Split(members, ".") {
-		if slices.ContainsFunc(workflowCaptureRefused, func(refused string) bool { return strings.EqualFold(name, refused) }) {
-			return false
-		}
-	}
-	return true
+	return ValidWorkflowName(step) && members != "" && !workflowCredentialPath(field)
 }
 
 // workflowSelector accepts a path of inspect_fields. It is narrower than workflowCaptureField: every part is a plain
@@ -63,20 +50,11 @@ func workflowSelector(path string) bool {
 		return false
 	}
 	for i, s := range parts {
-		if i > 0 {
-			if workflowIndex.MatchString(s) {
-				continue
-			}
-			switch s {
-			case "body", "raw", "raw_body", "headers", "response", "request":
-				return false
-			}
-		}
-		if !ValidWorkflowName(s) || workflowNameIsSensitive(s) {
+		if !ValidWorkflowName(s) && (i == 0 || !workflowIndex.MatchString(s)) {
 			return false
 		}
 	}
-	return true
+	return !workflowCredentialPath(path)
 }
 
 func workflowRange(obj wf.Object, key string, lo, hi float64) bool {

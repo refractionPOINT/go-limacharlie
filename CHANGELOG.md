@@ -23,6 +23,7 @@ These need the next workflow service. With an older one the new fields are empty
 - `ExpiresAtMS` of `ActivationStatus`, `Health`, `Release`, `ReviewTarget` and `WorkflowFleetActivation` is when the policy expires. Nothing starts from then on.
 - `LastReason` of `WorkflowFleetActivation`, and `Reason` of `RecentRun` and `AttentionItem`, say why a run ended as its state says.
 - `WithheldFields` of `HttpResponse` names the credentials in the answer of an outside service that a step did not get. `CredentialFields` of `HttpEndpoint` names those that a step asked for by name.
+- `CapturePolicy.Fields` and `InspectFields` of a policy take any field but a credential, and only the last name of a place counts, as in the service: `create.json.token.id`, `input.headers` and `input.session_id` are allowed now. The names of a credential end with `password`, `passwd`, `passphrase`, `secret`, `authorization`, `token`, `jwt`, `api_key`, `access_key`, `private_key` or `secret_key`, in any spelling. A page mark such as `next_page_token` is none.
 - `Checked` of `Probe` says what an "ok" of `WorkflowCheckConnection` stands on: `signed_in`, or `form_only` when nobody asked the service. `Code` can have a cause after a dot, such as `token_refused.invalid_client`: compare the part before the dot.
 - `Record` of `WorkflowError` is the record that `WorkflowGetActivationStatus` did not find.
 
