@@ -36,9 +36,9 @@ type WorkflowFleetRequest struct {
 	// Limit is the number of orgs per page (1 to WorkflowFleetMaxLimit; 0 for
 	// the service default).
 	Limit int `json:"limit,omitempty"`
-	// Health adds LastRunMS, LastState and OpenAlerts to each item. They need
-	// workflow.run.get in the org too. A client with ClientOptions.UID whose
-	// Permissions lack it is refused.
+	// Health adds LastRunMS, LastState, OpenAlerts and ConnectionProblems to
+	// each item. They need workflow.run.get in the org too. A client with
+	// ClientOptions.UID whose Permissions lack it is refused.
 	Health bool `json:"health,omitempty"`
 }
 
@@ -107,6 +107,11 @@ type WorkflowFleetActivation struct {
 	LastState      string  `json:"last_state,omitempty"`
 	OpenAlerts     *uint64 `json:"open_alerts,omitempty"`
 	HealthWithheld bool    `json:"health_withheld,omitempty"`
+	// ConnectionProblems says how many connections of the release that runs
+	// cannot sign in, and the first of their codes. It comes with Health, and is
+	// nil when there is none. State stays as it is. Show a code that you do not
+	// know as it is.
+	ConnectionProblems *wf.ConnectionProblems `json:"connection_problems,omitempty"`
 }
 
 // WorkflowFleetReach says which orgs a list is about. It comes with the first
@@ -301,7 +306,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.LastRunMS != 0 || item.OpenAlerts != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
 				return false
 			}
 			continue
@@ -313,7 +318,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
-			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") {
+			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") ||
+			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") {
 			return false
 		}
 	}

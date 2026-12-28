@@ -682,6 +682,8 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	item := testFleetItem(workflowTestOID(1), "contain", "revoked")
 	item.Stop = &wf.Stop{StopID: testStopID, Scope: "workflow", By: "user:a", Reason: "wrong hosts", AtMS: 5}
 	item.LastRunMS, item.LastState, item.OpenAlerts = 7, "failed", &none
+	// A code that this version does not know is passed on.
+	item.ConnectionProblems = &wf.ConnectionProblems{Count: 2, Code: "a_later_code"}
 	stale := testFleetItem(workflowTestOID(2), "contain", "blocked")
 	stale.StaleReference, stale.HealthWithheld = &wf.StaleReference{Kind: "ai_agent", Name: "SOC triage"}, true
 	off := testFleetItem(workflowTestOID(3), "contain", "disabled")
@@ -693,7 +695,13 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	require.Equal(t, page, *got)
 	require.Equal(t, []Dict{{"health": true}}, g.sent)
 
-	item.Stop = &wf.Stop{StopID: "x"}
-	_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{item}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
-	require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	stopped, uncounted, uncoded := item, item, item
+	stopped.Stop = &wf.Stop{StopID: "x"}
+	uncounted.ConnectionProblems = &wf.ConnectionProblems{Code: "token_refused"}
+	uncoded.ConnectionProblems = &wf.ConnectionProblems{Count: 1, Code: "No code"}
+	unread := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", ConnectionProblems: item.ConnectionProblems}
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread} {
+		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+	}
 }

@@ -25,6 +25,7 @@ These need the next workflow service. With an older one the new fields are empty
 - `WorkflowSharedConnection` has `Scope`, `TokenParams` and `ClientAuth`, for a connection of kind `oauth2` that signs in with a client ID and secret alone (client credentials). Before, `WorkflowGetSharedConnection` failed for a record with one of them. The type has a map now, so two of them can no longer be compared with `==`. `Code` and `Message` of `Probe` say why `WorkflowCheckConnection` could not sign in.
 - `ACLScopes` of `Run` and `QueueEntry` are the access scopes (`acl:`) that the content of a run is under. `ContentWithheld` of `Run` says why you do not see that content, and `Withheld` of `QueuePage` how many entries of the page are left out for it. A refusal for it has the reason `ACL_CONTENT_RESTRICTED`.
 - `LateStartsLastHour` and `LostStartsLastHour` of `Health` count the starts of D&R rules that ran late, and those that never ran. `LastLateStartMS` and `LastLostStartMS` say when the last one was.
+- `ConnectionProblems` of `Health`, `FleetActivation` and `WorkflowFleetActivation` says that connections of a workflow cannot sign in: how many (`Count`), and the first of their codes (`Code`: `credential_incomplete` or `token_refused`, and others may come). `State` and `Alerts` stay as they are. In `Health` it needs `workflow_policy.get`. For many organizations it comes with `WorkflowFleetRequest.Health`.
 
 ### Workflows: runs are kept for 30 days, and usage of one day
 
