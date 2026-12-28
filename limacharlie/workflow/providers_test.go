@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,6 +32,7 @@ func TestProviderActions(t *testing.T) {
 		{"okta.suspend@1", "okta", "effect", "OktaSuspendInput", "OktaDispatch"},
 		{"jira.inspect@1", "jira", "read", "TicketLink", "TicketPlan"},
 		{"jira.sync@1", "jira", "effect", "TicketSync", "TicketReceipt"},
+		{"search.query@2", "lc", "read", "SearchInput2", "SearchResult2"},
 	} {
 		want := AdapterOperation{Adapter: tc.adapter, Version: "1", Kind: tc.kind, Inputs: tc.input, Outputs: tc.output, Approval: tc.kind == "effect", Receipt: "none"}
 		if got := plainOperation(t, tc.operation); !reflect.DeepEqual(got, want) {
@@ -61,6 +63,33 @@ func TestProviderInputs(t *testing.T) {
 	checkProviderInput(t, OktaUserInput{UserID: "00u12345678901234567"}, `{"user_id":"example@example.invalid"}`)
 	checkProviderInput(t, TicketLink{CaseNumber: 1, CaseID: id, ProjectID: "12", IssueID: "34", Origin: "jira", Field: "comment", SourceID: "56"},
 		`{"case_number":1,"case_id":"bad82409-8f86-457e-a892-fea660a34fa0","project_id":"12","issue_id":"34","origin":"jira","field":"description"}`)
+	checkProviderInput(t, SearchInput2{Query: "q", StartMS: 1, EndMS: 2, Limit: 100, Cursor: "c"}, `{"query":"q","start_ms":1,"end_ms":2,"limit":101}`)
+}
+
+func TestFormAndSearchPages(t *testing.T) {
+	form := `{"form":{"tag":["a","b"],"to":"+15550100"},"method":"POST","path":"/messages"}`
+	in, err := Decode[HttpSendInput]([]byte(form))
+	if err != nil || string(in.Form["to"]) != `"+15550100"` || string(in.Form["tag"]) != `["a","b"]` {
+		t.Fatalf("form = %+v, %v", in, err)
+	}
+	if raw, err := Canonical(in); err != nil || string(raw) != form {
+		t.Fatalf("form again = %s, %v", raw, err)
+	}
+	if _, err := Decode[HttpSendInput]([]byte(`{"form":{},"method":"POST","path":"/messages"}`)); err == nil {
+		t.Fatal("accepted a form without a field")
+	}
+
+	page := `{"count":1,"cursor":"c","missing":{"large_events":2,"large_rows":0,"other":1,"other_reasons":["row_cap"],"read_errors":0,"too_slow":0,"unreadable":0},"rows":[{"a":1}],"stopped":"limit"}`
+	out, err := Decode[SearchResult2]([]byte(page))
+	if err != nil || out.Cursor != "c" || out.Stopped != "limit" || out.Missing.LargeEvents != 2 || !slices.Equal(out.Missing.OtherReasons, []string{"row_cap"}) {
+		t.Fatalf("page = %+v, %v", out, err)
+	}
+	if raw, err := Canonical(out); err != nil || string(raw) != page {
+		t.Fatalf("page again = %s, %v", raw, err)
+	}
+	if _, err := Decode[SearchResult2]([]byte(strings.Replace(page, `"limit"`, `"tired"`, 1))); err == nil {
+		t.Fatal("accepted another reason why the page ended")
+	}
 }
 
 func TestEntityRead(t *testing.T) {
