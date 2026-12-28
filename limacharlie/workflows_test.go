@@ -25,7 +25,7 @@ import (
 var decisionPackage []byte
 
 func TestWorkflowWireParity(t *testing.T) {
-	hashes := map[string]string{"schema": "46f5e17beb19c24a4b3d62ff21a054c46efdb9a7bc7564b215e76c40a147311d", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
+	hashes := map[string]string{"schema": "a5fcd03a05a487941ebe04cd55cac88131d3791f36e10f7b7d69ffc6e9d51302", "vectors": "fb8af4029bc455cac481e3a6db9060dbfc158f58eaea5e3424eef1381f5bdbca"}
 	require.Equal(t, hashes["schema"], wf.Hash(wf.SchemaJSON()))
 	require.Equal(t, hashes["vectors"], wf.Hash(wf.VectorsJSON()))
 	typ := reflect.TypeOf((*Organization)(nil))
@@ -43,7 +43,7 @@ func TestWorkflowWireParity(t *testing.T) {
 		require.Equal(t, r.Request, m.Type.In(2).Name())
 		require.Equal(t, r.Response, m.Type.Out(0).Elem().Name())
 	}
-	require.Equal(t, 72, count)
+	require.Equal(t, 73, count)
 	for _, s := range []string{`{"inputs":{},"workflow":"x","workflow":"y","idempotency_key":"k"}`, `{"Workflow":"x","inputs":{},"idempotency_key":"k"}`, `{"workflow":"x","inputs":{"n":-1e-999},"idempotency_key":"k"}`} {
 		_, e := wf.Decode[wf.StartRunRequest]([]byte(s))
 		require.Error(t, e)
@@ -286,6 +286,10 @@ func TestWorkflowPackageRoundTrip(t *testing.T) {
 	for h, data := range b.Blobs {
 		require.Equal(t, data, fetched.Blobs[h])
 	}
+	// The same package by the digest that a workflow record names.
+	found, e := org.WorkflowFindPackage(ctx, wf.FindPackageRequest{PackageSHA256: digest})
+	require.NoError(t, e)
+	require.Equal(t, id, found.ArtifactSHA256)
 	b.Blobs[b.Manifest.Plan.SHA256] = []byte("tampered")
 	_, e = org.Publish(ctx, b, nil, "build-key", workflowTestOID(2))
 	require.Error(t, e)

@@ -946,6 +946,19 @@ func workflowSuccessor(v any, next string) bool {
 	return err == nil && strconv.FormatUint(n+1, 10) == next
 }
 
+// A denial and a revocation take effect whatever revision the caller names, so that something
+// can be stopped at the first press. Their answer has the revision that they made, which can be
+// more than one after the named one. What lets something happen needs the current revision.
+func workflowStopRevision(stop bool, v any, next string) bool {
+	if !stop {
+		return workflowSuccessor(v, next)
+	}
+	s, _ := v.(string)
+	named, err := strconv.ParseUint(s, 10, 63)
+	made, e := strconv.ParseUint(next, 10, 63)
+	return err == nil && e == nil && made > named
+}
+
 func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	if !workflowEcho(m, out) {
 		return false
@@ -1038,7 +1051,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.ReviewTarget:
 		if op == "add_review" {
 			verdict := map[string]string{"approve": "approved", "deny": "denied", "revoke": "revoked"}
-			return v.Review == verdict[m["decision"].(string)] && workflowSuccessor(m["expected_revision"], v.Revision)
+			return v.Review == verdict[m["decision"].(string)] && workflowStopRevision(m["decision"] != "approve", m["expected_revision"], v.Revision)
 		}
 	case *wf.HeldDecision:
 		// With another outcome nobody knows what became of the action.
@@ -1053,7 +1066,7 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		}
 		return v.Revision != "0" || v.Limit == "0"
 	case *wf.Fence:
-		return v.Denied == (op == "revoke") && workflowSuccessor(m["expected_generation"], v.Generation)
+		return v.Denied == (op == "revoke") && workflowStopRevision(op == "revoke", m["expected_generation"], v.Generation)
 	case *wf.Artifact:
 		d, e := wf.Digest(out["manifest"])
 		return e == nil && d == v.ArtifactSHA256

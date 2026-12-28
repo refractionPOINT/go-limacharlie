@@ -12,6 +12,20 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.
 
+### Workflows: an update that waits for its review, and a stop that works at the first press
+
+These need the next workflow service. With an older one the new fields are empty.
+
+- **While an update waits for its review, or after it was denied, new starts go on with the release before it.** `Standing` of `ActivationStatus`, `FleetActivation` and `WorkflowFleetActivation` is that release: its own `State` and `Reason`, since when new starts use it, and in `LostTriggers` the ways to start it that the update took away. It is nil when nothing runs until the approval. `State` and `ReleaseSHA256` are those of the update, as before, and `WaitingSinceMS` says since when it waits. `Standing` of a `HealthEventBody` marks an event about that release.
+- **Fixed: a denial or a revocation that took effect no longer returns `invalid_response`.** The service takes `WorkflowAddReview` with `deny` or `revoke`, and `WorkflowRevoke`, also when somebody changed the object since you read it. The revision or generation in the answer can then be more than one higher than the one that you named. `approve` and `WorkflowClearRevocation` need the current one, as before.
+- `WorkflowCancelRun` and `WorkflowCancelBuild` no longer need `ExpectedRevision`. An older service refuses the call without it (`Status` 400).
+- `WorkflowFindPackage` returns the package that a workflow record names by its `package_sha256`. Take the `ArtifactSHA256` of the answer for `WorkflowGetPlanView`, `WorkflowGetBlob` and `WorkflowDownloadPackage`. It needs `workflow.get`. An older service answers `unavailable` with the reason `NOT_SUPPORTED`.
+- New codes of the `Warnings` of a policy: `running_version_loses` (the policy takes something away that the release before it uses while the policy waits for its review), `child_update_waits` (the update of a child workflow is not approved) and `lookup_not_found` (a step reads a lookup that does not exist). `BlockingChild` also names a child that is paused, with the reason `POLICY_PAUSED`.
+- A build whose source does not compile has a `Message` and a `Hint` for each mistake.
+- `WorkflowSharedConnection` has `Scope`, `TokenParams` and `ClientAuth`, for a connection of kind `oauth2` that signs in with a client ID and secret alone (client credentials). Before, `WorkflowGetSharedConnection` failed for a record with one of them. The type has a map now, so two of them can no longer be compared with `==`. `Code` and `Message` of `Probe` say why `WorkflowCheckConnection` could not sign in.
+- `ACLScopes` of `Run` and `QueueEntry` are the access scopes (`acl:`) that the content of a run is under. `ContentWithheld` of `Run` says why you do not see that content, and `Withheld` of `QueuePage` how many entries of the page are left out for it. A refusal for it has the reason `ACL_CONTENT_RESTRICTED`.
+- `LateStartsLastHour` and `LostStartsLastHour` of `Health` count the starts of D&R rules that ran late, and those that never ran. `LastLateStartMS` and `LastLostStartMS` say when the last one was.
+
 ### Workflows: runs are kept for 30 days, and usage of one day
 
 - The Workflows service keeps a run for 30 days after its end, and not for 90. So `SinceMS` of `WorkflowFleetAttention` finds no failed run from before that, `WorkflowObserveRuns` takes a window of at most 30 days, and `By` and `Reason` of a stop are empty from 30 days after its lift on. The history keeps an event for 60 days. `RetentionSeconds` of `CapturePolicy` is at most 2592000 (30 days), as before.

@@ -106,6 +106,11 @@ func (org *Organization) WorkflowExportEvidence(ctx context.Context, in wf.Expor
 	return workflowCall[wf.Export](ctx, org, "export_evidence", in)
 }
 
+// WorkflowFindPackage sends POST /packages/find once. Requires workflow.get.
+func (org *Organization) WorkflowFindPackage(ctx context.Context, in wf.FindPackageRequest) (*wf.Artifact, error) {
+	return workflowCall[wf.Artifact](ctx, org, "find_package", in)
+}
+
 // WorkflowGetActivationStatus sends GET /activations/{workflow} once. Requires workflow_policy.get.
 func (org *Organization) WorkflowGetActivationStatus(ctx context.Context, in wf.GetActivationStatusRequest) (*wf.ActivationStatus, error) {
 	return workflowCall[wf.ActivationStatus](ctx, org, "get_activation_status", in)

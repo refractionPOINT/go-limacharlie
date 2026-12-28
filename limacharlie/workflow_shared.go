@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -85,8 +86,9 @@ const (
 // WorkflowSharedConnection is a workflow_connection record: a connection as
 // a policy declares it inline (WorkflowConnection) plus an optional
 // TestSecret, a separate credential used only by WorkflowPreviewRead in the
-// test environment, and an optional IdempotencyHeader. The hive checks that
-// the writer may read every secret named.
+// test environment, an optional IdempotencyHeader, and what the token service
+// of an oauth2 connection is asked for. The hive checks that the writer may
+// read every secret named.
 type WorkflowSharedConnection struct {
 	WorkflowConnection
 	// TestSecret is hive://secret/<name>, of the same kind as Secret.
@@ -98,6 +100,16 @@ type WorkflowSharedConnection struct {
 	// lost is then sent again under the same value, instead of waiting for a
 	// person. Optional.
 	IdempotencyHeader string `json:"idempotency_header,omitempty"`
+	// Scope is the scope that an oauth2 connection asks its token service for,
+	// such as https://graph.microsoft.com/.default. Optional.
+	Scope string `json:"scope,omitempty"`
+	// TokenParams has further form fields that the token service of an oauth2
+	// connection needs, such as audience or resource: 1 to 8, and never a
+	// credential, because this record is readable. Optional.
+	TokenParams map[string]string `json:"token_params,omitempty"`
+	// ClientAuth says where an oauth2 connection sends the client's ID and
+	// secret: WorkflowClientAuthBody, the default, or WorkflowClientAuthBasic.
+	ClientAuth string `json:"client_auth,omitempty"`
 }
 
 // WorkflowLibraryItem is a workflow_library record.
@@ -289,8 +301,9 @@ func workflowDataJSON(d Dict) ([]byte, error) {
 
 // ValidateWorkflowSharedConnection checks a workflow_connection record
 // locally: the same host, kind, header and token URL rules as a policy
-// connection, secret references only, and no other field. A policy that
-// uses it must also list its host (and token URL host) in http_hosts.
+// connection, secret references only, and what an oauth2 connection asks its
+// token service for. A policy that uses it must also list its host (and token
+// URL host) in http_hosts.
 func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 	if err := c.WorkflowConnection.validate("connection", nil); err != nil {
 		return err
@@ -312,7 +325,59 @@ func ValidateWorkflowSharedConnection(c WorkflowSharedConnection) error {
 			return errors.New("connection.idempotency_header must be a header name that neither the client nor the credential uses")
 		}
 	}
+	return c.validateTokenRequest()
+}
+
+const (
+	workflowMaxTokenParams     = 8
+	workflowMaxTokenFieldBytes = 1024
+)
+
+var (
+	workflowTokenParamRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_.-]{0,63}$`)
+	// The service sets these fields itself, or they belong to another grant.
+	workflowTokenFields = []string{"grant_type", "scope", "client_id", "username", "code", "code_verifier", "redirect_uri", "response_type"}
+	// A name with one of these is that of a credential, which belongs into the secret.
+	workflowCredentialFieldParts = []string{"secret", "password", "passwd", "passcode", "token", "assertion", "credential", "apikey", "privatekey", "signature"}
+)
+
+// validateTokenRequest checks what the token service of an oauth2 connection is asked for.
+func (c WorkflowSharedConnection) validateTokenRequest() error {
+	if c.Kind != WorkflowConnectionOAuth2 {
+		if c.Scope != "" || len(c.TokenParams) != 0 || c.ClientAuth != "" {
+			return errors.New("connection.scope, token_params and client_auth are only for oauth2 connections")
+		}
+		return nil
+	}
+	if c.Scope != "" && !workflowTokenText(c.Scope) {
+		return fmt.Errorf("connection.scope must have at most %d bytes and no control character", workflowMaxTokenFieldBytes)
+	}
+	if c.ClientAuth != "" && c.ClientAuth != WorkflowClientAuthBody && c.ClientAuth != WorkflowClientAuthBasic {
+		return errors.New("connection.client_auth must be body or basic")
+	}
+	if len(c.TokenParams) > workflowMaxTokenParams {
+		return fmt.Errorf("connection.token_params must hold at most %d fields", workflowMaxTokenParams)
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.TokenParams)) {
+		lower := strings.ToLower(name)
+		plain := strings.NewReplacer("_", "", "-", "", ".", "").Replace(lower)
+		switch {
+		case !workflowTokenParamRe.MatchString(name):
+			return errors.New("connection.token_params: a name must start with a letter and hold at most 64 letters, digits, dots, hyphens and underscores")
+		case slices.Contains(workflowTokenFields, strings.ReplaceAll(lower, "-", "_")):
+			return fmt.Errorf("connection.token_params.%s must not be set here: the service sets the fields of the request itself", name)
+		case slices.ContainsFunc(workflowCredentialFieldParts, func(part string) bool { return strings.Contains(plain, part) }):
+			return fmt.Errorf("connection.token_params.%s must not be set here: its name is that of a credential, which belongs into the secret", name)
+		case !workflowTokenText(c.TokenParams[name]):
+			return fmt.Errorf("connection.token_params.%s must have 1 to %d bytes and no control character", name, workflowMaxTokenFieldBytes)
+		}
+	}
 	return nil
+}
+
+func workflowTokenText(text string) bool {
+	return text != "" && len(text) <= workflowMaxTokenFieldBytes && utf8.ValidString(text) &&
+		!strings.ContainsFunc(text, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
 // ValidateWorkflowTable checks a workflow_table record locally.
