@@ -28,6 +28,29 @@ func workflowStarterPath(path string) bool {
 	return true
 }
 
+// workflowServedGeneration checks that the answer is for the generation that was asked
+// for, "" for none, and the order of the list. Two generations may have the same epoch,
+// which is only a name for people. The first of the list is the newest.
+func workflowServedGeneration(asked string, c *wf.AuthoringCatalog) bool {
+	ids := map[string]bool{}
+	var own *wf.ServedGeneration
+	for i, g := range c.Generations {
+		if ids[g.ID] || i > 0 && g.Epoch > c.Generations[i-1].Epoch {
+			return false
+		}
+		ids[g.ID] = true
+		if g.ID == asked || i == 0 && asked == "newest" {
+			own = &c.Generations[i]
+		}
+	}
+	if asked == "" {
+		return true
+	}
+	// The pins are compared, and no ID is computed: a later service can have fields in them
+	// that were left out here.
+	return own != nil && workflowEqual(own.Runtime, c.Runtime) && own.Compiler == c.Compiler && own.Catalog == c.Catalog
+}
+
 func workflowAuthoringCatalog(c *wf.AuthoringCatalog) bool {
 	names, total := map[string]bool{}, 0
 	for _, starter := range c.Starters {

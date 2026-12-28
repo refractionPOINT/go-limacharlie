@@ -379,13 +379,15 @@ func TestWorkflowDayHealthAndStepIO(t *testing.T) {
 		"starts_last_hour": "0", "events_last_hour": "0", "failures_last_hour": "0", "refusals_last_hour": map[string]any{},
 		"thresholds": map[string]any{}, "state": "ok", "alerts": []any{}, "starts_last_day": "5", "failures_last_day": "1",
 		"recent_runs": []any{map[string]any{"run_id": oldArtifact, "state": "failed", "created_ms": 7}},
-		"triggers":    []any{map[string]any{"kind": "dr", "rules": []string{"general.triage"}}}, "rebuild_required": true, "rebuild_by_ms": 9}
+		"triggers":    []any{map[string]any{"kind": "dr", "rules": []string{"general.triage"}}}, "rebuild_required": true, "rebuild_by_ms": 9,
+		"connection_problems": map[string]any{"count": 1, "code": "a_later_code"}}
 	body = map[string]any{"items": []any{health}}
 	page, err := org.WorkflowListHealth(t.Context(), wf.ListHealthRequest{RecentRuns: 3})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, sent["recent_runs"])
 	require.True(t, page.Items[0].RebuildRequired)
 	require.EqualValues(t, 9, page.Items[0].RebuildByMS)
+	require.Equal(t, &wf.ConnectionProblems{Count: 1, Code: "a_later_code"}, page.Items[0].ConnectionProblems)
 	require.Equal(t, []wf.RecentRun{{RunID: oldArtifact, State: "failed", CreatedMS: 7}}, page.Items[0].RecentRuns)
 
 	body = map[string]any{"items": []any{}}

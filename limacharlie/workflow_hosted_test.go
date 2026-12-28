@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
@@ -81,6 +82,56 @@ func TestWorkflowHostedAuthoring(t *testing.T) {
 	_, err := org.WorkflowCompileProject(t.Context(), in)
 	require.True(t, IsWorkflowOutcomeUnknown(err))
 	require.Equal(t, 1, calls)
+}
+
+func TestWorkflowServedGenerations(t *testing.T) {
+	older, newer := strings.Repeat("6", 64), strings.Repeat("7", 64)
+	for _, tc := range []struct {
+		name, asked string
+		edit        func(*wf.AuthoringCatalog)
+		ok          bool
+	}{
+		{"newest", "newest", func(*wf.AuthoringCatalog) {}, true},
+		{"by ID", newer, func(*wf.AuthoringCatalog) {}, true},
+		{"older by ID", older, func(c *wf.AuthoringCatalog) {
+			g := c.Generations
+			g[0].Catalog, g[1].Catalog = g[1].Catalog, g[0].Catalog
+		}, true},
+		{"same epoch", "newest", func(c *wf.AuthoringCatalog) { c.Generations[1].Epoch = 7 }, true},
+		{"not asked", "", func(c *wf.AuthoringCatalog) { c.Generations = nil }, true},
+		{"not asked, order", "", func(c *wf.AuthoringCatalog) { c.Generations[0].Epoch = 5 }, false},
+		{"not asked, twice", "", func(c *wf.AuthoringCatalog) { c.Generations[1].ID = newer }, false},
+		{"another one than asked", older, func(*wf.AuthoringCatalog) {}, false},
+		{"not in the list", oldArtifact, func(*wf.AuthoringCatalog) {}, false},
+		{"no list", "newest", func(c *wf.AuthoringCatalog) { c.Generations = nil }, false},
+		{"not the newest", "newest", func(c *wf.AuthoringCatalog) { c.Generations[0].Catalog.SHA256 = oldArtifact }, false},
+		{"order", newer, func(c *wf.AuthoringCatalog) { c.Generations[0].Epoch = 5 }, false},
+		{"twice", newer, func(c *wf.AuthoringCatalog) { c.Generations[1].ID = newer }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalog := hostedTestCatalog(t)
+			own := wf.ServedGeneration{ID: newer, Epoch: 7, Runtime: catalog.Runtime, Compiler: catalog.Compiler, Catalog: catalog.Catalog}
+			old := own
+			old.ID, old.Epoch, old.Catalog.SHA256 = older, 6, newArtifact
+			catalog.Generations = []wf.ServedGeneration{own, old}
+			tc.edit(&catalog)
+			query := ""
+			if tc.asked != "" {
+				query = "generation=" + tc.asked
+			}
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				require.Equal(t, query, r.URL.RawQuery)
+				return workflowResponse(200, catalog)
+			})
+			got, err := org.WorkflowGetAuthoringCatalog(t.Context(), wf.GetAuthoringCatalogRequest{Generation: tc.asked})
+			if tc.ok {
+				require.NoError(t, err)
+				require.Equal(t, catalog, *got)
+			} else {
+				require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+			}
+		})
+	}
 }
 
 func TestWorkflowHostedReportPaging(t *testing.T) {
