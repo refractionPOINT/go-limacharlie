@@ -785,13 +785,14 @@ type HttpGetInput struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 type HttpSendInput struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Params  map[string]string `json:"params,omitempty"`
-	Query   map[string]string `json:"query,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Json    json.RawMessage   `json:"json,omitempty"`
-	Text    string            `json:"text,omitempty"`
+	Method  string                     `json:"method"`
+	Path    string                     `json:"path"`
+	Params  map[string]string          `json:"params,omitempty"`
+	Query   map[string]string          `json:"query,omitempty"`
+	Headers map[string]string          `json:"headers,omitempty"`
+	Json    json.RawMessage            `json:"json,omitempty"`
+	Text    string                     `json:"text,omitempty"`
+	Form    map[string]json.RawMessage `json:"form,omitempty"`
 }
 type HttpResponse struct {
 	Status      uint64          `json:"status"`
@@ -1112,6 +1113,7 @@ type Build struct {
 	PackageSHA256   string       `json:"package_sha256,omitempty"`
 	Diagnostics     []Diagnostic `json:"diagnostics,omitempty"`
 	InventorySHA256 string       `json:"inventory_sha256,omitempty"`
+	Image           string       `json:"image,omitempty"`
 }
 type Starter struct {
 	Name          string            `json:"name"`
@@ -1220,6 +1222,7 @@ type ReleaseSummary struct {
 	GrantChanges   *GrantChanges `json:"grant_changes,omitempty"`
 	Lift           string        `json:"lift,omitempty"`
 	BlockingChild  string        `json:"blocking_child,omitempty"`
+	Cause          *ReleaseCause `json:"cause,omitempty"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -1258,6 +1261,7 @@ type ReleaseDetails struct {
 	Gate           ReleaseGate     `json:"gate"`
 	Cursor         string          `json:"cursor,omitempty"`
 	About          *About          `json:"about,omitempty"`
+	Cause          *ReleaseCause   `json:"cause,omitempty"`
 	Asks           []AskDetail     `json:"asks,omitempty"`
 	AISteps        []AiStep        `json:"ai_steps,omitempty"`
 }
@@ -1279,6 +1283,40 @@ type HttpEndpoint struct {
 	Activity          string            `json:"activity,omitempty"`
 	CodeChooses       []string          `json:"code_chooses,omitempty"`
 }
+type ChangedField struct {
+	Field  string `json:"field"`
+	Before string `json:"before,omitempty"`
+	After  string `json:"after,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
+}
+type ChangedRecord struct {
+	Kind       string         `json:"kind"`
+	Name       string         `json:"name"`
+	Child      string         `json:"child,omitempty"`
+	Fields     []ChangedField `json:"fields"`
+	By         string         `json:"by,omitempty"`
+	ByLabel    string         `json:"by_label,omitempty"`
+	AtMS       uint64         `json:"at_ms,omitempty"`
+	LastWriter bool           `json:"last_writer,omitempty"`
+	Notes      []string       `json:"notes,omitempty"`
+}
+type RecordEditor struct {
+	Kind    string `json:"kind,omitempty"`
+	Name    string `json:"name,omitempty"`
+	By      string `json:"by,omitempty"`
+	ByLabel string `json:"by_label,omitempty"`
+	AtMS    uint64 `json:"at_ms,omitempty"`
+}
+type ReleaseCause struct {
+	ReplacedSHA256 string          `json:"replaced_sha256"`
+	SinceSHA256    string          `json:"since_sha256"`
+	AtMS           uint64          `json:"at_ms"`
+	Saved          bool            `json:"saved"`
+	Records        []ChangedRecord `json:"records"`
+	RecordsMore    uint64          `json:"records_more,omitempty"`
+	Editors        []RecordEditor  `json:"editors,omitempty"`
+	EditorsMore    uint64          `json:"editors_more,omitempty"`
+}
 type ReviewTarget struct {
 	Workflow      string         `json:"workflow"`
 	ReleaseSHA256 string         `json:"release_sha256"`
@@ -1295,6 +1333,7 @@ type ReviewTarget struct {
 	ConstantTags  []string       `json:"constant_tags,omitempty"`
 	DynamicTags   bool           `json:"dynamic_tags,omitempty"`
 	About         *About         `json:"about,omitempty"`
+	Cause         *ReleaseCause  `json:"cause,omitempty"`
 	Asks          []AskDetail    `json:"asks,omitempty"`
 	AISteps       []AiStep       `json:"ai_steps,omitempty"`
 	HttpCalls     []HttpEndpoint `json:"http_calls,omitzero"`
@@ -1322,6 +1361,10 @@ type StandingRelease struct {
 	Reason        string   `json:"reason,omitempty"`
 	LostTriggers  []string `json:"lost_triggers,omitempty"`
 }
+type ChangeRefusal struct {
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
 type ActivationStatus struct {
 	Workflow        string           `json:"workflow"`
 	State           string           `json:"state"`
@@ -1342,6 +1385,8 @@ type ActivationStatus struct {
 	Stop            *Stop            `json:"stop,omitempty"`
 	WaitingSinceMS  uint64           `json:"waiting_since_ms,omitempty"`
 	Standing        *StandingRelease `json:"standing,omitempty"`
+	Cause           *ReleaseCause    `json:"cause,omitempty"`
+	ChangeRefusal   *ChangeRefusal   `json:"change_refusal,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -2005,6 +2050,7 @@ type Job struct {
 	Ask                 *JobAsk        `json:"ask,omitempty"`
 	AIAsks              []string       `json:"ai_asks,omitempty"`
 	RestoreHold         *RestoreHold   `json:"restore_hold,omitempty"`
+	Image               string         `json:"image,omitempty"`
 }
 type Event struct {
 	JobID          string       `json:"job_id"`
@@ -2023,6 +2069,7 @@ type Event struct {
 	Failure        string       `json:"failure,omitempty"`
 	CommittedAt    string       `json:"committed_at"`
 	Ask            *JobAsk      `json:"ask,omitempty"`
+	Image          string       `json:"image,omitempty"`
 }
 type Obligation struct {
 	ObligationID string        `json:"obligation_id"`
@@ -2263,6 +2310,7 @@ type HealthEventBody struct {
 	TablesNotCompared     []string         `json:"tables_not_compared,omitempty"`
 	TablesNotComparedMore uint64           `json:"tables_not_compared_more,omitempty"`
 	Standing              bool             `json:"standing,omitempty"`
+	Cause                 *ReleaseCause    `json:"cause,omitempty"`
 }
 type StillForbidden struct {
 	Kind          string `json:"kind"`
@@ -2309,18 +2357,19 @@ type QueuePage struct {
 	Cursor      string       `json:"cursor,omitempty"`
 }
 type ReleaseHistoryEntry struct {
-	ReleaseSHA256 string `json:"release_sha256"`
-	PackageSHA256 string `json:"package_sha256"`
-	Profile       string `json:"profile"`
-	SelectedMS    uint64 `json:"selected_ms"`
-	DeselectedMS  uint64 `json:"deselected_ms,omitempty"`
-	Author        string `json:"author"`
-	AuthorLabel   string `json:"author_label,omitempty"`
-	Policy        Object `json:"policy"`
-	Live          bool   `json:"live"`
-	Reviewer      string `json:"reviewer,omitempty"`
-	ReviewerLabel string `json:"reviewer_label,omitempty"`
-	Review        string `json:"review,omitempty"`
+	ReleaseSHA256 string        `json:"release_sha256"`
+	PackageSHA256 string        `json:"package_sha256"`
+	Profile       string        `json:"profile"`
+	SelectedMS    uint64        `json:"selected_ms"`
+	DeselectedMS  uint64        `json:"deselected_ms,omitempty"`
+	Author        string        `json:"author"`
+	AuthorLabel   string        `json:"author_label,omitempty"`
+	Policy        Object        `json:"policy"`
+	Live          bool          `json:"live"`
+	Reviewer      string        `json:"reviewer,omitempty"`
+	ReviewerLabel string        `json:"reviewer_label,omitempty"`
+	Review        string        `json:"review,omitempty"`
+	Cause         *ReleaseCause `json:"cause,omitempty"`
 }
 type ReleaseHistoryPage struct {
 	Workflow string                `json:"workflow"`
