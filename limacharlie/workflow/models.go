@@ -623,6 +623,30 @@ type SearchResult struct {
 	Count   uint64   `json:"count"`
 	Partial bool     `json:"partial"`
 }
+type SearchInput2 struct {
+	Query   string `json:"query"`
+	StartMS uint64 `json:"start_ms"`
+	EndMS   uint64 `json:"end_ms"`
+	Stream  string `json:"stream,omitempty"`
+	Limit   uint64 `json:"limit,omitempty"`
+	Cursor  string `json:"cursor,omitempty"`
+}
+type SearchMissing struct {
+	LargeEvents  uint64   `json:"large_events"`
+	LargeRows    uint64   `json:"large_rows"`
+	ReadErrors   uint64   `json:"read_errors"`
+	Unreadable   uint64   `json:"unreadable"`
+	TooSlow      uint64   `json:"too_slow"`
+	Other        uint64   `json:"other"`
+	OtherReasons []string `json:"other_reasons"`
+}
+type SearchResult2 struct {
+	Rows    []Object      `json:"rows"`
+	Count   uint64        `json:"count"`
+	Cursor  string        `json:"cursor"`
+	Stopped string        `json:"stopped"`
+	Missing SearchMissing `json:"missing"`
+}
 type DetectionRef struct {
 	DetectionID string `json:"detection_id"`
 }

@@ -1040,6 +1040,27 @@
       ],
       "version": "1"
     },
+    "search.query@2": {
+      "adapter": "lc",
+      "approval": false,
+      "description": "Read one page (up to 100 rows) of a search over a time window; pass the cursor back for the next. missing counts what could not be read. A search that would be billed is refused before it starts.",
+      "inputs": "SearchInput2",
+      "kind": "read",
+      "outputs": "SearchResult2",
+      "permissions": [
+        "insight.evt.get"
+      ],
+      "receipt": "none",
+      "refusals": [
+        "access_denied",
+        "cursor_expired",
+        "destination_busy",
+        "invalid_request",
+        "query_refused",
+        "search_not_free"
+      ],
+      "version": "1"
+    },
     "sensor.count@1": {
       "adapter": "lc",
       "approval": false,
