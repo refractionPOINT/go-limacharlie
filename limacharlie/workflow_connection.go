@@ -30,6 +30,18 @@ const (
 	WorkflowConnectionOAuth2 = "oauth2"
 )
 
+// The kinds that only a workflow_connection record can have, and no connection
+// that a policy declares inline. The service signs each request, and no code of
+// a workflow sees the key.
+const (
+	// WorkflowConnectionAWS: the secret is JSON {"access_key_id",
+	// "secret_access_key"}, of a user or role of AWS.
+	WorkflowConnectionAWS = "aws"
+	// WorkflowConnectionGoogle: the secret is the whole key file of a Google
+	// service account.
+	WorkflowConnectionGoogle = "google_service_account"
+)
+
 // Where an oauth2 connection sends the client's ID and secret.
 const (
 	// WorkflowClientAuthBody: in the form of the request. The default.
@@ -58,7 +70,8 @@ type WorkflowConnection struct {
 	// Secret is hive://secret/<name>. Granting it requires read access to
 	// that secret.
 	Secret string `json:"secret"`
-	// Kind is one of the WorkflowConnection* constants.
+	// Kind is one of the WorkflowConnection* constants. WorkflowConnectionAWS and
+	// WorkflowConnectionGoogle are for a WorkflowSharedConnection only.
 	Kind string `json:"kind"`
 	// Header is the header an api_key connection sends its key in. Required
 	// for api_key and refused for any other kind.
