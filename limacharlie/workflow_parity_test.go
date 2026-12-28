@@ -405,17 +405,17 @@ func TestWorkflowMutationSuccessEcho(t *testing.T) {
 }
 
 // A denial and a revocation take effect whatever revision they name, so the one that they made can
-// be more than one higher. What lets something happen makes the next one.
+// be any: with 3 stored and 5 named, it is 4. What lets something happen makes the next one.
 func TestWorkflowStopWithAnOldRevision(t *testing.T) {
 	for _, tc := range []struct {
 		revision       string
 		stop, approval bool
-	}{{"6", false, false}, {"7", false, false}, {"8", true, true}, {"9", true, false}, {"12", true, false}} {
+	}{{"0", false, false}, {"04", false, false}, {"4", true, false}, {"5", true, false}, {"6", true, true}, {"7", true, false}, {"12", true, false}} {
 		var response any
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, response) })
 		for decision, review := range map[string]string{"approve": "approved", "deny": "denied", "revoke": "revoked"} {
 			response = wf.ReviewTarget{Workflow: "triage", Author: "apikey:writer", Reviewer: "user:reviewer", PackageSHA256: oldArtifact, ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, Review: review, Revision: tc.revision}
-			_, e := org.WorkflowAddReview(t.Context(), wf.AddReviewRequest{ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, ExpectedRevision: "7", IdempotencyKey: "review", Decision: decision})
+			_, e := org.WorkflowAddReview(t.Context(), wf.AddReviewRequest{ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, ExpectedRevision: "5", IdempotencyKey: "review", Decision: decision})
 			ok := tc.stop
 			if decision == "approve" {
 				ok = tc.approval
@@ -423,11 +423,19 @@ func TestWorkflowStopWithAnOldRevision(t *testing.T) {
 			require.Equal(t, ok, e == nil, "%s to %s: %v", decision, tc.revision, e)
 			require.Equal(t, !ok, IsWorkflowOutcomeUnknown(e))
 		}
+		// The rest of the answer still has to be that of this stop.
+		for _, other := range []wf.ReviewTarget{{ReleaseSHA256: newArtifact, Review: "approved"}, {ReleaseSHA256: newArtifact, Review: "revoked"}, {ReleaseSHA256: oldArtifact, Review: "denied"}} {
+			response = wf.ReviewTarget{Workflow: "triage", Author: "apikey:writer", Reviewer: "user:reviewer", PackageSHA256: oldArtifact, ReleaseSHA256: other.ReleaseSHA256, ProofSHA256: oldArtifact, Review: other.Review, Revision: tc.revision}
+			_, e := org.WorkflowAddReview(t.Context(), wf.AddReviewRequest{ReleaseSHA256: newArtifact, ProofSHA256: oldArtifact, ExpectedRevision: "5", IdempotencyKey: "review", Decision: "deny"})
+			require.True(t, IsWorkflowOutcomeUnknown(e), "%s of %s: %v", other.Review, other.ReleaseSHA256, e)
+		}
 		response = wf.Fence{RevocationID: oldArtifact, Generation: tc.revision, Denied: true}
-		_, e := org.WorkflowRevoke(t.Context(), wf.RevokeRequest{Selector: "workflow", Value: "triage", Reason: "stop", ExpectedGeneration: "7", IdempotencyKey: "revoke"})
+		_, e := org.WorkflowRevoke(t.Context(), wf.RevokeRequest{Selector: "workflow", Value: "triage", Reason: "stop", ExpectedGeneration: "5", IdempotencyKey: "revoke"})
 		require.Equal(t, tc.stop, e == nil, "revoke to %s: %v", tc.revision, e)
 		response = wf.Fence{RevocationID: oldArtifact, Generation: tc.revision}
-		_, e = org.WorkflowClearRevocation(t.Context(), wf.ClearRevocationRequest{RevocationID: oldArtifact, Reason: "go", ExpectedGeneration: "7", IdempotencyKey: "clear"})
+		_, e = org.WorkflowRevoke(t.Context(), wf.RevokeRequest{Selector: "workflow", Value: "triage", Reason: "stop", ExpectedGeneration: "5", IdempotencyKey: "revoke"})
+		require.True(t, IsWorkflowOutcomeUnknown(e), "revoke without a denial: %v", e)
+		_, e = org.WorkflowClearRevocation(t.Context(), wf.ClearRevocationRequest{RevocationID: oldArtifact, Reason: "go", ExpectedGeneration: "5", IdempotencyKey: "clear"})
 		require.Equal(t, tc.approval, e == nil, "clear to %s: %v", tc.revision, e)
 	}
 }

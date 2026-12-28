@@ -947,16 +947,15 @@ func workflowSuccessor(v any, next string) bool {
 }
 
 // A denial and a revocation take effect whatever revision the caller names, so that something
-// can be stopped at the first press. Their answer has the revision that they made, which can be
-// more than one after the named one. What lets something happen needs the current revision.
+// can be stopped at the first press. Their answer has the revision that they made. It says nothing
+// about the named one: it can even be lower, when the caller read a revision that the service no
+// longer has. What lets something happen needs the current revision, and makes the next one.
 func workflowStopRevision(stop bool, v any, next string) bool {
 	if !stop {
 		return workflowSuccessor(v, next)
 	}
-	s, _ := v.(string)
-	named, err := strconv.ParseUint(s, 10, 63)
-	made, e := strconv.ParseUint(next, 10, 63)
-	return err == nil && e == nil && made > named
+	made, err := strconv.ParseUint(next, 10, 63)
+	return err == nil && made > 0 && strconv.FormatUint(made, 10) == next
 }
 
 func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
