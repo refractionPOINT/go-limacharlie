@@ -25,6 +25,14 @@ These need the next workflow service.
 - `Triggers` of `Health` is an empty list, and not nil, when no trigger can start the workflow now, for example while it is paused.
 - `Operation` of `StepSide` names the operation of a step in the comparison of a replay.
 
+### Removed: what the workflow service said about records that changed after an approval
+
+The service no longer makes a release of its own when a record that a workflow uses changes, so it does not send these any more.
+
+- The types `ReleaseCause`, `ChangedRecord`, `ChangedField`, `RecordEditor`, `NewRecord`, `UnreviewedChanges`, `ClearedStop` and `ChangeRefusal`.
+- The fields `Cause`, `NeedsSave`, `ChangeRefusal`, `NewRecords`, `NewRecordsMore`, `Unreviewed` and `ClearedStops` of the types that had them, `NeedsSave` of `WorkflowFleetActivation` among them.
+- The limit `record_changes_per_hour`.
+
 ### Workflows: what a reviewer has to know, and connections to AWS and Google Cloud
 
 These need the next workflow service. With an older one the new fields are empty.
