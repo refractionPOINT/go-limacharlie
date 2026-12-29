@@ -146,10 +146,10 @@ An inconsistent create response leaves the outcome unknown.
    That write activates it. Editing just the draft leaves the live release
    alone. Use `WorkflowGetActivationStatus` or `WorkflowListActivationStatusPages`
    to observe the result with `workflow_policy.get`.
-5. Review is optional. If `require_review` is true, another user or API key
-   with `workflow.approve` can call `WorkflowGetReviewTarget` and submit
-   `WorkflowAddReview` with the release, proof, revision, decision and a
-   unique idempotency key. The review target reports `CanReview`.
+5. Review is optional. If `require_review` is true, a user or API key
+   with `workflow.approve`, also the one who saved the policy, can call
+   `WorkflowGetReviewTarget` and submit `WorkflowAddReview` with the release,
+   proof, revision, decision and a unique idempotency key. The review target reports `CanReview`.
 
 #### Keyed starts, history and fleet status
 
