@@ -243,7 +243,7 @@ func TestWorkflowDecideHeldAction(t *testing.T) {
 	ask := func(decision, outcome, approval string) error {
 		in := in
 		in.Decision = decision
-		reply := wf.HeldDecision{RunID: in.RunID, JobID: in.JobID, Outcome: outcome, ApprovalID: approval, State: "running", Revision: "5"}
+		reply := wf.HeldDecision{RunID: in.RunID, JobID: in.JobID, Workflow: "contain", Operation: "sensor.isolate@1", Outcome: outcome, ApprovalID: approval, State: "running", Revision: "5"}
 		g := &testFleetGateway{replies: []any{reply}}
 		got, err := g.org(t).WorkflowDecideHeldAction(t.Context(), in)
 		require.True(t, strings.HasSuffix(g.paths[0], "/runs/"+in.RunID+"/effects/"+in.EffectID+"/held-decision"))

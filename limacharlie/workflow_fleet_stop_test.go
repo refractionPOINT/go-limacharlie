@@ -231,6 +231,37 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", testAttention("waiting_for_sandbox", 1, 20)))
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a kind that nobody asked for")
 
+	// Workflows whose alerts wait for an hourly limit have no run. Their order is by the hash of the name.
+	over := func(n int, workflow string) WorkflowFleetAttentionItem {
+		return WorkflowFleetAttentionItem{Name: "Tenant", AttentionItem: wf.AttentionItem{
+			OID: workflowTestOID(n), Kind: "start_limit", Workflow: workflow, AtMS: 10,
+			Limits: []wf.StartsWaitingForLimit{{Limit: "max_starts_per_hour", Waiting: 7, SinceMS: 10, ExpiredLastHour: 2}},
+		}}
+	}
+	in = WorkflowFleetAttentionRequest{Kinds: []string{"start_limit"}, CountKinds: []string{"start_limit"}}
+	// The SHA-256 begins with 0f916789 of triage, 310ff200 of close, dd9245cc of contain.
+	limits := testAttentionPage(true, "", over(1, "triage"), over(1, "close"), over(1, "contain"))
+	limits.Totals = &WorkflowFleetAttentionTotals{StartLimit: &rows}
+	limits.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), StartLimit: &rows}}}
+	page, sent, err = ask(in, limits)
+	require.NoError(t, err)
+	require.Equal(t, &limits, page)
+	require.Equal(t, Dict{"kinds": []any{"start_limit"}, "count_kinds": []any{"start_limit"}}, sent)
+	for name, change := range map[string]func(Dict){
+		"no limits":     func(d Dict) { delete(d["items"].([]any)[0].(map[string]any), "limits") },
+		"a run":         func(d Dict) { d["items"].([]any)[0].(map[string]any)["run_id"] = oldArtifact },
+		"another order": func(d Dict) { i := d["items"].([]any); i[0], i[1] = i[1], i[0] },
+	} {
+		wrong := asDict(t, limits)
+		change(wrong)
+		_, _, err = ask(in, wrong)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+	}
+	noRun := asDict(t, testAttentionPage(true, "", testAttention("failed", 1, 20)))
+	delete(noRun["items"].([]any)[0].(map[string]any), "run_id")
+	_, _, err = ask(WorkflowFleetAttentionRequest{}, noRun)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a failed run without its id")
+
 	// Nil counts the first three kinds, and an empty list none.
 	in = WorkflowFleetAttentionRequest{CountKinds: []string{"waiting"}}
 	some := testAttentionPage(true, "")
