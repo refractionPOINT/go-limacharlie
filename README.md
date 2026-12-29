@@ -165,7 +165,7 @@ An inconsistent create response leaves the outcome unknown.
   current live controls. A release outside the history must be published
   again.
 - `WorkflowFleetActivationsPages` lists policy status across your
-  organizations. An org whose region did not answer is listed with state
+  organizations. An org whose region gave no usable answer is listed with state
   `unknown` and reason `SITE_UNAVAILABLE`. With `NOT_SUPPORTED` its region
   cannot answer this yet, so it may have workflows that nobody read, and with
   `NOT_OPEN` Workflows is not open in its region.

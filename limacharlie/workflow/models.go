@@ -307,6 +307,7 @@ type StepSide struct {
 	Reason        string          `json:"reason,omitempty"`
 	Failure       string          `json:"failure,omitempty"`
 	Branch        string          `json:"branch,omitempty"`
+	Operation     string          `json:"operation,omitempty"`
 	Output        json.RawMessage `json:"output,omitempty"`
 	OutputOmitted string          `json:"output_omitted,omitempty"`
 }
@@ -1262,8 +1263,6 @@ type ReleaseSummary struct {
 	GrantChanges   *GrantChanges `json:"grant_changes,omitempty"`
 	Lift           string        `json:"lift,omitempty"`
 	BlockingChild  string        `json:"blocking_child,omitempty"`
-	Cause          *ReleaseCause `json:"cause,omitempty"`
-	NeedsSave      bool          `json:"needs_save,omitempty"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -1302,7 +1301,6 @@ type ReleaseDetails struct {
 	Gate           ReleaseGate     `json:"gate"`
 	Cursor         string          `json:"cursor,omitempty"`
 	About          *About          `json:"about,omitempty"`
-	Cause          *ReleaseCause   `json:"cause,omitempty"`
 	Asks           []AskDetail     `json:"asks,omitempty"`
 	AISteps        []AiStep        `json:"ai_steps,omitempty"`
 }
@@ -1338,73 +1336,6 @@ type HttpEndpoint struct {
 	Sets              []string          `json:"sets,omitempty"`
 	PathUnclear       bool              `json:"path_unclear,omitempty"`
 }
-type ChangedField struct {
-	Field  string `json:"field"`
-	Before string `json:"before,omitempty"`
-	After  string `json:"after,omitempty"`
-	Hidden bool   `json:"hidden,omitempty"`
-}
-type ChangedRecord struct {
-	Kind       string         `json:"kind"`
-	Name       string         `json:"name"`
-	Child      string         `json:"child,omitempty"`
-	Fields     []ChangedField `json:"fields"`
-	By         string         `json:"by,omitempty"`
-	ByLabel    string         `json:"by_label,omitempty"`
-	AtMS       uint64         `json:"at_ms,omitempty"`
-	LastWriter bool           `json:"last_writer,omitempty"`
-	Notes      []string       `json:"notes,omitempty"`
-}
-type RecordEditor struct {
-	Kind    string `json:"kind,omitempty"`
-	Name    string `json:"name,omitempty"`
-	By      string `json:"by,omitempty"`
-	ByLabel string `json:"by_label,omitempty"`
-	AtMS    uint64 `json:"at_ms,omitempty"`
-	Yours   bool   `json:"yours,omitempty"`
-}
-type ReleaseCause struct {
-	ReplacedSHA256 string          `json:"replaced_sha256"`
-	SinceSHA256    string          `json:"since_sha256"`
-	AtMS           uint64          `json:"at_ms"`
-	Saved          bool            `json:"saved"`
-	Records        []ChangedRecord `json:"records"`
-	RecordsMore    uint64          `json:"records_more,omitempty"`
-	Editors        []RecordEditor  `json:"editors,omitempty"`
-	EditorsMore    uint64          `json:"editors_more,omitempty"`
-}
-type NewRecord struct {
-	Kind        string `json:"kind"`
-	Name        string `json:"name"`
-	Child       string `json:"child,omitempty"`
-	MadeBy      string `json:"made_by,omitempty"`
-	MadeByLabel string `json:"made_by_label,omitempty"`
-	MadeMS      uint64 `json:"made_ms,omitempty"`
-	By          string `json:"by,omitempty"`
-	ByLabel     string `json:"by_label,omitempty"`
-	AtMS        uint64 `json:"at_ms,omitempty"`
-	Yours       bool   `json:"yours,omitempty"`
-}
-type UnreviewedChanges struct {
-	Editors     []RecordEditor `json:"editors"`
-	EditorsMore uint64         `json:"editors_more,omitempty"`
-	OffBy       string         `json:"off_by,omitempty"`
-	OffByLabel  string         `json:"off_by_label,omitempty"`
-	OffMS       uint64         `json:"off_ms,omitempty"`
-	OnBy        string         `json:"on_by,omitempty"`
-	OnByLabel   string         `json:"on_by_label,omitempty"`
-	OnMS        uint64         `json:"on_ms,omitempty"`
-}
-type ClearedStop struct {
-	Scope          string `json:"scope"`
-	Reason         string `json:"reason"`
-	By             string `json:"by,omitempty"`
-	ByLabel        string `json:"by_label,omitempty"`
-	AtMS           uint64 `json:"at_ms"`
-	ClearedBy      string `json:"cleared_by,omitempty"`
-	ClearedByLabel string `json:"cleared_by_label,omitempty"`
-	ClearedMS      uint64 `json:"cleared_ms"`
-}
 type PolicySave struct {
 	Child         string   `json:"child,omitempty"`
 	By            string   `json:"by,omitempty"`
@@ -1438,12 +1369,6 @@ type ReviewTarget struct {
 	ConstantTags      []string           `json:"constant_tags,omitempty"`
 	DynamicTags       bool               `json:"dynamic_tags,omitempty"`
 	About             *About             `json:"about,omitempty"`
-	Cause             *ReleaseCause      `json:"cause,omitempty"`
-	NewRecords        []NewRecord        `json:"new_records,omitempty"`
-	NewRecordsMore    uint64             `json:"new_records_more,omitempty"`
-	Unreviewed        *UnreviewedChanges `json:"unreviewed,omitempty"`
-	ClearedStops      []ClearedStop      `json:"cleared_stops,omitempty"`
-	NeedsSave         bool               `json:"needs_save,omitempty"`
 	PolicySaves       []PolicySave       `json:"policy_saves,omitempty"`
 	PolicySavesMore   uint64             `json:"policy_saves_more,omitempty"`
 	ApprovalTakenBack *ApprovalTakenBack `json:"approval_taken_back,omitempty"`
@@ -1475,10 +1400,6 @@ type StandingRelease struct {
 	Reason        string   `json:"reason,omitempty"`
 	LostTriggers  []string `json:"lost_triggers,omitempty"`
 }
-type ChangeRefusal struct {
-	Field   string `json:"field,omitempty"`
-	Message string `json:"message"`
-}
 type ActivationStatus struct {
 	Workflow        string           `json:"workflow"`
 	State           string           `json:"state"`
@@ -1500,9 +1421,6 @@ type ActivationStatus struct {
 	Stop            *Stop            `json:"stop,omitempty"`
 	WaitingSinceMS  uint64           `json:"waiting_since_ms,omitempty"`
 	Standing        *StandingRelease `json:"standing,omitempty"`
-	Cause           *ReleaseCause    `json:"cause,omitempty"`
-	ChangeRefusal   *ChangeRefusal   `json:"change_refusal,omitempty"`
-	NeedsSave       bool             `json:"needs_save,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -1968,40 +1886,41 @@ type RunScope struct {
 	Scope     string `json:"scope"`
 }
 type Run struct {
-	RunID            string            `json:"run_id"`
-	Workflow         string            `json:"workflow"`
-	State            string            `json:"state"`
-	Revision         string            `json:"revision"`
-	ArtifactSHA256   string            `json:"artifact_sha256"`
-	ReleaseSHA256    string            `json:"release_sha256"`
-	BindingsSHA256   string            `json:"bindings_sha256"`
-	CreatedMS        uint64            `json:"created_ms"`
-	DeadlineMS       uint64            `json:"deadline_ms"`
-	Reason           string            `json:"reason,omitempty"`
-	Key              string            `json:"key,omitempty"`
-	SourceOID        string            `json:"source_oid,omitempty"`
-	Trigger          string            `json:"trigger"`
-	NotBeforeMS      uint64            `json:"not_before_ms,omitempty"`
-	StartedMS        uint64            `json:"started_ms,omitempty"`
-	EndedMS          uint64            `json:"ended_ms,omitempty"`
-	FailedStep       string            `json:"failed_step,omitempty"`
-	Attempts         uint64            `json:"attempts,omitempty"`
-	PendingApprovals []PendingApproval `json:"pending_approvals,omitempty"`
-	MoreApprovals    bool              `json:"more_approvals,omitempty"`
-	ParentRunID      string            `json:"parent_run_id,omitempty"`
-	StartedBy        string            `json:"started_by,omitempty"`
-	StartedByLabel   string            `json:"started_by_label,omitempty"`
-	Rule             string            `json:"rule,omitempty"`
-	LateMS           uint64            `json:"late_ms,omitempty"`
-	HandledFailures  *HandledFailures  `json:"handled_failures,omitempty"`
-	Findings         *Findings         `json:"findings,omitempty"`
-	EndsAs           string            `json:"ends_as,omitempty"`
-	WaitsFor         []string          `json:"waits_for,omitempty"`
-	WaitingSinceMS   uint64            `json:"waiting_since_ms,omitempty"`
-	About            *RunAbout         `json:"about,omitempty"`
-	Restored         *Restored         `json:"restored,omitempty"`
-	ACLScopes        []RunScope        `json:"acl_scopes,omitempty"`
-	ContentWithheld  string            `json:"content_withheld,omitempty"`
+	RunID              string            `json:"run_id"`
+	Workflow           string            `json:"workflow"`
+	State              string            `json:"state"`
+	Revision           string            `json:"revision"`
+	ArtifactSHA256     string            `json:"artifact_sha256"`
+	ReleaseSHA256      string            `json:"release_sha256"`
+	BindingsSHA256     string            `json:"bindings_sha256"`
+	CreatedMS          uint64            `json:"created_ms"`
+	DeadlineMS         uint64            `json:"deadline_ms"`
+	Reason             string            `json:"reason,omitempty"`
+	Key                string            `json:"key,omitempty"`
+	SourceOID          string            `json:"source_oid,omitempty"`
+	Trigger            string            `json:"trigger"`
+	NotBeforeMS        uint64            `json:"not_before_ms,omitempty"`
+	StartedMS          uint64            `json:"started_ms,omitempty"`
+	EndedMS            uint64            `json:"ended_ms,omitempty"`
+	FailedStep         string            `json:"failed_step,omitempty"`
+	Attempts           uint64            `json:"attempts,omitempty"`
+	PendingApprovals   []PendingApproval `json:"pending_approvals,omitempty"`
+	MoreApprovals      bool              `json:"more_approvals,omitempty"`
+	ParentRunID        string            `json:"parent_run_id,omitempty"`
+	StartedBy          string            `json:"started_by,omitempty"`
+	StartedByLabel     string            `json:"started_by_label,omitempty"`
+	Rule               string            `json:"rule,omitempty"`
+	LateMS             uint64            `json:"late_ms,omitempty"`
+	HandledFailures    *HandledFailures  `json:"handled_failures,omitempty"`
+	Findings           *Findings         `json:"findings,omitempty"`
+	EndsAs             string            `json:"ends_as,omitempty"`
+	WaitsFor           []string          `json:"waits_for,omitempty"`
+	WaitingSinceMS     uint64            `json:"waiting_since_ms,omitempty"`
+	SandboxWaitSinceMS uint64            `json:"sandbox_wait_since_ms,omitempty"`
+	About              *RunAbout         `json:"about,omitempty"`
+	Restored           *Restored         `json:"restored,omitempty"`
+	ACLScopes          []RunScope        `json:"acl_scopes,omitempty"`
+	ContentWithheld    string            `json:"content_withheld,omitempty"`
 }
 type WaitCount struct {
 	Runs       uint64 `json:"runs"`
@@ -2195,6 +2114,7 @@ type Job struct {
 	AIAsks              []string       `json:"ai_asks,omitempty"`
 	RestoreHold         *RestoreHold   `json:"restore_hold,omitempty"`
 	Image               string         `json:"image,omitempty"`
+	SandboxWaitSinceMS  uint64         `json:"sandbox_wait_since_ms,omitempty"`
 }
 type Event struct {
 	JobID          string       `json:"job_id"`
@@ -2363,6 +2283,11 @@ type ConnectionProblems struct {
 	Count uint64 `json:"count"`
 	Code  string `json:"code"`
 }
+type SandboxWaits struct {
+	Runs    uint64 `json:"runs"`
+	SinceMS uint64 `json:"since_ms,omitempty"`
+	AtLeast bool   `json:"at_least,omitempty"`
+}
 type Health struct {
 	Workflow                 string              `json:"workflow"`
 	Active                   string              `json:"active"`
@@ -2385,7 +2310,7 @@ type Health struct {
 	StartsLastDay            string              `json:"starts_last_day,omitempty"`
 	FailuresLastDay          string              `json:"failures_last_day,omitempty"`
 	RecentRuns               []RecentRun         `json:"recent_runs,omitempty"`
-	Triggers                 []StartTrigger      `json:"triggers,omitempty"`
+	Triggers                 []StartTrigger      `json:"triggers,omitzero"`
 	RebuildRequired          bool                `json:"rebuild_required,omitempty"`
 	RebuildByMS              uint64              `json:"rebuild_by_ms,omitempty"`
 	OwnWritesSkippedLastHour string              `json:"own_writes_skipped_last_hour,omitempty"`
@@ -2404,6 +2329,7 @@ type Health struct {
 	BlockingChild            string              `json:"blocking_child,omitempty"`
 	ConnectionProblems       *ConnectionProblems `json:"connection_problems,omitempty"`
 	ExpiresAtMS              uint64              `json:"expires_at_ms,omitempty"`
+	SandboxWaits             *SandboxWaits       `json:"sandbox_waits,omitempty"`
 }
 type HealthPage struct {
 	Items  []Health `json:"items"`
@@ -2456,7 +2382,6 @@ type HealthEventBody struct {
 	TablesNotCompared     []string         `json:"tables_not_compared,omitempty"`
 	TablesNotComparedMore uint64           `json:"tables_not_compared_more,omitempty"`
 	Standing              bool             `json:"standing,omitempty"`
-	Cause                 *ReleaseCause    `json:"cause,omitempty"`
 	StateBefore           string           `json:"state_before,omitempty"`
 	DisabledBecause       string           `json:"disabled_because,omitempty"`
 	ExpiredAtMS           uint64           `json:"expired_at_ms,omitempty"`
@@ -2507,20 +2432,18 @@ type QueuePage struct {
 	Cursor      string       `json:"cursor,omitempty"`
 }
 type ReleaseHistoryEntry struct {
-	ReleaseSHA256 string        `json:"release_sha256"`
-	PackageSHA256 string        `json:"package_sha256"`
-	Profile       string        `json:"profile"`
-	SelectedMS    uint64        `json:"selected_ms"`
-	DeselectedMS  uint64        `json:"deselected_ms,omitempty"`
-	Author        string        `json:"author"`
-	AuthorLabel   string        `json:"author_label,omitempty"`
-	Policy        Object        `json:"policy"`
-	Live          bool          `json:"live"`
-	Reviewer      string        `json:"reviewer,omitempty"`
-	ReviewerLabel string        `json:"reviewer_label,omitempty"`
-	Review        string        `json:"review,omitempty"`
-	Cause         *ReleaseCause `json:"cause,omitempty"`
-	NeedsSave     bool          `json:"needs_save,omitempty"`
+	ReleaseSHA256 string `json:"release_sha256"`
+	PackageSHA256 string `json:"package_sha256"`
+	Profile       string `json:"profile"`
+	SelectedMS    uint64 `json:"selected_ms"`
+	DeselectedMS  uint64 `json:"deselected_ms,omitempty"`
+	Author        string `json:"author"`
+	AuthorLabel   string `json:"author_label,omitempty"`
+	Policy        Object `json:"policy"`
+	Live          bool   `json:"live"`
+	Reviewer      string `json:"reviewer,omitempty"`
+	ReviewerLabel string `json:"reviewer_label,omitempty"`
+	Review        string `json:"review,omitempty"`
 }
 type ReleaseHistoryPage struct {
 	Workflow string                `json:"workflow"`
@@ -2557,7 +2480,6 @@ type FleetActivation struct {
 	OpenAlerts         *uint64             `json:"open_alerts,omitempty"`
 	HealthWithheld     bool                `json:"health_withheld,omitempty"`
 	WaitingSinceMS     uint64              `json:"waiting_since_ms,omitempty"`
-	NeedsSave          bool                `json:"needs_save,omitempty"`
 	Standing           *StandingRelease    `json:"standing,omitempty"`
 	ConnectionProblems *ConnectionProblems `json:"connection_problems,omitempty"`
 }
@@ -2587,12 +2509,13 @@ type AttentionWaits struct {
 	Unknown  uint64 `json:"unknown,omitempty"`
 }
 type AttentionCounts struct {
-	OID        string          `json:"oid"`
-	Failed     *uint64         `json:"failed,omitempty"`
-	Waiting    *uint64         `json:"waiting,omitempty"`
-	Unclear    *uint64         `json:"unclear,omitempty"`
-	AtLeast    bool            `json:"at_least,omitempty"`
-	WaitingFor *AttentionWaits `json:"waiting_for,omitempty"`
+	OID               string          `json:"oid"`
+	Failed            *uint64         `json:"failed,omitempty"`
+	Waiting           *uint64         `json:"waiting,omitempty"`
+	Unclear           *uint64         `json:"unclear,omitempty"`
+	WaitingForSandbox *uint64         `json:"waiting_for_sandbox,omitempty"`
+	AtLeast           bool            `json:"at_least,omitempty"`
+	WaitingFor        *AttentionWaits `json:"waiting_for,omitempty"`
 }
 type AttentionPosition struct {
 	AtMS        uint64 `json:"at_ms"`

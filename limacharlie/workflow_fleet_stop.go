@@ -39,13 +39,17 @@ const (
 	WorkflowFleetEndsFirst = "ends_first"
 )
 
-// WorkflowFleetAttentionRequest selects the runs that need a person. Every
+// WorkflowFleetAttentionRequest selects the runs that need attention. Every
 // field is optional. Without OIDs or GroupID it is about every org the caller
 // can see; orgs where the caller lacks workflow.run.get are left out, and the
 // first page says how many (WorkflowFleetReach).
 type WorkflowFleetAttentionRequest struct {
-	// Kinds are any of failed, waiting (for an approval or an answer) and
-	// unclear (a change whose outcome a person must settle). None is all.
+	// Kinds are any of failed, waiting (for an approval or an answer), unclear (a
+	// change whose outcome a person must settle) and waiting_for_sandbox (a Python
+	// step has waited for a sandbox for more than 5 minutes). None is the first
+	// three: a run that waits for a sandbox goes on by itself, so that kind comes
+	// only when you name it. Such a run can be waiting or unclear too, and then has
+	// a row in both.
 	Kinds []string `json:"kinds,omitempty"`
 	// Workflow keeps only this workflow.
 	Workflow string `json:"workflow,omitempty"`
@@ -62,8 +66,8 @@ type WorkflowFleetAttentionRequest struct {
 	// with the number of them in Runs, only with the kind failed alone.
 	ByWorkflow bool `json:"by_workflow,omitempty"`
 	// CountKinds are the kinds whose numbers the first page has, whatever Kinds
-	// is: nil is all three, and an empty list none. Counting takes the regions
-	// time, so leave out what you do not show.
+	// is: nil is failed, waiting and unclear, and an empty list none. Counting takes
+	// the regions time, so leave out what you do not show.
 	CountKinds []string `json:"count_kinds,omitzero"`
 	GroupID    string   `json:"group_id,omitempty"`
 	OIDs       []string `json:"oids,omitempty"`
@@ -98,7 +102,9 @@ type WorkflowFleetAttentionTotals struct {
 	Failed  *uint64 `json:"failed,omitempty"`
 	Waiting *uint64 `json:"waiting,omitempty"`
 	Unclear *uint64 `json:"unclear,omitempty"`
-	AtLeast bool    `json:"at_least"`
+	// WaitingForSandbox is there only when CountKinds names it.
+	WaitingForSandbox *uint64 `json:"waiting_for_sandbox,omitempty"`
+	AtLeast           bool    `json:"at_least"`
 	// Workflows is the number of rows of the whole list with ByWorkflow, and
 	// with WorkflowsAtLeast there may be more.
 	Workflows        *uint64 `json:"workflows,omitempty"`
@@ -117,7 +123,7 @@ type WorkflowFleetAttentionPage struct {
 	Items   []WorkflowFleetAttentionItem  `json:"items"`
 	Unknown []WorkflowFleetUnknownOrg     `json:"unknown"`
 	// Incomplete are the orgs with more runs than a region reads for a list with
-	// Order or ByWorkflow: their rows are right, but others may be missing, also
+	// Order, ByWorkflow or the kind waiting_for_sandbox: their rows are right, but others may be missing, also
 	// one that belongs at the top. Add them up over all pages, as Unknown.
 	Incomplete []WorkflowFleetNamedOrg `json:"incomplete,omitempty"`
 	SinceMS    uint64                  `json:"since_ms"`
@@ -318,7 +324,12 @@ type WorkflowFleetStopStatusPage struct {
 	Cursor     string                    `json:"cursor,omitempty"`
 }
 
-var workflowAttentionKinds = []string{"failed", "waiting", "unclear"}
+// workflowAttentionKinds are all kinds in the order of the list, and
+// workflowAttentionDefault those of a request that names none.
+var (
+	workflowAttentionKinds   = []string{"failed", "waiting", "unclear", "waiting_for_sandbox"}
+	workflowAttentionDefault = workflowAttentionKinds[:3:3]
+)
 
 // workflowFleetSelection checks the fields that every fleet request has.
 func workflowFleetSelection(groupID string, oids []string, cursor string, limit, maxLimit int, needed bool) error {
@@ -477,7 +488,8 @@ func workflowFleetUnknown(rows []WorkflowFleetUnknownOrg) (oids []string, ok boo
 }
 
 // WorkflowFleetAttention sends POST /workflows-fleet/attention once: the runs
-// that failed, wait for a person or have an unclear outcome, in many orgs.
+// that failed, wait for a person or have an unclear outcome, in many orgs, and with
+// the kind waiting_for_sandbox those that wait long for a sandbox.
 // Requires workflow.run.get in each. As with WorkflowFleetActivations, the
 // organization only supplies the credentials.
 func (org *Organization) WorkflowFleetAttention(ctx context.Context, in WorkflowFleetAttentionRequest) (*WorkflowFleetAttentionPage, error) {
@@ -489,7 +501,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	}
 	isKind := func(s string) bool { return slices.Contains(workflowAttentionKinds, s) }
 	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), isKind) || !workflowListValid(in.CountKinds, len(workflowAttentionKinds), isKind) {
-		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting and unclear, each at most once")
+		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting, unclear and waiting_for_sandbox, each at most once")
 	}
 	endsFirst := in.Order == WorkflowFleetEndsFirst
 	switch {
@@ -502,7 +514,11 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	}
 	counted := in.CountKinds
 	if counted == nil {
-		counted = workflowAttentionKinds
+		counted = workflowAttentionDefault
+	}
+	listed := in.Kinds
+	if len(listed) == 0 {
+		listed = workflowAttentionDefault
 	}
 	var totals []string
 	if len(counted) > 0 || in.ByWorkflow {
@@ -535,8 +551,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 			if endsFirst && row.ExpiresAtMS == 0 {
 				return false // it has no place in this order, and the service leaves it out
 			}
-			if len(in.Kinds) > 0 && !slices.Contains(in.Kinds, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow ||
-				!slices.Contains(workflowAttentionKinds, row.Kind) || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {
+			if !slices.Contains(listed, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {
 				return false
 			}
 			oids = append(oids, row.OID)

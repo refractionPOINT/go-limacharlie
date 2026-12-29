@@ -206,7 +206,23 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
 	}
 
-	// Nil counts every kind, and an empty list none.
+	// Runs that wait for a sandbox come only when they are asked for, after the others.
+	in = WorkflowFleetAttentionRequest{Kinds: []string{"waiting", "waiting_for_sandbox"}, CountKinds: []string{"waiting_for_sandbox"}}
+	sandbox := testAttentionPage(true, "", testAttention("waiting", 2, 10), testAttention("waiting_for_sandbox", 1, 20), testAttention("waiting_for_sandbox", 2, 10))
+	sandbox.Totals = &WorkflowFleetAttentionTotals{WaitingForSandbox: &rows}
+	sandbox.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), WaitingForSandbox: &rows}}}
+	sandbox.Incomplete = []WorkflowFleetNamedOrg{{OID: workflowTestOID(1)}}
+	page, sent, err = ask(in, sandbox)
+	require.NoError(t, err)
+	require.Equal(t, &sandbox, page)
+	require.Equal(t, Dict{"kinds": []any{"waiting", "waiting_for_sandbox"}, "count_kinds": []any{"waiting_for_sandbox"}}, sent)
+	sandbox.Items[0], sandbox.Items[1] = sandbox.Items[1], sandbox.Items[0]
+	_, _, err = ask(in, sandbox)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "the order of the kinds")
+	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", testAttention("waiting_for_sandbox", 1, 20)))
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a kind that nobody asked for")
+
+	// Nil counts the first three kinds, and an empty list none.
 	in = WorkflowFleetAttentionRequest{CountKinds: []string{"waiting"}}
 	some := testAttentionPage(true, "")
 	some.Totals.Failed, some.Totals.Unclear, some.Orgs[0].Failed, some.Orgs[0].Unclear = nil, nil, nil, nil
