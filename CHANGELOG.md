@@ -16,6 +16,20 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.
 
+### Workflows: alerts that wait for an hourly limit
+
+These need the next workflow service.
+
+- `WorkflowFleetAttention` has the kind `start_limit`: workflows whose alerts wait for a place in an hourly limit of the policy, or expired while they waited. Such a row is about a workflow and not a run. It has `Limits`, and no `RunID`, `ReleaseSHA256` or `State`. The kind is listed and counted only when `Kinds` or `CountKinds` names it.
+- `StartsWaitingForLimit` of `Health` says for each limit how many alerts wait, since when, and how many expired. `StartsWait` of a `HealthEventBody` with the kind `limit_reached` says that further alerts wait and are not refused.
+
+### Workflows: a note with a denial, who may decide, and what a blocked workflow needs
+
+- `Note` of `AddReviewRequest` and `DecideRequest` says in one line of at most 512 characters why you deny or revoke. An approval takes none. It is in `ReviewNote` and `DecisionNote` of the answers, beside who decided.
+- `MayDecide`, `CannotDecide` and `MayDecideFromMS` of a pending approval say whether you can decide it, and why not. `WaitsOn` of `ListRunsRequest` is `caller` or `others`, and `WaitCounts` counts both.
+- `Remedy` says what a person has to do before a blocked workflow runs again.
+- `Workflow` and `Operation` of `Receipt` and `HeldDecision` name what was decided. `WorkflowDecideHeldAction` returns `invalid_response` for a service that leaves them out.
+
 ### Workflows: runs that wait for a sandbox
 
 These need the next workflow service.
