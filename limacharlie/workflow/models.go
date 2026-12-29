@@ -820,7 +820,7 @@ type HttpSendInput struct {
 	Form    map[string]json.RawMessage `json:"form,omitempty"`
 }
 type HttpQueryInput struct {
-	Read    string                     `json:"read"`
+	Entry   string                     `json:"entry"`
 	Params  map[string]string          `json:"params,omitempty"`
 	Query   map[string]string          `json:"query,omitempty"`
 	Headers map[string]string          `json:"headers,omitempty"`
@@ -1329,7 +1329,7 @@ type HttpEndpoint struct {
 	CodeChooses       []string          `json:"code_chooses,omitempty"`
 	CredentialFields  []string          `json:"credential_fields,omitempty"`
 	DeclaredRead      bool              `json:"declared_read,omitempty"`
-	Read              string            `json:"read,omitempty"`
+	Entry             string            `json:"entry,omitempty"`
 	ChangedBy         string            `json:"changed_by,omitempty"`
 	ChangedByLabel    string            `json:"changed_by_label,omitempty"`
 	ChangedMS         uint64            `json:"changed_ms,omitempty"`
@@ -2114,7 +2114,7 @@ type OutsideCall struct {
 	ReceivedBytes uint64 `json:"received_bytes"`
 	DurationMS    uint64 `json:"duration_ms"`
 	OperationID   string `json:"operation_id,omitempty"`
-	Read          string `json:"read,omitempty"`
+	Entry         string `json:"entry,omitempty"`
 }
 type Resend struct {
 	Reason     string `json:"reason"`
