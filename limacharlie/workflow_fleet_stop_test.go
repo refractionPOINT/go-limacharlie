@@ -216,6 +216,15 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &sandbox, page)
 	require.Equal(t, Dict{"kinds": []any{"waiting", "waiting_for_sandbox"}, "count_kinds": []any{"waiting_for_sandbox"}}, sent)
+	for name, change := range map[string]func(Dict){
+		"totals": func(d Dict) { delete(d["totals"].(map[string]any), "waiting_for_sandbox") },
+		"an org": func(d Dict) { delete(d["orgs"].([]any)[0].(map[string]any), "waiting_for_sandbox") },
+	} {
+		half := asDict(t, sandbox)
+		change(half)
+		_, _, err = ask(in, half)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), "no number in %s", name)
+	}
 	sandbox.Items[0], sandbox.Items[1] = sandbox.Items[1], sandbox.Items[0]
 	_, _, err = ask(in, sandbox)
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "the order of the kinds")
