@@ -16,14 +16,22 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 - The `firehose` tool refused a port above 32767 in `--listen_interface` ("port is invalid"). It takes 0 to 65535 now, and refuses a negative one.
 
+### Workflows: runs that wait for a sandbox
+
+These need the next workflow service.
+
+- `WorkflowFleetAttention` has the kind `waiting_for_sandbox`: runs with a Python step that has waited for a sandbox for more than 5 minutes. Such a run goes on by itself, so the kind is listed and counted only when `Kinds` or `CountKinds` names it. Without them you get `failed`, `waiting` and `unclear`, as before. A region with an older service refuses the kind, and its organizations are then in `Unknown`.
+- `SandboxWaitSinceMS` of `Run` and `Job` says since when a step has waited, and `SandboxWaits` of `Health` counts the runs that wait long.
+- `Triggers` of `Health` is an empty list, and not nil, when no trigger can start the workflow now, for example while it is paused.
+- `Operation` of `StepSide` names the operation of a step in the comparison of a replay.
+
 ### Workflows: what a reviewer has to know, and connections to AWS and Google Cloud
 
 These need the next workflow service. With an older one the new fields are empty.
 
 - `WorkflowSharedConnection` has the kinds `WorkflowConnectionAWS` (with `Region`, `Service`, `RoleArn` and `ExternalID`) and `WorkflowConnectionGoogle` (with `Scope` and `Subject`). The service signs each request. Before, `WorkflowGetSharedConnection` failed for such a record.
 - `Reads` of `WorkflowSharedConnection` declares the searches that a workflow may send as a `POST` without an approval, with `http.query@1` (`HttpQueryInput`, whose `Entry` names one of them). `DeclaredRead` of an `HttpEndpoint` marks such a call for a reviewer, and `Entry` there and in `OutsideCall` says which one it is.
-- After most changes of a connection, a Secret or an AI agent the service prepares a new release by itself. `Cause` of `ActivationStatus`, `ReviewTarget`, `Release` and the entries of the lists says which records changed and who changed them, and `ChangeRefusal` why a change was not taken over. Nobody in `Editors` can approve the release.
-- `ReviewTarget` also has `NewRecords`, `PolicySaves`, `Unreviewed`, `ApprovalTakenBack` and `ClearedStops`: what happened since the last approval, and who did it. `NeedsSave` there, in `ActivationStatus` and in `WorkflowFleetActivation` says that nobody can approve the release until somebody saves the policy again.
+- `ReviewTarget` also has `PolicySaves` and `ApprovalTakenBack`: what happened since the last approval, and who did it.
 - `ExpiresAtMS` of `ActivationStatus`, `Health`, `Release`, `ReviewTarget` and `WorkflowFleetActivation` is when the policy expires. Nothing starts from then on.
 - `LastReason` of `WorkflowFleetActivation`, and `Reason` of `RecentRun` and `AttentionItem`, say why a run ended as its state says.
 - `WithheldFields` of `HttpResponse` names the credentials in the answer of an outside service that a step did not get. `CredentialFields` of `HttpEndpoint` names those that a step asked for by name.

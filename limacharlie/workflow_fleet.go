@@ -43,7 +43,7 @@ type WorkflowFleetRequest struct {
 }
 
 // WorkflowFleetActivation is one org's policy status. State "unknown" with
-// Reason "SITE_UNAVAILABLE" means the org's region did not answer: the org is
+// Reason "SITE_UNAVAILABLE" means the org's region gave no usable answer: the org is
 // listed, its status is not known. With the other reasons asking again does
 // not help: "NOT_OPEN" means that Workflows is not open in its region,
 // "NOT_SUPPORTED" that its region cannot answer this yet (the org may have
@@ -79,8 +79,8 @@ type WorkflowFleetActivation struct {
 	// until that time. Nil when that is not known.
 	RebuildRequired *bool  `json:"rebuild_required,omitempty"`
 	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
-	// Lift is what brings a blocked release back: "approve" (another person
-	// approves it), "save" (write the policy again) or "release" (only a new
+	// Lift is what brings a blocked release back: "approve" (somebody
+	// with workflow.approve approves it), "save" (write the policy again) or "release" (only a new
 	// release helps). With BlockingChild it is about that child. Empty when
 	// nothing blocks, or when a revocation must be cleared first.
 	Lift string `json:"lift,omitempty"`
@@ -102,9 +102,6 @@ type WorkflowFleetActivation struct {
 	// Nil when nothing runs until the approval.
 	WaitingSinceMS uint64              `json:"waiting_since_ms,omitempty"`
 	Standing       *wf.StandingRelease `json:"standing,omitempty"`
-	// NeedsSave says that nobody can approve the update until somebody saves the
-	// policy again.
-	NeedsSave bool `json:"needs_save,omitempty"`
 	// LastRunMS is when the last run was created, LastState its state, LastReason
 	// why it ended so, and OpenAlerts how many alerts of the workflow are open. They come with
 	// Health. Without the permission the item has HealthWithheld instead.
@@ -312,7 +309,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.NeedsSave || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
 				return false
 			}
 			continue
