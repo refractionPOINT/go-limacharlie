@@ -250,6 +250,8 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	for name, change := range map[string]func(Dict){
 		"no limits":     func(d Dict) { delete(d["items"].([]any)[0].(map[string]any), "limits") },
 		"a run":         func(d Dict) { d["items"].([]any)[0].(map[string]any)["run_id"] = oldArtifact },
+		"a release":     func(d Dict) { d["items"].([]any)[0].(map[string]any)["release_sha256"] = oldArtifact },
+		"a state":       func(d Dict) { d["items"].([]any)[0].(map[string]any)["state"] = "running" },
 		"another order": func(d Dict) { i := d["items"].([]any); i[0], i[1] = i[1], i[0] },
 	} {
 		wrong := asDict(t, limits)
@@ -257,10 +259,14 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 		_, _, err = ask(in, wrong)
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
 	}
-	noRun := asDict(t, testAttentionPage(true, "", testAttention("failed", 1, 20)))
-	delete(noRun["items"].([]any)[0].(map[string]any), "run_id")
-	_, _, err = ask(WorkflowFleetAttentionRequest{}, noRun)
-	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a failed run without its id")
+	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", over(1, "triage")))
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a waiting limit that nobody asked for")
+	for _, field := range []string{"run_id", "release_sha256", "state"} {
+		noRun := asDict(t, testAttentionPage(true, "", testAttention("failed", 1, 20)))
+		delete(noRun["items"].([]any)[0].(map[string]any), field)
+		_, _, err = ask(WorkflowFleetAttentionRequest{}, noRun)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a failed run without its %s", field)
+	}
 
 	// Nil counts the first three kinds, and an empty list none.
 	in = WorkflowFleetAttentionRequest{CountKinds: []string{"waiting"}}
