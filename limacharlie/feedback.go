@@ -14,6 +14,7 @@ package limacharlie
 // partitioned by the organization OID.
 
 import (
+	"errors"
 	"fmt"
 )
 
@@ -42,6 +43,10 @@ type FeedbackChannel struct {
 	// the author of a workflow wrote (operation notify.person@2), not only the
 	// fixed notices. Without it such a step fails with channel_refuses_text.
 	AllowWorkflowText bool `json:"allow_workflow_text,omitempty"`
+	// SlackSigningSecret is the Signing Secret of the Slack app, as a
+	// "hive://secret/<name>" reference. Only for Slack channels. With it, every
+	// click is verified. A request with PlaybookCredentials needs it.
+	SlackSigningSecret string `json:"slack_signing_secret,omitempty"`
 }
 
 // Feedback is the feedback system client for an Organization. Obtain one via
@@ -309,6 +314,9 @@ func channelsFromData(data Dict) []FeedbackChannel {
 		if v, ok := m["allow_workflow_text"].(bool); ok {
 			ch.AllowWorkflowText = v
 		}
+		if v, ok := m["slack_signing_secret"].(string); ok {
+			ch.SlackSigningSecret = v
+		}
 		channels = append(channels, ch)
 	}
 	return channels
@@ -355,6 +363,12 @@ func (f *Feedback) CreateChannel(channel FeedbackChannel) (*HiveResp, error) {
 	if channel.AllowWorkflowText {
 		entry["allow_workflow_text"] = true
 	}
+	if channel.SlackSigningSecret != "" {
+		if channel.ChannelType != "slack" {
+			return nil, errSigningSecretNotSlack
+		}
+		entry["slack_signing_secret"] = channel.SlackSigningSecret
+	}
 	rawChannels, _ := record.Data["channels"].([]interface{})
 	rawChannels = append(rawChannels, entry)
 	if record.Data == nil {
@@ -364,11 +378,16 @@ func (f *Feedback) CreateChannel(channel FeedbackChannel) (*HiveResp, error) {
 	return f.setConfig(record)
 }
 
+var errSigningSecretNotSlack = errors.New("only a slack channel has a signing secret")
+
 // FeedbackChannelUpdate is a change of a feedback channel. What is nil stays as
 // it is.
 type FeedbackChannelUpdate struct {
 	OutputName        *string
 	AllowWorkflowText *bool
+	// SlackSigningSecret is only for Slack channels. An empty one removes the
+	// secret, and clicks are then no longer verified.
+	SlackSigningSecret *string
 }
 
 // UpdateChannel changes a feedback channel in place, and keeps the settings that
@@ -378,7 +397,7 @@ type FeedbackChannelUpdate struct {
 // It returns an error if no channel with the given name exists, or when the
 // update changes nothing.
 func (f *Feedback) UpdateChannel(name string, update FeedbackChannelUpdate) (*HiveResp, error) {
-	if update.OutputName == nil && update.AllowWorkflowText == nil {
+	if update.OutputName == nil && update.AllowWorkflowText == nil && update.SlackSigningSecret == nil {
 		return nil, fmt.Errorf("nothing to change in channel %q", name)
 	}
 	record, err := f.getConfig()
@@ -401,6 +420,14 @@ func (f *Feedback) UpdateChannel(name string, update FeedbackChannelUpdate) (*Hi
 		}
 		if update.AllowWorkflowText != nil {
 			channel["allow_workflow_text"] = *update.AllowWorkflowText
+		}
+		if secret := update.SlackSigningSecret; secret != nil && *secret != "" {
+			if channel["channel_type"] != "slack" {
+				return nil, errSigningSecretNotSlack
+			}
+			channel["slack_signing_secret"] = *secret
+		} else if secret != nil {
+			delete(channel, "slack_signing_secret")
 		}
 		return f.setConfig(record)
 	}
