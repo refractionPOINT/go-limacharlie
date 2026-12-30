@@ -42,12 +42,19 @@ const (
 	WorkflowConnectionGoogle = "google_service_account"
 )
 
-// Where an oauth2 connection sends the client's ID and secret.
+// How an oauth2 connection proves to its token service which client it is.
 const (
-	// WorkflowClientAuthBody: in the form of the request. The default.
+	// WorkflowClientAuthBody: the client's ID and secret in the form of the
+	// request. The default.
 	WorkflowClientAuthBody = "body"
-	// WorkflowClientAuthBasic: in the Authorization header.
+	// WorkflowClientAuthBasic: both in the Authorization header.
 	WorkflowClientAuthBasic = "basic"
+	// WorkflowClientAuthPrivateKey: the client signs with a private key and sends
+	// no secret, as Okta and Microsoft Entra ID can ask for. The secret of the
+	// connection is JSON {"client_id", "private_key"}, and "key_id" (Okta) or
+	// "certificate" (Microsoft) if the token service needs one of them. The key is
+	// PEM without a passphrase: RSA of 2048 to 4096 bits, or EC P-256.
+	WorkflowClientAuthPrivateKey = "private_key_jwt"
 )
 const workflowSecretPrefix = "hive://secret/"
 

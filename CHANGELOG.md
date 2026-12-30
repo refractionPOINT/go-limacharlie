@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: an oauth2 connection can sign in with a private key
+
+This needs the next workflow service.
+
+- `WorkflowClientAuthPrivateKey` (`private_key_jwt`) is a third value of `ClientAuth`, for a token service that wants a signed statement and no client secret, such as Okta or Microsoft Entra ID. The secret of the connection is then JSON with `client_id` and `private_key`, and `key_id` or `certificate` if the token service needs one of them.
+
 ### Workflows: a run that a person denied is no failure
 
 These need the next workflow service.

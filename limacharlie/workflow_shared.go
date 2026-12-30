@@ -107,8 +107,9 @@ type WorkflowSharedConnection struct {
 	// connection needs, such as audience or resource: 1 to 8, and never a
 	// credential, because this record is readable. Optional.
 	TokenParams map[string]string `json:"token_params,omitempty"`
-	// ClientAuth says where an oauth2 connection sends the client's ID and
-	// secret: WorkflowClientAuthBody, the default, or WorkflowClientAuthBasic.
+	// ClientAuth says how an oauth2 connection proves which client it is:
+	// WorkflowClientAuthBody, the default, WorkflowClientAuthBasic or
+	// WorkflowClientAuthPrivateKey.
 	ClientAuth string `json:"client_auth,omitempty"`
 	// Region and Service are those that the requests of an aws connection are
 	// signed for, such as eu-west-1 and ec2. Required for aws and refused for any
@@ -480,8 +481,10 @@ func (c WorkflowSharedConnection) validateTokenRequest() error {
 	if c.Scope != "" && !workflowTokenText(c.Scope) {
 		return fmt.Errorf("connection.scope must have at most %d bytes and no control character", workflowMaxTokenFieldBytes)
 	}
-	if c.ClientAuth != "" && c.ClientAuth != WorkflowClientAuthBody && c.ClientAuth != WorkflowClientAuthBasic {
-		return errors.New("connection.client_auth must be body or basic")
+	switch c.ClientAuth {
+	case "", WorkflowClientAuthBody, WorkflowClientAuthBasic, WorkflowClientAuthPrivateKey:
+	default:
+		return errors.New("connection.client_auth must be body, basic or private_key_jwt")
 	}
 	if len(c.TokenParams) > workflowMaxTokenParams {
 		return fmt.Errorf("connection.token_params must hold at most %d fields", workflowMaxTokenParams)
