@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: a run that a person denied is no failure
+
+These need the next workflow service.
+
+- `DeniedLastHour` and `DeniedLastDay` of `Health` count the runs that a person denied. Such a run is `blocked` with the reason `denied`, and is no longer in `FailuresLastHour` and `FailuresLastDay`, nor in a list of runs with the state `failed_any`.
+
 ### Workflows: alerts that a rule could not hand over, and the new Python environment
 
 These need the next workflow service.
