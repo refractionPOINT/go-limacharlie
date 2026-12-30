@@ -8,6 +8,14 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: why a release waits for a review although nobody saved the policy
+
+These need the next workflow service.
+
+- `Renewed` of `ReviewTarget` and `ActivationStatus` names the records whose change made the service prepare the release again, such as a connection or a Secret. `Child` is the child workflow whose policy names the record.
+- `Expired` of `ListActivationStatusRequest` lists the workflows whose policy expired, the last one first. No other list has them. It does not go with `Workflow`.
+- `BlockingChild` with the `Remedy` `save_policy` is the child workflow that somebody changed. Saving the policy of the parent again accepts the change.
+
 ### Fixed: the status of a workflow whose policy has just expired
 
 - `WorkflowGetActivationStatus`, `WorkflowListActivationStatus`, `WorkflowGetHealth`, `WorkflowListHealth`, `WorkflowGetRelease`, `WorkflowGetCurrentRelease`, `WorkflowGetReviewTarget` and `WorkflowAddReview` no longer refuse the whole answer when the policy expired while the answer was on its way, or when the clock of this computer is ahead.
