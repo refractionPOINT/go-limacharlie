@@ -35,6 +35,9 @@ type Client struct {
 	httpClient *http.Client
 	baseURL    string // overrides rootURL when non-empty
 	jwtURL     string // overrides getJWTURL when non-empty
+	// extensionSyncTimes overrides defaultExtensionSyncTimes when set. Set
+	// before making requests; kept per client so tests can run in parallel.
+	extensionSyncTimes *extensionSyncTimes
 }
 
 // ClientOptions holds all options for Client
