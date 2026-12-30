@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Fixed: a push subscribes extensions in the order the configuration lists them
+
+- `SyncPush` subscribed the extensions of a configuration in a random order. An extension that writes to the configuration of another one while it is subscribed could come first, wait for the other one and fail the push. They are now subscribed in the order of the `extensions` list, so list an extension after the ones it needs.
+
 ### Workflows: alerts that a rule could not hand over, and the new Python environment
 
 These need the next workflow service.

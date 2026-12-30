@@ -1518,12 +1518,15 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 		orgExtensions[ext] = struct{}{}
 	}
 
+	// Subscribe in the order the config lists the extensions: one that writes
+	// to the config of another when it is subscribed needs that one first.
 	newExtensions := map[ExtensionName]struct{}{}
 	for _, ext := range extensions {
+		if _, isDuplicate := newExtensions[ext]; isDuplicate {
+			continue
+		}
 		newExtensions[ext] = struct{}{}
-	}
 
-	for ext := range newExtensions {
 		_, isFound := orgExtensions[ext]
 		if isFound {
 			ops = append(ops, OrgSyncOperation{
