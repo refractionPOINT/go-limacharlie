@@ -2369,6 +2369,8 @@ type Health struct {
 	LastLateStartMS          uint64                  `json:"last_late_start_ms,omitempty"`
 	LostStartsLastHour       string                  `json:"lost_starts_last_hour,omitempty"`
 	LastLostStartMS          uint64                  `json:"last_lost_start_ms,omitempty"`
+	DeniedLastHour           string                  `json:"denied_last_hour,omitempty"`
+	DeniedLastDay            string                  `json:"denied_last_day,omitempty"`
 	HandledFailuresLastHour  string                  `json:"handled_failures_last_hour,omitempty"`
 	HandledFailuresLastDay   string                  `json:"handled_failures_last_day,omitempty"`
 	FailureAlertConfigured   *bool                   `json:"failure_alert_configured,omitempty"`
