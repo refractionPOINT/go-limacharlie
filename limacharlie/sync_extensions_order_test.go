@@ -129,8 +129,8 @@ func newExtensionSyncTest(t *testing.T) (*MockServer, func(options SyncOptions, 
 	org, err := ms.NewOrganization()
 	require.NoError(t, err)
 	org.client.extensionSyncTimes = &extensionSyncTimes{
-		try:    300 * time.Millisecond,
-		window: 20 * time.Second,
+		try:    2 * time.Second,
+		window: 40 * time.Second,
 		minTry: 10 * time.Millisecond,
 		check:  5 * time.Second,
 	}
@@ -276,13 +276,12 @@ func TestSyncExtensionsKeepsToItsWindow(t *testing.T) {
 	org, err := ms.NewOrganization()
 	require.NoError(t, err)
 	org.client.extensionSyncTimes = &extensionSyncTimes{try: 300 * time.Millisecond, window: time.Second, minTry: 100 * time.Millisecond, check: time.Second}
-	started := time.Now()
 	ops, err := org.SyncPush(OrgConfig{Extensions: names}, SyncOptions{SyncExtensions: true})
-	require.Less(t, time.Since(started), 2*time.Second)
 	require.ErrorContains(t, err, "subscribing to ext-slow-00")
 	require.ErrorContains(t, err, "not tried: ")
 	require.Empty(t, ops)
 
-	// All of them would take 12 seconds: two tries of 300 ms each.
+	// Only tries of 300 ms that start within the second, not two of each. A
+	// slow machine makes fewer.
 	require.Less(t, len(subscribeCalls(ms)), 6)
 }

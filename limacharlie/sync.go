@@ -1618,7 +1618,8 @@ var defaultExtensionSyncTimes = extensionSyncTimes{
 //     end of the pass instead of at once: the others are likely what it waits
 //     for. A second time out of the same extension puts it aside.
 //   - Anything else, such as no connection, missing permissions or a failing
-//     API, would be the same for the next extension: the push stops.
+//     API: the push stops, because the next extension would most likely fail
+//     too. The client has repeated a 5xx answer before it gets here.
 func (org *Organization) subscribeInOrder(names []ExtensionName, started time.Time) ([]ExtensionName, error) {
 	times := defaultExtensionSyncTimes
 	if org.client.extensionSyncTimes != nil {
