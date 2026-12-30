@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: a run that a person denied is no failure
+
+These need the next workflow service.
+
+- `DeniedLastHour` and `DeniedLastDay` of `Health` count the runs that a person denied. Such a run is `blocked` with the reason `denied`, and is no longer in `FailuresLastHour` and `FailuresLastDay`, nor in a list of runs with the state `failed_any`.
+
 ### Fixed: a push subscribes extensions in the order the configuration lists them
 
 - `SyncPush` subscribed the extensions of a configuration in a random order. An extension that writes to the configuration of another one while it is subscribed could come first, wait for the other one and fail the push. They are now subscribed in the order of the `extensions` list, so list an extension after the ones it needs.
