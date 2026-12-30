@@ -103,6 +103,10 @@ type WorkflowFleetActivation struct {
 	// Nil when nothing runs until the approval.
 	WaitingSinceMS uint64              `json:"waiting_since_ms,omitempty"`
 	Standing       *wf.StandingRelease `json:"standing,omitempty"`
+	// Renewed is there while a release that nobody saved waits for its first
+	// review. It names at most 8 of the records whose change made the service
+	// prepare it, and counts the others in More.
+	Renewed *wf.Renewed `json:"renewed,omitempty"`
 	// LastRunMS is when the last run was created, LastState its state, LastReason
 	// why it ended so, and OpenAlerts how many alerts of the workflow are open. They come with
 	// Health. Without the permission the item has HealthWithheld instead.
@@ -310,7 +314,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil {
 				return false
 			}
 			continue
@@ -323,7 +327,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
 			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
-			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") ||
+			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") || item.Renewed != nil && !workflowFleetModel(item.Renewed, "Renewed") ||
 			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") {
 			return false
 		}

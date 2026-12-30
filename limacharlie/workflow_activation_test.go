@@ -66,6 +66,25 @@ func TestWorkflowReviewWithoutASave(t *testing.T) {
 	require.Equal(t, rows, page.Items)
 }
 
+// The queue of reviews and the history name the records too.
+func TestWorkflowListsOfReleasesNameChangedRecords(t *testing.T) {
+	renewed := &wf.Renewed{Records: []wf.ChangedRecord{{Kind: "ai_agent", Name: "triage"}}}
+	queue := wf.ReleasePage{Items: []wf.ReleaseSummary{{Workflow: "demo", ReleaseSHA256: newArtifact, PackageSHA256: oldArtifact, ArtifactSHA256: oldArtifact, IntentSHA256: oldArtifact, BindingsSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "1", Profile: "default", Author: "user:a", Review: "awaiting_review", Blockers: []string{}, FrozenMS: 1, Renewed: renewed}}}
+	history := wf.ReleaseHistoryPage{Workflow: "demo", Items: []wf.ReleaseHistoryEntry{{ReleaseSHA256: oldArtifact, PackageSHA256: oldArtifact, Profile: "default", SelectedMS: 1, Author: "user:a", Policy: testRollbackPolicy(oldArtifact, newArtifact, ""), Renewed: renewed}}}
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/releases/history") {
+			return workflowResponse(200, history)
+		}
+		return workflowResponse(200, queue)
+	})
+	waiting, err := org.WorkflowListReleases(t.Context(), wf.ListReleasesRequest{})
+	require.NoError(t, err)
+	require.Equal(t, queue, *waiting)
+	past, err := org.WorkflowListReleaseHistory(t.Context(), wf.ListReleaseHistoryRequest{Workflow: "demo"})
+	require.NoError(t, err)
+	require.Equal(t, renewed, past.Items[0].Renewed)
+}
+
 func TestWorkflowActivationAndReview(t *testing.T) {
 	for _, reviewer := range []string{"user:reviewer", "apikey:reviewer"} {
 		t.Run(reviewer, func(t *testing.T) {
@@ -159,6 +178,7 @@ func TestWorkflowStandingRelease(t *testing.T) {
 
 	item := testFleetItem(workflowTestOID(1), "demo", "awaiting_review")
 	item.WaitingSinceMS, item.Standing = 7, standing
+	item.Renewed = &wf.Renewed{Records: []wf.ChangedRecord{{Kind: "secret", Name: "crm-key"}}, More: 3}
 	fleet := func(item WorkflowFleetActivation) (*WorkflowFleetPage, error) {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
 			return workflowResponse(200, WorkflowFleetPage{Items: []WorkflowFleetActivation{item}})
@@ -173,6 +193,8 @@ func TestWorkflowStandingRelease(t *testing.T) {
 	for name, bad := range map[string]WorkflowFleetActivation{
 		"unknown, but waits":     {OID: item.OID, State: "unknown", WaitingSinceMS: 7},
 		"unknown, but runs":      {OID: item.OID, State: "unknown", Standing: standing},
+		"unknown, but renewed":   {OID: item.OID, State: "unknown", Renewed: &wf.Renewed{More: 1}},
+		"a record without name":  {OID: item.OID, Workflow: "demo", State: "awaiting_review", Renewed: &wf.Renewed{Records: []wf.ChangedRecord{{Kind: "secret"}}}},
 		"a release without a ID": {OID: item.OID, Workflow: "demo", State: "awaiting_review", Standing: &wf.StandingRelease{State: "ready", SinceMS: 5}},
 	} {
 		_, err = fleet(bad)

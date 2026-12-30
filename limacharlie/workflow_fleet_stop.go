@@ -46,10 +46,11 @@ const (
 type WorkflowFleetAttentionRequest struct {
 	// Kinds are any of failed, waiting (for an approval or an answer), unclear (a
 	// change whose outcome a person must settle), waiting_for_sandbox (a Python
-	// step has waited for a sandbox for more than 5 minutes) and start_limit
+	// step has waited for a sandbox for more than 5 minutes), start_limit
 	// (workflows, not runs: alerts wait for a place in an hourly limit of the
-	// policy, or expired while they waited). None is the first three: the other two
-	// go on by themselves, so they come only when you name them. A run that waits
+	// policy, or expired while they waited) and rule_fault (workflows too: a D&R
+	// rule matched and could not start them, so the rule has to change). None is
+	// the first three: the others come only when you name them. A run that waits
 	// for a sandbox can be waiting or unclear too, and then has a row in both.
 	Kinds []string `json:"kinds,omitempty"`
 	// Workflow keeps only this workflow.
@@ -79,11 +80,13 @@ type WorkflowFleetAttentionRequest struct {
 	Limit int `json:"limit,omitempty"`
 }
 
-// WorkflowFleetAttentionItem is a run that needs a person, or with the kind
-// start_limit a workflow whose alerts wait. That one has Limits, and no RunID,
-// ReleaseSHA256 or State; its AtMS is when the first alert that waits matched, or
-// when the last one expired. About is what the run is about. Its texts can come from outside: escape them before you print them
-// to a terminal. WaitingSinceMS is when the oldest wait of the run began, or 0
+// WorkflowFleetAttentionItem is a run that needs a person, or with the kinds
+// start_limit and rule_fault a workflow. Those have no RunID, ReleaseSHA256 or
+// State. start_limit has Limits, and its AtMS is when the first alert that waits
+// matched, or when the last one expired. rule_fault has RuleFaults, and its AtMS
+// is when the first of the alerts matched that a rule could not hand over; LastMS
+// of a RuleFault is when the last one did. About is what the run is about. Its
+// texts can come from outside: escape them before you print them to a terminal. WaitingSinceMS is when the oldest wait of the run began, or 0
 // when the service cannot tell. AtMS is not that time.
 type WorkflowFleetAttentionItem struct {
 	Name string `json:"name,omitempty"`
@@ -109,7 +112,9 @@ type WorkflowFleetAttentionTotals struct {
 	WaitingForSandbox *uint64 `json:"waiting_for_sandbox,omitempty"`
 	// StartLimit counts workflows, and is there only when CountKinds names it.
 	StartLimit *uint64 `json:"start_limit,omitempty"`
-	AtLeast    bool    `json:"at_least"`
+	// RuleFault counts workflows, and is there only when CountKinds names it.
+	RuleFault *uint64 `json:"rule_fault,omitempty"`
+	AtLeast   bool    `json:"at_least"`
 	// Workflows is the number of rows of the whole list with ByWorkflow, and
 	// with WorkflowsAtLeast there may be more.
 	Workflows        *uint64 `json:"workflows,omitempty"`
@@ -128,8 +133,9 @@ type WorkflowFleetAttentionPage struct {
 	Items   []WorkflowFleetAttentionItem  `json:"items"`
 	Unknown []WorkflowFleetUnknownOrg     `json:"unknown"`
 	// Incomplete are the orgs with more runs than a region reads for a list with
-	// Order, ByWorkflow or the kinds waiting_for_sandbox and start_limit: their
-	// rows are right, but others may be missing, also one that belongs at the top.
+	// Order, ByWorkflow or the kinds waiting_for_sandbox, start_limit and
+	// rule_fault: their rows are right, but others may be missing, also one that
+	// belongs at the top.
 	// Add them up over all pages, as Unknown.
 	Incomplete []WorkflowFleetNamedOrg `json:"incomplete,omitempty"`
 	SinceMS    uint64                  `json:"since_ms"`
@@ -330,13 +336,16 @@ type WorkflowFleetStopStatusPage struct {
 	Cursor     string                    `json:"cursor,omitempty"`
 }
 
-// workflowAttentionStartLimit is about workflows, not runs.
-const workflowAttentionStartLimit = "start_limit"
+// These kinds are about workflows, not runs.
+const (
+	workflowAttentionStartLimit = "start_limit"
+	workflowAttentionRuleFault  = "rule_fault"
+)
 
 // workflowAttentionKinds are all kinds in the order of the list, and
 // workflowAttentionDefault those of a request that names none.
 var (
-	workflowAttentionKinds   = []string{"failed", "waiting", "unclear", "waiting_for_sandbox", workflowAttentionStartLimit}
+	workflowAttentionKinds   = []string{"failed", "waiting", "unclear", "waiting_for_sandbox", workflowAttentionStartLimit, workflowAttentionRuleFault}
 	workflowAttentionDefault = workflowAttentionKinds[:3:3]
 )
 
@@ -499,7 +508,8 @@ func workflowFleetUnknown(rows []WorkflowFleetUnknownOrg) (oids []string, ok boo
 // WorkflowFleetAttention sends POST /workflows-fleet/attention once: the runs
 // that failed, wait for a person or have an unclear outcome, in many orgs, and with
 // the kind waiting_for_sandbox those that wait long for a sandbox. The kind
-// start_limit lists the workflows whose alerts wait for an hourly limit.
+// start_limit lists the workflows whose alerts wait for an hourly limit, and
+// rule_fault those that a D&R rule could not start.
 // Requires workflow.run.get in each. As with WorkflowFleetActivations, the
 // organization only supplies the credentials.
 func (org *Organization) WorkflowFleetAttention(ctx context.Context, in WorkflowFleetAttentionRequest) (*WorkflowFleetAttentionPage, error) {
@@ -511,7 +521,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	}
 	isKind := func(s string) bool { return slices.Contains(workflowAttentionKinds, s) }
 	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), isKind) || !workflowListValid(in.CountKinds, len(workflowAttentionKinds), isKind) {
-		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting, unclear, waiting_for_sandbox and start_limit, each at most once")
+		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting, unclear, waiting_for_sandbox, start_limit and rule_fault, each at most once")
 	}
 	endsFirst := in.Order == WorkflowFleetEndsFirst
 	switch {
@@ -561,9 +571,10 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 			if endsFirst && row.ExpiresAtMS == 0 {
 				return false // it has no place in this order, and the service leaves it out
 			}
-			// A row is about a run, or about a workflow and its limits.
-			noRun := row.Kind == workflowAttentionStartLimit
-			if noRun != (row.RunID == "") || noRun != (row.ReleaseSHA256 == "") || noRun != (row.State == "") || noRun && len(row.Limits) == 0 {
+			// A row is about a run, or about a workflow and what its alerts met.
+			noRun := row.ofWorkflow()
+			if noRun != (row.RunID == "") || noRun != (row.ReleaseSHA256 == "") || noRun != (row.State == "") ||
+				row.Kind == workflowAttentionStartLimit && len(row.Limits) == 0 || row.Kind == workflowAttentionRuleFault && len(row.RuleFaults) == 0 {
 				return false
 			}
 			if !slices.Contains(listed, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {
@@ -581,10 +592,15 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	})
 }
 
+// ofWorkflow reports whether the row is about a workflow and not a run.
+func (row WorkflowFleetAttentionItem) ofWorkflow() bool {
+	return row.Kind == workflowAttentionStartLimit || row.Kind == workflowAttentionRuleFault
+}
+
 // workflowAttentionPlace is the last part of the order: the run, or the hash of the
 // name for a row that is about a workflow.
 func workflowAttentionPlace(row WorkflowFleetAttentionItem) string {
-	if row.Kind == workflowAttentionStartLimit {
+	if row.ofWorkflow() {
 		return wf.Hash([]byte(row.Workflow))
 	}
 	return row.RunID

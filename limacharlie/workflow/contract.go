@@ -516,6 +516,19 @@ func ValidRecordKey(key string) bool {
 	return key != "" && len(key) <= MaxRecordKeyBytes && utf8.ValidString(key) && !strings.ContainsFunc(key, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
+// ValidPrincipal is the principal rule: user:<uid> or apikey:<id>, at most 1024 bytes of
+// valid UTF-8 without control characters.
+func ValidPrincipal(who string) bool {
+	id, user := strings.CutPrefix(who, "user:")
+	if !user {
+		var key bool
+		if id, key = strings.CutPrefix(who, "apikey:"); !key {
+			return false
+		}
+	}
+	return id != "" && len(who) <= 1024 && utf8.ValidString(who) && !strings.ContainsFunc(who, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
 // MaxRecordTables bounds the distinct tables of one atomic record batch.
 const MaxRecordTables = 4
 

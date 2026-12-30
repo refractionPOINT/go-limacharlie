@@ -118,10 +118,6 @@ func (e *WorkflowError) Error() string {
 	return text
 }
 
-// workflowDetail asks for every reason and a sentence with a refusal. Without
-// it the service sends only what earlier versions of this package can decode.
-const workflowDetail = "application/json; errors=detailed"
-
 var (
 	workflowFieldRe      = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 	workflowReasonRe     = regexp.MustCompile(`^[A-Za-z][A-Za-z_]{0,63}$`)
@@ -555,9 +551,6 @@ func (org *Organization) workflowHTTPAs(ctx context.Context, as, op, method, pat
 	}
 	req.GetBody = nil
 	req.Header.Set("User-Agent", c.userAgent())
-	if op != "hive" {
-		req.Header.Set("Accept", workflowDetail)
-	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

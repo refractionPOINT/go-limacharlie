@@ -8,11 +8,28 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: alerts that a rule could not hand over, and the new Python environment
+
+These need the next workflow service.
+
+- `RuleFaults` of `Health` says why D&R rules matched and could not start the workflow, how often, when the last time was and which rule it was. `State` is then `alerting`.
+- `WorkflowFleetAttention` has the kind `rule_fault`: workflows that a rule could not start in this clock hour or the one before. As with `start_limit`, such a row is about a workflow and not a run. It has `RuleFaults`, and is listed and counted only when `Kinds` or `CountKinds` names it.
+- `Extension` of an `AdapterOperation` in the catalog names the extension and the action that a policy needs in `extensions` for this operation.
+- `Detect` of `Detection` is the event that the rule matched. When it is too large, it is left out and `DetectOmitted` says so.
+- `By` of a `Result` says who answered a signal or decided an approval, as `user:<user ID>` or `apikey:<key ID>`.
+- Changed: `Detection` of `CaseInput` is a `*CaseDetection` with named fields and no longer an `Object`. The operation is `cases.create@2` now.
+- Removed: `SearchInput` and `SearchResult`, with `search.query@1`. `SearchInput2` and `SearchResult2` read a search page by page.
+- The requests no longer send `Accept: application/json; errors=detailed`. That service gives the reason and the sentence of a refusal to every client, so `Reason` and `Message` of a `WorkflowError` stay as they are.
+
+### Workflows: why a replay in the list timed out
+
+- `Reason` of `ReplaySummary` is `no_sandbox` when the replay found no free sandbox in time, as `Reason` of `Replay` says it already. This needs the next workflow service.
+
 ### Workflows: why a release waits for a review although nobody saved the policy
 
 These need the next workflow service.
 
-- `Renewed` of `ReviewTarget` and `ActivationStatus` names the records whose change made the service prepare the release again, such as a connection or a Secret. `Child` is the child workflow whose policy names the record.
+- `Renewed` of `ReviewTarget` and `ActivationStatus` names the records whose change made the service prepare the release again, such as a connection or a Secret. `Child` is the child workflow whose policy names the record. `ReleaseSummary` and `ReleaseHistoryEntry` have it too, also after a decision, and `WorkflowFleetActivation` has it while the release waits, with at most 8 records.
 - `Expired` of `ListActivationStatusRequest` lists the workflows whose policy expired, the last one first. No other list has them. It does not go with `Workflow`.
 - `BlockingChild` with the `Remedy` `save_policy` is the child workflow that somebody changed. Saving the policy of the parent again accepts the change.
 

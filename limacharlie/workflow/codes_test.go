@@ -271,11 +271,58 @@ func TestBoundedMembers(t *testing.T) {
 		{"CaseView", "status", true},
 		{"CaseNoteItem", "workflow", true},
 		{"CaseView", "assignees", false}, // a list without a maximum
-		{"SearchResult", "rows", false},  // events may have any field
+		{"Detection", "detect", false},   // an event may have any field
 		{"CaseView", "nothing", false},
 	} {
 		if got := BoundedMember(x.model, strings.Split(x.path, "/")); got != x.bounded {
 			t.Errorf("%s/%s: bounded %v", x.model, x.path, got)
+		}
+	}
+}
+
+// ValidPrincipal and the schema's rule are the same.
+func TestPrincipal(t *testing.T) {
+	long := strings.Repeat("k", 1024-len("apikey:"))
+	for who, valid := range map[string]bool{
+		"user:x": true, "apikey:k": true, "user:é:b c": true, "apikey:" + long: true, "apikey:" + long + "k": false,
+		"": false, "user:": false, "apikey:": false, "svc:x": false, "User:x": false, " user:x": false, "x": false,
+		"user:a\nb": false, "user:\x7f": false, "user:\x00": false,
+	} {
+		raw, err := Canonical(Result{Status: "ok", By: []string{who}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ValidPrincipal(who); got != valid {
+			t.Errorf("%.40q: %v", who, got)
+		}
+		if got := Validate("Result", raw) == nil; got != valid {
+			t.Errorf("%.40q in a Result: %v", who, got)
+		}
+	}
+	if ValidPrincipal("user:\xff") {
+		t.Error("accepted text that is not UTF-8")
+	}
+}
+
+// The detection of a new case has named fields, and an alert that a rule could not hand
+// over has a known form.
+func TestInputsAndAnswersOfTheNewEnvironment(t *testing.T) {
+	for _, x := range []struct {
+		model, raw string
+		valid      bool
+	}{
+		{"CaseInput", `{"summary":"s","severity":"high","detection":{"detection_id":"d","cat":"c","sid":"s","hostname":"h","source":"o","priority":5}}`, true},
+		{"CaseInput", `{"summary":"s","detection":{"detection_id":"d"}}`, false},
+		{"CaseInput", `{"summary":"s","detection":{"detection_id":"d","cat":"c","detect":{}}}`, false},
+		{"CaseInput", `{"summary":"s","detection":{"detection_id":"d","cat":"c","priority":"5"}}`, false},
+		{"CaseInput", `{"summary":"s","severity":"urgent"}`, false},
+		{"RuleFault", `{"reason":"key_empty","last_hour":"12","last_ms":5}`, true},
+		{"RuleFault", `{"reason":"key_empty","last_hour":12,"last_ms":5}`, false},
+		{"RuleFault", `{"reason":"Not a reason","last_hour":"12","last_ms":5}`, false},
+		{"ReportLostStartsRequest", `{"workflow":"w","count":1,"first_ms":1,"last_ms":2,"reason":"Not a reason","idempotency_key":"k"}`, false},
+	} {
+		if err := Validate(x.model, []byte(x.raw)); (err == nil) != x.valid {
+			t.Errorf("%s %s: %v", x.model, x.raw, err)
 		}
 	}
 }

@@ -19,22 +19,22 @@ func plainOperation(t *testing.T, name string) AdapterOperation {
 }
 
 func TestProviderActions(t *testing.T) {
-	for _, tc := range []struct{ operation, adapter, kind, input, output string }{
-		{"quota.sensor_plan@1", "lc", "read", "QuotaPlanInput", "QuotaPlanResult"},
-		{"quota.sensor_raise@1", "lc", "effect", "QuotaRaiseInput", "QuotaRaiseResult"},
-		{"mail.message@2", "lc", "read", "MailInput", "MailRecord"},
-		{"adapter.get@1", "lc", "read", "AdapterInput", "AdapterView"},
-		{"cases.merge@2", "cases", "effect", "CaseMergeInput2", "CaseMergeResult"},
-		{"mail.quarantine_copies@2", "lc", "effect", "MailCopiesQuarantineInput", "MailCopiesDispatch"},
-		{"mail.action@1", "lc", "read", "MailActionInput", "MailObservation"},
-		{"mail.quarantine@2", "lc", "effect", "MailQuarantineInput", "MailDispatch"},
-		{"okta.user@1", "okta", "read", "OktaUserInput", "OktaUser"},
-		{"okta.suspend@1", "okta", "effect", "OktaSuspendInput", "OktaDispatch"},
-		{"jira.inspect@1", "jira", "read", "TicketLink", "TicketPlan"},
-		{"jira.sync@1", "jira", "effect", "TicketSync", "TicketReceipt"},
-		{"search.query@2", "lc", "read", "SearchInput2", "SearchResult2"},
+	for _, tc := range []struct{ operation, adapter, kind, input, output, extension string }{
+		{"quota.sensor_plan@1", "lc", "read", "QuotaPlanInput", "QuotaPlanResult", ""},
+		{"quota.sensor_raise@1", "lc", "effect", "QuotaRaiseInput", "QuotaRaiseResult", ""},
+		{"mail.message@2", "lc", "read", "MailInput", "MailRecord", ""},
+		{"adapter.get@1", "lc", "read", "AdapterInput", "AdapterView", ""},
+		{"cases.merge@2", "cases", "effect", "CaseMergeInput2", "CaseMergeResult", ""},
+		{"mail.quarantine_copies@2", "lc", "effect", "MailCopiesQuarantineInput", "MailCopiesDispatch", ""},
+		{"mail.action@1", "lc", "read", "MailActionInput", "MailObservation", ""},
+		{"mail.quarantine@2", "lc", "effect", "MailQuarantineInput", "MailDispatch", ""},
+		{"okta.user@1", "okta", "read", "OktaUserInput", "OktaUser", ""},
+		{"okta.suspend@1", "okta", "effect", "OktaSuspendInput", "OktaDispatch", ""},
+		{"jira.inspect@1", "jira", "read", "TicketLink", "TicketPlan", ""},
+		{"jira.sync@1", "jira", "effect", "TicketSync", "TicketReceipt", "ext-cases/add_case_note"},
+		{"search.query@2", "lc", "read", "SearchInput2", "SearchResult2", ""},
 	} {
-		want := AdapterOperation{Adapter: tc.adapter, Version: "1", Kind: tc.kind, Inputs: tc.input, Outputs: tc.output, Approval: tc.kind == "effect", Receipt: "none"}
+		want := AdapterOperation{Adapter: tc.adapter, Version: "1", Kind: tc.kind, Inputs: tc.input, Outputs: tc.output, Approval: tc.kind == "effect", Receipt: "none", Extension: tc.extension}
 		if got := plainOperation(t, tc.operation); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s descriptor = %+v, want %+v", tc.operation, got, want)
 		}
