@@ -1202,7 +1202,9 @@ func TestWorkflowRefusalReason(t *testing.T) {
 		"no reason":      {403, `{"error_code":"denied","reason_code":"proxy text!","message":"proxy text","retryable":false}`, WorkflowError{Status: 403, Code: "denied"}, "workflow: denied (HTTP 403)"},
 		"another status": {409, `{"error_code":"denied","message":"proxy text","retryable":false}`, WorkflowError{Status: 409, Code: "conflict"}, "workflow: conflict (HTTP 409)"},
 	} {
-		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			// The service says all of it without being asked.
+			require.Empty(t, r.Header.Values("Accept"), name)
 			return workflowResponse(tc.status, tc.body)
 		})
 		_, err := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, IdempotencyKey: "k"})

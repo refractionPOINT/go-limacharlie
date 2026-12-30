@@ -19,6 +19,7 @@ These need the next workflow service.
 - `By` of a `Result` says who answered a signal or decided an approval, as `user:<user ID>` or `apikey:<key ID>`.
 - Changed: `Detection` of `CaseInput` is a `*CaseDetection` with named fields and no longer an `Object`. The operation is `cases.create@2` now.
 - Removed: `SearchInput` and `SearchResult`, with `search.query@1`. `SearchInput2` and `SearchResult2` read a search page by page.
+- The requests no longer send `Accept: application/json; errors=detailed`. That service gives the reason and the sentence of a refusal to every client, so `Reason` and `Message` of a `WorkflowError` stay as they are.
 
 ### Workflows: why a replay in the list timed out
 
