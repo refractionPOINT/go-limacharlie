@@ -2198,6 +2198,7 @@ type ReplaySummary struct {
 	Workflow        string `json:"workflow"`
 	CandidateSHA256 string `json:"candidate_sha256,omitempty"`
 	State           string `json:"state"`
+	Reason          string `json:"reason,omitempty"`
 	CreatedMS       uint64 `json:"created_ms"`
 	ExpiresAtMS     uint64 `json:"expires_at_ms"`
 }

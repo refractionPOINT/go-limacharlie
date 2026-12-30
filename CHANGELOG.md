@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: why a replay in the list timed out
+
+- `Reason` of `ReplaySummary` is `no_sandbox` when the replay found no free sandbox in time, as `Reason` of `Replay` says it already. This needs the next workflow service.
+
 ### Workflows: why a release waits for a review although nobody saved the policy
 
 These need the next workflow service.

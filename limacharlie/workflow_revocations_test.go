@@ -118,6 +118,7 @@ func TestWorkflowListReplays(t *testing.T) {
 		"a": {Items: []wf.ReplaySummary{item(oldArtifact, 2)}, Cursor: "b"},
 		"b": {Items: []wf.ReplaySummary{item(oldArtifact, 2), item(newArtifact, never)}},
 	}
+	pages["b"].Items[1].State, pages["b"].Items[1].Reason = "timed_out", "no_sandbox"
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -128,11 +129,11 @@ func TestWorkflowListReplays(t *testing.T) {
 	var got []string
 	require.NoError(t, org.WorkflowListReplaysPages(t.Context(), wf.ListReplaysRequest{Workflow: "triage", Limit: 2}, 5, func(p *wf.ReplayPage) error {
 		for _, r := range p.Items {
-			got = append(got, r.ReplayID)
+			got = append(got, r.ReplayID, r.Reason)
 		}
 		return nil
 	}))
-	require.Equal(t, []string{oldArtifact, newArtifact}, got)
+	require.Equal(t, []string{oldArtifact, "", newArtifact, "no_sandbox"}, got)
 	for _, in := range []wf.ListReplaysRequest{{Workflow: "other"}, {RunID: newArtifact}} {
 		_, err := org.WorkflowListReplays(t.Context(), in)
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
