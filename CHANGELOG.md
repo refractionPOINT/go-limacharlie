@@ -29,7 +29,7 @@ These need the next workflow service.
 
 These need the next workflow service.
 
-- `Renewed` of `ReviewTarget` and `ActivationStatus` names the records whose change made the service prepare the release again, such as a connection or a Secret. `Child` is the child workflow whose policy names the record.
+- `Renewed` of `ReviewTarget` and `ActivationStatus` names the records whose change made the service prepare the release again, such as a connection or a Secret. `Child` is the child workflow whose policy names the record. `ReleaseSummary` and `ReleaseHistoryEntry` have it too, also after a decision, and `WorkflowFleetActivation` has it while the release waits, with at most 8 records.
 - `Expired` of `ListActivationStatusRequest` lists the workflows whose policy expired, the last one first. No other list has them. It does not go with `Workflow`.
 - `BlockingChild` with the `Remedy` `save_policy` is the child workflow that somebody changed. Saving the policy of the parent again accepts the change.
 

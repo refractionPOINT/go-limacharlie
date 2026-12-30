@@ -1267,6 +1267,7 @@ type ReleaseSummary struct {
 	GrantChanges   *GrantChanges `json:"grant_changes,omitempty"`
 	Lift           string        `json:"lift,omitempty"`
 	BlockingChild  string        `json:"blocking_child,omitempty"`
+	Renewed        *Renewed      `json:"renewed,omitempty"`
 }
 type ReleasePage struct {
 	Items  []ReleaseSummary `json:"items"`
@@ -2481,19 +2482,20 @@ type QueuePage struct {
 	Cursor      string       `json:"cursor,omitempty"`
 }
 type ReleaseHistoryEntry struct {
-	ReleaseSHA256 string `json:"release_sha256"`
-	PackageSHA256 string `json:"package_sha256"`
-	Profile       string `json:"profile"`
-	SelectedMS    uint64 `json:"selected_ms"`
-	DeselectedMS  uint64 `json:"deselected_ms,omitempty"`
-	Author        string `json:"author"`
-	AuthorLabel   string `json:"author_label,omitempty"`
-	Policy        Object `json:"policy"`
-	Live          bool   `json:"live"`
-	Reviewer      string `json:"reviewer,omitempty"`
-	ReviewerLabel string `json:"reviewer_label,omitempty"`
-	ReviewNote    string `json:"review_note,omitempty"`
-	Review        string `json:"review,omitempty"`
+	ReleaseSHA256 string   `json:"release_sha256"`
+	PackageSHA256 string   `json:"package_sha256"`
+	Profile       string   `json:"profile"`
+	SelectedMS    uint64   `json:"selected_ms"`
+	DeselectedMS  uint64   `json:"deselected_ms,omitempty"`
+	Author        string   `json:"author"`
+	AuthorLabel   string   `json:"author_label,omitempty"`
+	Policy        Object   `json:"policy"`
+	Live          bool     `json:"live"`
+	Reviewer      string   `json:"reviewer,omitempty"`
+	ReviewerLabel string   `json:"reviewer_label,omitempty"`
+	ReviewNote    string   `json:"review_note,omitempty"`
+	Review        string   `json:"review,omitempty"`
+	Renewed       *Renewed `json:"renewed,omitempty"`
 }
 type ReleaseHistoryPage struct {
 	Workflow string                `json:"workflow"`
@@ -2533,6 +2535,7 @@ type FleetActivation struct {
 	WaitingSinceMS     uint64              `json:"waiting_since_ms,omitempty"`
 	Standing           *StandingRelease    `json:"standing,omitempty"`
 	ConnectionProblems *ConnectionProblems `json:"connection_problems,omitempty"`
+	Renewed            *Renewed            `json:"renewed,omitempty"`
 }
 type FleetActivationPage struct {
 	Items  []FleetActivation `json:"items"`
