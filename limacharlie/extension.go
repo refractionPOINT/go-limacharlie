@@ -11,8 +11,12 @@ import (
 type ExtensionName = string
 
 func (org *Organization) Extensions() ([]ExtensionName, error) {
+	return org.extensions(context.Background())
+}
+
+func (org *Organization) extensions(ctx context.Context) ([]ExtensionName, error) {
 	d := Dict{}
-	if err := org.client.reliableRequest(context.Background(), http.MethodGet,
+	if err := org.client.reliableRequest(ctx, http.MethodGet,
 		fmt.Sprintf("orgs/%s/subscriptions", org.client.options.OID), makeDefaultRequest(&d)); err != nil {
 		return nil, err
 	}
@@ -26,8 +30,12 @@ func (org *Organization) Extensions() ([]ExtensionName, error) {
 }
 
 func (org *Organization) SubscribeToExtension(name ExtensionName) error {
+	return org.subscribeToExtension(context.Background(), name)
+}
+
+func (org *Organization) subscribeToExtension(ctx context.Context, name ExtensionName) error {
 	d := Dict{}
-	if err := org.client.reliableRequest(context.Background(), http.MethodPost,
+	if err := org.client.reliableRequest(ctx, http.MethodPost,
 		fmt.Sprintf("orgs/%s/subscription/extension/%s", org.client.options.OID, url.PathEscape(name)), makeDefaultRequest(&d).withTimeout(1*time.Minute)); err != nil {
 		return err
 	}

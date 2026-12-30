@@ -46,6 +46,9 @@ type Client struct {
 	// limitedRecordsTimeout overrides the constant of that name when positive.
 	// Set before making requests; kept per client for the same reason.
 	limitedRecordsTimeout time.Duration
+	// extensionSyncTimes overrides defaultExtensionSyncTimes when set. Set
+	// before making requests; kept per client for the same reason.
+	extensionSyncTimes *extensionSyncTimes
 	// userAgentHeader is the User-Agent sent on every request; see useragent.go.
 	userAgentHeader string
 	// givenJWT is the JWT of a caller whose own API key, if any, is not the one
