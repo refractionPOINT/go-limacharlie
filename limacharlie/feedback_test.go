@@ -114,6 +114,66 @@ func TestFeedbackRequestApprovalMinimal(t *testing.T) {
 	require.NotContains(t, data, "approved_content")
 	require.NotContains(t, data, "timeout_seconds")
 	require.NotContains(t, data, "timeout_choice")
+	require.NotContains(t, data, "playbook_credentials")
+}
+
+func TestFeedbackPlaybookCredentials(t *testing.T) {
+	ms, org := newFeedbackTestOrg(t)
+	defer ms.Close()
+
+	cap := registerFeedbackExtHandler(ms, `{"data":{"request_id":"req-1"}}`)
+	const ref = "hive://secret/playbook-api-key"
+
+	for action, send := range map[string]func() (Dict, error){
+		"request_simple_approval": func() (Dict, error) {
+			return org.Feedback().RequestApproval("web", "Q?", "playbook", RequestApprovalOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+		"request_acknowledgement": func() (Dict, error) {
+			return org.Feedback().RequestAcknowledgement("web", "Q?", "playbook", RequestAcknowledgementOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+		"request_question": func() (Dict, error) {
+			return org.Feedback().RequestQuestion("web", "Q?", "playbook", RequestQuestionOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+	} {
+		_, err := send()
+		require.NoError(t, err)
+		sent, data := extData(t, cap.body)
+		require.Equal(t, action, sent)
+		require.Equal(t, ref, data["playbook_credentials"])
+	}
+}
+
+func TestFeedbackChannelSigningSecret(t *testing.T) {
+	ms, org := newFeedbackTestOrg(t)
+	defer ms.Close()
+	seedFeedbackConfig(ms, []interface{}{map[string]interface{}{"name": "web", "channel_type": "web"}})
+
+	want := FeedbackChannel{Name: "ops", ChannelType: "slack", OutputName: "s", SlackSigningSecret: "hive://secret/a"}
+	_, err := org.Feedback().CreateChannel(want)
+	require.NoError(t, err)
+	stored := func() FeedbackChannel {
+		channels, err := org.Feedback().ListChannels()
+		require.NoError(t, err)
+		require.Len(t, channels, 2)
+		return channels[1]
+	}
+	require.Equal(t, want, stored())
+
+	other, none, output := "hive://secret/b", "", "s2"
+	_, err = org.Feedback().UpdateChannel("ops", FeedbackChannelUpdate{SlackSigningSecret: &other})
+	require.NoError(t, err)
+	require.Equal(t, other, stored().SlackSigningSecret)
+	_, err = org.Feedback().UpdateChannel("ops", FeedbackChannelUpdate{OutputName: &output})
+	require.NoError(t, err)
+	require.Equal(t, other, stored().SlackSigningSecret)
+	_, err = org.Feedback().UpdateChannel("ops", FeedbackChannelUpdate{SlackSigningSecret: &none})
+	require.NoError(t, err)
+	require.Empty(t, stored().SlackSigningSecret)
+
+	_, err = org.Feedback().UpdateChannel("web", FeedbackChannelUpdate{SlackSigningSecret: &other})
+	require.ErrorIs(t, err, errSigningSecretNotSlack)
+	_, err = org.Feedback().CreateChannel(FeedbackChannel{Name: "web2", ChannelType: "web", SlackSigningSecret: other})
+	require.ErrorIs(t, err, errSigningSecretNotSlack)
 }
 
 func TestFeedbackRequestAcknowledgement(t *testing.T) {
@@ -137,6 +197,7 @@ func TestFeedbackRequestAcknowledgement(t *testing.T) {
 	require.Equal(t, "case", data["feedback_destination"])
 	require.Equal(t, "7", data["case_id"])
 	require.EqualValues(t, 600, data["timeout_seconds"])
+	require.NotContains(t, data, "playbook_credentials")
 	ack, ok := data["acknowledged_content"].(map[string]interface{})
 	require.True(t, ok)
 	require.Equal(t, "seen", ack["status"])
@@ -162,6 +223,7 @@ func TestFeedbackRequestQuestion(t *testing.T) {
 	require.Equal(t, "What is the root cause?", data["question"])
 	require.Equal(t, "playbook", data["feedback_destination"])
 	require.Equal(t, "collect-input", data["playbook_name"])
+	require.NotContains(t, data, "playbook_credentials")
 	require.EqualValues(t, 300, data["timeout_seconds"])
 	tc, ok := data["timeout_content"].(map[string]interface{})
 	require.True(t, ok)
