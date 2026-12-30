@@ -315,7 +315,8 @@ func TestWorkflowConnectionTokenRequest(t *testing.T) {
 			c.Scope, c.ClientAuth = "https://example.test/.default", WorkflowClientAuthBasic
 			c.TokenParams = map[string]string{"audience": "https://example.test", "resource": strings.Repeat("r", 1024)}
 		},
-		"body": func(c *WorkflowSharedConnection) { c.ClientAuth = WorkflowClientAuthBody },
+		"body":        func(c *WorkflowSharedConnection) { c.ClientAuth = WorkflowClientAuthBody },
+		"private key": func(c *WorkflowSharedConnection) { c.ClientAuth = WorkflowClientAuthPrivateKey },
 	} {
 		require.NoError(t, ValidateWorkflowSharedConnection(oauth(change)), name)
 	}
@@ -341,6 +342,7 @@ func TestWorkflowConnectionTokenRequest(t *testing.T) {
 		"scope":        func(c *WorkflowSharedConnection) { c.Scope = "read" },
 		"token_params": param("audience", "x"),
 		"client_auth":  func(c *WorkflowSharedConnection) { c.ClientAuth = "body" },
+		"private key":  func(c *WorkflowSharedConnection) { c.ClientAuth = WorkflowClientAuthPrivateKey },
 	} {
 		require.Error(t, ValidateWorkflowSharedConnection(oauth(func(c *WorkflowSharedConnection) {
 			c.Kind, c.TokenURL = "bearer", ""
