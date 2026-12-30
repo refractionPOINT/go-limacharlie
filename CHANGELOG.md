@@ -8,6 +8,10 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Feedback: the playbook that an answer starts can act on the organization
+
+- `PlaybookCredentials` in `RequestApprovalOptions`, `RequestAcknowledgementOptions` and `RequestQuestionOptions` names the API key that the playbook runs with, as a `hive://secret/<name>` reference to a secret the caller has access to. Without it the playbook gets no SDK, as before.
+
 ### Workflows: an oauth2 connection can sign in with a private key
 
 This needs the next workflow service.

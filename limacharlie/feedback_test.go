@@ -114,6 +114,33 @@ func TestFeedbackRequestApprovalMinimal(t *testing.T) {
 	require.NotContains(t, data, "approved_content")
 	require.NotContains(t, data, "timeout_seconds")
 	require.NotContains(t, data, "timeout_choice")
+	require.NotContains(t, data, "playbook_credentials")
+}
+
+func TestFeedbackPlaybookCredentials(t *testing.T) {
+	ms, org := newFeedbackTestOrg(t)
+	defer ms.Close()
+
+	cap := registerFeedbackExtHandler(ms, `{"data":{"request_id":"req-1"}}`)
+	const ref = "hive://secret/playbook-api-key"
+
+	for action, send := range map[string]func() (Dict, error){
+		"request_simple_approval": func() (Dict, error) {
+			return org.Feedback().RequestApproval("web", "Q?", "playbook", RequestApprovalOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+		"request_acknowledgement": func() (Dict, error) {
+			return org.Feedback().RequestAcknowledgement("web", "Q?", "playbook", RequestAcknowledgementOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+		"request_question": func() (Dict, error) {
+			return org.Feedback().RequestQuestion("web", "Q?", "playbook", RequestQuestionOptions{PlaybookName: "p", PlaybookCredentials: ref})
+		},
+	} {
+		_, err := send()
+		require.NoError(t, err)
+		sent, data := extData(t, cap.body)
+		require.Equal(t, action, sent)
+		require.Equal(t, ref, data["playbook_credentials"])
+	}
 }
 
 func TestFeedbackRequestAcknowledgement(t *testing.T) {

@@ -65,6 +65,11 @@ type RequestApprovalOptions struct {
 	// PlaybookName is the playbook to trigger with the response. Required when
 	// the destination is "playbook".
 	PlaybookName string
+	// PlaybookCredentials is the API key the playbook runs with, as a
+	// "hive://secret/<name>" reference to a secret the caller has access to.
+	// Only for the "playbook" destination. Without it the playbook gets no SDK
+	// and cannot act on the organization.
+	PlaybookCredentials string
 	// ApprovedContent is JSON data included in the response payload when the
 	// recipient approves.
 	ApprovedContent Dict
@@ -100,6 +105,9 @@ func (f *Feedback) RequestApproval(channel string, question string, feedbackDest
 	if opts.PlaybookName != "" {
 		data["playbook_name"] = opts.PlaybookName
 	}
+	if opts.PlaybookCredentials != "" {
+		data["playbook_credentials"] = opts.PlaybookCredentials
+	}
 	if opts.ApprovedContent != nil {
 		data["approved_content"] = opts.ApprovedContent
 	}
@@ -132,6 +140,11 @@ type RequestAcknowledgementOptions struct {
 	// PlaybookName is the playbook to trigger with the response. Required when
 	// the destination is "playbook".
 	PlaybookName string
+	// PlaybookCredentials is the API key the playbook runs with, as a
+	// "hive://secret/<name>" reference to a secret the caller has access to.
+	// Only for the "playbook" destination. Without it the playbook gets no SDK
+	// and cannot act on the organization.
+	PlaybookCredentials string
 	// AcknowledgedContent is JSON data included in the response payload when
 	// the recipient acknowledges.
 	AcknowledgedContent Dict
@@ -161,6 +174,9 @@ func (f *Feedback) RequestAcknowledgement(channel string, question string, feedb
 	if opts.PlaybookName != "" {
 		data["playbook_name"] = opts.PlaybookName
 	}
+	if opts.PlaybookCredentials != "" {
+		data["playbook_credentials"] = opts.PlaybookCredentials
+	}
 	if opts.AcknowledgedContent != nil {
 		data["acknowledged_content"] = opts.AcknowledgedContent
 	}
@@ -187,6 +203,11 @@ type RequestQuestionOptions struct {
 	// PlaybookName is the playbook to trigger with the response. Required when
 	// the destination is "playbook".
 	PlaybookName string
+	// PlaybookCredentials is the API key the playbook runs with, as a
+	// "hive://secret/<name>" reference to a secret the caller has access to.
+	// Only for the "playbook" destination. Without it the playbook gets no SDK
+	// and cannot act on the organization.
+	PlaybookCredentials string
 	// TimeoutSeconds, when non-zero, auto-answers after this many seconds with
 	// no human response (minimum 60). Requires TimeoutContent.
 	TimeoutSeconds int
@@ -212,6 +233,9 @@ func (f *Feedback) RequestQuestion(channel string, question string, feedbackDest
 	}
 	if opts.PlaybookName != "" {
 		data["playbook_name"] = opts.PlaybookName
+	}
+	if opts.PlaybookCredentials != "" {
+		data["playbook_credentials"] = opts.PlaybookCredentials
 	}
 	if opts.TimeoutSeconds != 0 {
 		data["timeout_seconds"] = opts.TimeoutSeconds
