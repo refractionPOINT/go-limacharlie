@@ -261,6 +261,34 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	}
 	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", over(1, "triage")))
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a waiting limit that nobody asked for")
+
+	// So have workflows that a rule could not start. They come after those that wait.
+	fault := func(n int, workflow string) WorkflowFleetAttentionItem {
+		row := over(n, workflow)
+		row.Kind, row.Limits = "rule_fault", nil
+		row.RuleFaults = []wf.RuleFault{{Reason: "key_empty", LastHour: "12", LastMS: 20, Rule: "general.to-triage"}, {Reason: "a_later_reason", LastHour: "1", LastMS: 10}}
+		return row
+	}
+	in = WorkflowFleetAttentionRequest{Kinds: []string{"rule_fault", "start_limit"}, CountKinds: []string{"rule_fault"}}
+	faults := testAttentionPage(true, "", over(1, "contain"), fault(1, "triage"), fault(1, "contain"))
+	faults.Totals = &WorkflowFleetAttentionTotals{RuleFault: &rows}
+	faults.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), RuleFault: &rows}}}
+	page, sent, err = ask(in, faults)
+	require.NoError(t, err)
+	require.Equal(t, &faults, page)
+	require.Equal(t, Dict{"kinds": []any{"rule_fault", "start_limit"}, "count_kinds": []any{"rule_fault"}}, sent)
+	for name, change := range map[string]func(Dict){
+		"no reasons":    func(d Dict) { delete(d["items"].([]any)[1].(map[string]any), "rule_faults") },
+		"a run":         func(d Dict) { d["items"].([]any)[1].(map[string]any)["run_id"] = oldArtifact },
+		"another order": func(d Dict) { i := d["items"].([]any); i[0], i[1] = i[1], i[0] },
+		"by the name":   func(d Dict) { i := d["items"].([]any); i[1], i[2] = i[2], i[1] },
+		"no number":     func(d Dict) { delete(d["totals"].(map[string]any), "rule_fault") },
+	} {
+		wrong := asDict(t, faults)
+		change(wrong)
+		_, _, err = ask(in, wrong)
+		require.Equal(t, "invalid_response", WorkflowErrorCode(err), name)
+	}
 	for _, field := range []string{"run_id", "release_sha256", "state"} {
 		noRun := asDict(t, testAttentionPage(true, "", testAttention("failed", 1, 20)))
 		delete(noRun["items"].([]any)[0].(map[string]any), field)

@@ -8,6 +8,17 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: alerts that a rule could not hand over, and the new Python environment
+
+These need the next workflow service.
+
+- `RuleFaults` of `Health` says why D&R rules matched and could not start the workflow, how often, when the last time was and which rule it was. `State` is then `alerting`.
+- `WorkflowFleetAttention` has the kind `rule_fault`: workflows that a rule could not start in this clock hour or the one before. As with `start_limit`, such a row is about a workflow and not a run. It has `RuleFaults`, and is listed and counted only when `Kinds` or `CountKinds` names it.
+- `Extension` of an `AdapterOperation` in the catalog names the extension and the action that a policy needs in `extensions` for this operation.
+- `Detect` of `Detection` is the event that the rule matched. When it is too large, it is left out and `DetectOmitted` says so.
+- Changed: `Detection` of `CaseInput` is a `*CaseDetection` with named fields and no longer an `Object`. The operation is `cases.create@2` now.
+- Removed: `SearchInput` and `SearchResult`, with `search.query@1`. `SearchInput2` and `SearchResult2` read a search page by page.
+
 ### Workflows: why a replay in the list timed out
 
 - `Reason` of `ReplaySummary` is `no_sandbox` when the replay found no free sandbox in time, as `Reason` of `Replay` says it already. This needs the next workflow service.
