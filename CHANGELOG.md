@@ -16,6 +16,7 @@ These need the next workflow service.
 - `WorkflowFleetAttention` has the kind `rule_fault`: workflows that a rule could not start in this clock hour or the one before. As with `start_limit`, such a row is about a workflow and not a run. It has `RuleFaults`, and is listed and counted only when `Kinds` or `CountKinds` names it.
 - `Extension` of an `AdapterOperation` in the catalog names the extension and the action that a policy needs in `extensions` for this operation.
 - `Detect` of `Detection` is the event that the rule matched. When it is too large, it is left out and `DetectOmitted` says so.
+- `By` of a `Result` says who answered a signal or decided an approval, as `user:<user ID>` or `apikey:<key ID>`.
 - Changed: `Detection` of `CaseInput` is a `*CaseDetection` with named fields and no longer an `Object`. The operation is `cases.create@2` now.
 - Removed: `SearchInput` and `SearchResult`, with `search.query@1`. `SearchInput2` and `SearchResult2` read a search page by page.
 

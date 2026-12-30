@@ -182,6 +182,7 @@ type Result struct {
 	Status   string          `json:"status"`
 	Value    json.RawMessage `json:"value,omitempty"`
 	Code     string          `json:"code,omitempty"`
+	By       []string        `json:"by,omitempty"`
 	ByPerson bool            `json:"by_person,omitempty"`
 }
 type Observation struct {
