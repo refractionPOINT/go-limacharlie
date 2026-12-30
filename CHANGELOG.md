@@ -14,9 +14,11 @@ These need the next workflow service.
 
 - `DeniedLastHour` and `DeniedLastDay` of `Health` count the runs that a person denied. Such a run is `blocked` with the reason `denied`, and is no longer in `FailuresLastHour` and `FailuresLastDay`, nor in a list of runs with the state `failed_any`.
 
-### Fixed: a push subscribes extensions in the order the configuration lists them
+### Fixed: a push subscribes every extension it can, whatever the order
 
-- `SyncPush` subscribed the extensions of a configuration in a random order. An extension that writes to the configuration of another one while it is subscribed could come first, wait for the other one and fail the push. They are now subscribed in the order of the `extensions` list, so list an extension after the ones it needs.
+- `SyncPush` subscribed the extensions of a configuration in a random order, and stopped at the first one that failed. An extension that writes to the configuration of another one while it is subscribed could come first, wait for the other one and fail the push. Extensions are now subscribed in the order of the `extensions` list.
+- An extension that is refused, already in progress or does not answer in time is tried again after the others, as long as each pass subscribes at least one more. So a list in another order works too, such as one sorted by name, or the merged list of a configuration with `include`, whose order is still random. Any other failure stops the push, as before.
+- When a push still fails, the error names every extension that is not subscribed, and the returned operations hold every one that is known to be. Once an extension failed, the push stops trying about 100 seconds after it started on the extensions, so more than one push can be needed for a long list.
 
 ### Workflows: alerts that a rule could not hand over, and the new Python environment
 

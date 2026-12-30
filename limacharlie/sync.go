@@ -1,15 +1,19 @@
 package limacharlie
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/ioutil"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -1508,6 +1512,7 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 		return nil, nil
 	}
 
+	started := time.Now()
 	ops := []OrgSyncOperation{}
 	oe, err := org.Extensions()
 	if err != nil {
@@ -1518,9 +1523,8 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 		orgExtensions[ext] = struct{}{}
 	}
 
-	// Subscribe in the order the config lists the extensions: one that writes
-	// to the config of another when it is subscribed needs that one first.
 	newExtensions := map[ExtensionName]struct{}{}
+	missing := []ExtensionName{}
 	for _, ext := range extensions {
 		if _, isDuplicate := newExtensions[ext]; isDuplicate {
 			continue
@@ -1528,23 +1532,27 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 		newExtensions[ext] = struct{}{}
 
 		_, isFound := orgExtensions[ext]
-		if isFound {
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Extension,
-				ElementName: ext,
-			})
-		} else {
-			if !options.IsDryRun {
-				if err := org.SubscribeToExtension(ext); err != nil {
-					return ops, fmt.Errorf("subscribing to %s: %v", ext, err)
-				}
-			}
-			ops = append(ops, OrgSyncOperation{
-				ElementType: OrgSyncOperationElementType.Extension,
-				ElementName: ext,
-				IsAdded:     true,
-			})
+		if !isFound && !options.IsDryRun {
+			missing = append(missing, ext)
+			continue
 		}
+		ops = append(ops, OrgSyncOperation{
+			ElementType: OrgSyncOperationElementType.Extension,
+			ElementName: ext,
+			IsAdded:     !isFound,
+		})
+	}
+
+	added, err := org.subscribeInOrder(missing, started)
+	for _, ext := range added {
+		ops = append(ops, OrgSyncOperation{
+			ElementType: OrgSyncOperationElementType.Extension,
+			ElementName: ext,
+			IsAdded:     true,
+		})
+	}
+	if err != nil {
+		return ops, err
 	}
 
 	if !options.IsForce {
@@ -1569,6 +1577,148 @@ func (org *Organization) syncExtensions(extensions orgSyncExtensions, options Sy
 	}
 
 	return ops, nil
+}
+
+// extensionSyncTimes bounds the subscriptions of one push.
+type extensionSyncTimes struct {
+	// try is the longest one subscription may take, repeats of the client
+	// included.
+	try time.Duration
+	// window is how long after its start a push still tries, once an extension
+	// could not be subscribed. A push often runs inside a request that is given
+	// two minutes. As long as nothing fails, a push may take longer.
+	window time.Duration
+	// minTry is the shortest time worth starting a try with.
+	minTry time.Duration
+	// check is the time to read which extensions are subscribed after a failure.
+	check time.Duration
+}
+
+var defaultExtensionSyncTimes = extensionSyncTimes{
+	try:    time.Minute,
+	window: 100 * time.Second,
+	minTry: 10 * time.Second,
+	check:  10 * time.Second,
+}
+
+// subscribeInOrder subscribes the org to names, in that order, and returns the
+// ones that are now subscribed, also when it fails.
+//
+// Some extensions write to the config of another one while they are
+// subscribed, which does not work before that one is subscribed too. The API
+// then refuses them or does not answer in time. So an extension that fails is
+// put aside, and the ones put aside get another pass, for as long as the pass
+// before subscribed at least one more. What each failure does:
+//
+//   - Refused (400): put aside.
+//   - Already in progress (409): put aside. An earlier request is still at work
+//     and can still fail, so this is not a success. Once that request is done,
+//     a new one succeeds at once.
+//   - Timed out: the request may still be at work. It is repeated once, at the
+//     end of the pass instead of at once: the others are likely what it waits
+//     for. A second time out of the same extension puts it aside.
+//   - Anything else, such as no connection, missing permissions or a failing
+//     API, would be the same for the next extension: the push stops.
+func (org *Organization) subscribeInOrder(names []ExtensionName, started time.Time) ([]ExtensionName, error) {
+	times := defaultExtensionSyncTimes
+	if org.client.extensionSyncTimes != nil {
+		times = *org.client.extensionSyncTimes
+	}
+
+	added := []ExtensionName{}
+	failed := map[ExtensionName]error{}
+	isRepeated := map[ExtensionName]bool{}
+	pass := names
+	isStopped := false
+	for len(pass) != 0 && !isStopped {
+		nAdded := len(added)
+		queue := append([]ExtensionName{}, pass...)
+		aside := []ExtensionName{}
+		for len(queue) != 0 {
+			timeout := times.try
+			if len(failed) != 0 {
+				timeout = min(timeout, times.window-time.Since(started))
+				if timeout < times.minTry {
+					isStopped = true
+					break
+				}
+			}
+			ext := queue[0]
+			queue = queue[1:]
+
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			err := org.subscribeToExtension(ctx, ext)
+			isTimedOut := ctx.Err() != nil
+			cancel()
+			if err == nil {
+				added = append(added, ext)
+				delete(failed, ext)
+				continue
+			}
+			if isTimedOut {
+				err = fmt.Errorf("no answer within %v, it may still complete: %w", timeout.Round(time.Second), err)
+			}
+			failed[ext] = err
+			if isTimedOut && !isRepeated[ext] {
+				isRepeated[ext] = true
+				queue = append(queue, ext)
+				continue
+			}
+			if !isTimedOut && !isSubscribeRefusal(err) {
+				isStopped = true
+				break
+			}
+			aside = append(aside, ext)
+		}
+		if len(added) == nAdded {
+			break
+		}
+		pass = aside
+	}
+	if len(failed) == 0 {
+		return added, nil
+	}
+
+	// A request that timed out, or was in progress, can be done by now. Without
+	// an answer here the failures stand as they are.
+	ctx, cancel := context.WithTimeout(context.Background(), times.check)
+	defer cancel()
+	if subscribed, err := org.extensions(ctx); err == nil {
+		for _, ext := range names {
+			if _, isFailed := failed[ext]; isFailed && slices.Contains(subscribed, ext) {
+				added = append(added, ext)
+				delete(failed, ext)
+			}
+		}
+	}
+
+	problems := []string{}
+	notTried := []string{}
+	for _, ext := range names {
+		if err, isFailed := failed[ext]; isFailed {
+			problems = append(problems, fmt.Sprintf("subscribing to %s: %v", ext, err))
+		} else if !slices.Contains(added, ext) {
+			notTried = append(notTried, ext)
+		}
+	}
+	if len(notTried) != 0 {
+		problems = append(problems, "not tried: "+strings.Join(notTried, ", "))
+	}
+	if len(problems) == 0 {
+		return added, nil
+	}
+	return added, errors.New(strings.Join(problems, "; "))
+}
+
+// isSubscribeRefusal reports whether err is the API refusing to subscribe one
+// extension (400), or an earlier request for it still being in progress (409).
+func isSubscribeRefusal(err error) bool {
+	var restErr RESTError
+	if !errors.As(err, &restErr) {
+		return false
+	}
+	status := restErr.StatusCode()
+	return status == http.StatusBadRequest || status == http.StatusConflict
 }
 
 func slicesContainSameItems(slice1, slice2 []string) bool {
