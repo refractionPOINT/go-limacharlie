@@ -1028,6 +1028,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			if op == "list_releases" && item["review"] != workflowReviewState(m) {
 				return false
 			}
+			if op == "list_activation_status" && m["expired"] == true && item["disabled_because"] != "expired" {
+				return false
+			}
 			if op == "search_records" && !workflowScalars(item["value"], true) {
 				return false
 			}

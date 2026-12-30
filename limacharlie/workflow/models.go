@@ -1357,6 +1357,15 @@ type ApprovalTakenBack struct {
 	ByLabel       string `json:"by_label,omitempty"`
 	AtMS          uint64 `json:"at_ms"`
 }
+type ChangedRecord struct {
+	Child string `json:"child,omitempty"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+}
+type Renewed struct {
+	Records []ChangedRecord `json:"records,omitempty"`
+	More    uint64          `json:"more,omitempty"`
+}
 type ReviewTarget struct {
 	Workflow          string             `json:"workflow"`
 	ReleaseSHA256     string             `json:"release_sha256"`
@@ -1377,6 +1386,7 @@ type ReviewTarget struct {
 	PolicySaves       []PolicySave       `json:"policy_saves,omitempty"`
 	PolicySavesMore   uint64             `json:"policy_saves_more,omitempty"`
 	ApprovalTakenBack *ApprovalTakenBack `json:"approval_taken_back,omitempty"`
+	Renewed           *Renewed           `json:"renewed,omitempty"`
 	ExpiresAtMS       uint64             `json:"expires_at_ms,omitempty"`
 	Asks              []AskDetail        `json:"asks,omitempty"`
 	AISteps           []AiStep           `json:"ai_steps,omitempty"`
@@ -1428,6 +1438,7 @@ type ActivationStatus struct {
 	WaitingSinceMS  uint64           `json:"waiting_since_ms,omitempty"`
 	Standing        *StandingRelease `json:"standing,omitempty"`
 	ReviewNote      string           `json:"review_note,omitempty"`
+	Renewed         *Renewed         `json:"renewed,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -2912,6 +2923,7 @@ type GetActivationStatusRequest struct {
 }
 type ListActivationStatusRequest struct {
 	Workflow string `json:"workflow,omitempty"`
+	Expired  bool   `json:"expired,omitempty"`
 	Cursor   string `json:"cursor,omitempty"`
 	Limit    uint64 `json:"limit,omitempty"`
 }

@@ -35,6 +35,37 @@ func TestWorkflowOfflineDigests(t *testing.T) {
 	}
 }
 
+func TestWorkflowReviewWithoutASave(t *testing.T) {
+	renewed := &wf.Renewed{Records: []wf.ChangedRecord{{Kind: "secret", Name: "crm-key"}, {Child: "enrich", Kind: "connection", Name: "crm"}}, More: 2}
+	target := wf.ReviewTarget{Workflow: "demo", ReleaseSHA256: newArtifact, PackageSHA256: oldArtifact, ProofSHA256: oldArtifact, Revision: "1", Author: "apikey:writer", CanReview: true, Review: "awaiting_review", Renewed: renewed}
+	expired := wf.ActivationStatus{Workflow: "old", State: "disabled", DisabledBecause: "expired", ExpiredAtMS: 7}
+	waits := wf.ActivationStatus{Workflow: "demo", State: "awaiting_review", ReleaseSHA256: newArtifact, Renewed: renewed}
+	rows := []wf.ActivationStatus{expired}
+	var asked Dict
+	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/reviews/target") {
+			return workflowResponse(200, target)
+		}
+		asked = Dict{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&asked))
+		return workflowResponse(200, wf.ActivationStatusPage{Items: rows})
+	})
+	review, err := org.WorkflowGetReviewTarget(t.Context(), wf.GetReviewTargetRequest{ReleaseSHA256: newArtifact})
+	require.NoError(t, err)
+	require.Equal(t, renewed, review.Renewed)
+
+	page, err := org.WorkflowListActivationStatus(t.Context(), wf.ListActivationStatusRequest{Expired: true})
+	require.NoError(t, err)
+	require.Equal(t, rows, page.Items)
+	require.Equal(t, Dict{"expired": true}, asked)
+	rows = []wf.ActivationStatus{expired, waits}
+	_, err = org.WorkflowListActivationStatus(t.Context(), wf.ListActivationStatusRequest{Expired: true})
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "one whose policy didn't expire")
+	page, err = org.WorkflowListActivationStatus(t.Context(), wf.ListActivationStatusRequest{})
+	require.NoError(t, err)
+	require.Equal(t, rows, page.Items)
+}
+
 func TestWorkflowActivationAndReview(t *testing.T) {
 	for _, reviewer := range []string{"user:reviewer", "apikey:reviewer"} {
 		t.Run(reviewer, func(t *testing.T) {

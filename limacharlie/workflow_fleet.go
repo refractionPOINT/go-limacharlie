@@ -72,7 +72,7 @@ type WorkflowFleetActivation struct {
 	// the intent digest of a release, and nothing accepts it as an input.
 	PolicySHA256 string `json:"policy_sha256,omitempty"`
 	// BlockingChild is the pinned child workflow that keeps this one from
-	// running, when that is known.
+	// running, when that is known. With Remedy "save_policy" somebody changed it.
 	BlockingChild string `json:"blocking_child,omitempty"`
 	// RebuildRequired says that the region no longer supports the version that
 	// the active release was built for, or, with RebuildByMS, supports it only
@@ -81,8 +81,9 @@ type WorkflowFleetActivation struct {
 	RebuildByMS     uint64 `json:"rebuild_by_ms,omitempty"`
 	// Lift is what brings a blocked release back: "approve" (somebody
 	// with workflow.approve approves it), "save" (write the policy again) or "release" (only a new
-	// release helps). With BlockingChild it is about that child. Empty when
-	// nothing blocks, or when a revocation must be cleared first.
+	// release helps). With BlockingChild it is about that child, except with
+	// Remedy "save_policy". Empty when nothing blocks, or when a revocation must
+	// be cleared first.
 	Lift string `json:"lift,omitempty"`
 	// StaleReference is the record that changed since a release that is
 	// blocked with STALE_REFERENCES was prepared.
