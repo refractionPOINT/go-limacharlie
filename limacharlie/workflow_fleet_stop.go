@@ -84,8 +84,8 @@ type WorkflowFleetAttentionRequest struct {
 // start_limit and rule_fault a workflow. Those have no RunID, ReleaseSHA256 or
 // State. start_limit has Limits, and its AtMS is when the first alert that waits
 // matched, or when the last one expired. rule_fault has RuleFaults, and its AtMS
-// is when the first of the alerts matched that a rule could not hand over; LastMS
-// of a RuleFault is when the last one did. About is what the run is about. Its
+// is when the first of the starts came that did not fit the workflow; LastMS of a
+// RuleFault is when the last one did, and Inputs which inputs that one was about. About is what the run is about. Its
 // texts can come from outside: escape them before you print them to a terminal. WaitingSinceMS is when the oldest wait of the run began, or 0
 // when the service cannot tell. AtMS is not that time.
 type WorkflowFleetAttentionItem struct {

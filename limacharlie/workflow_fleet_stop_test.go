@@ -266,7 +266,7 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	fault := func(n int, workflow string) WorkflowFleetAttentionItem {
 		row := over(n, workflow)
 		row.Kind, row.Limits = "rule_fault", nil
-		row.RuleFaults = []wf.RuleFault{{Reason: "key_empty", LastHour: "12", LastMS: 20, Rule: "general.to-triage"}, {Reason: "a_later_reason", LastHour: "1", LastMS: 10}}
+		row.RuleFaults = []wf.RuleFault{{Reason: "input_missing", LastHour: "12", LastMS: 20, Rule: "general.to-triage", Inputs: []string{"host"}}, {Reason: "a_later_reason", LastHour: "1", LastMS: 10}}
 		return row
 	}
 	in = WorkflowFleetAttentionRequest{Kinds: []string{"rule_fault", "start_limit"}, CountKinds: []string{"rule_fault"}}

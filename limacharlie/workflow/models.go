@@ -2170,6 +2170,7 @@ type Run struct {
 	SandboxWaitSinceMS uint64            `json:"sandbox_wait_since_ms,omitempty"`
 	About              *RunAbout         `json:"about,omitempty"`
 	Restored           *Restored         `json:"restored,omitempty"`
+	InputsMissing      []string          `json:"inputs_missing,omitempty"`
 	ACLScopes          []RunScope        `json:"acl_scopes,omitempty"`
 	ContentWithheld    string            `json:"content_withheld,omitempty"`
 }
@@ -2556,10 +2557,11 @@ type StartsWaitingForLimit struct {
 	Sources         uint64 `json:"sources,omitempty"`
 }
 type RuleFault struct {
-	Reason   string `json:"reason"`
-	LastHour string `json:"last_hour"`
-	LastMS   uint64 `json:"last_ms"`
-	Rule     string `json:"rule,omitempty"`
+	Reason   string   `json:"reason"`
+	LastHour string   `json:"last_hour"`
+	LastMS   uint64   `json:"last_ms"`
+	Rule     string   `json:"rule,omitempty"`
+	Inputs   []string `json:"inputs,omitempty"`
 }
 type Health struct {
 	Workflow                 string                  `json:"workflow"`
@@ -3286,6 +3288,8 @@ type StartDrRunRequest struct {
 	StartAtMS      uint64     `json:"start_at_ms,omitempty"`
 	Flush          bool       `json:"flush,omitempty"`
 	Origin         *RunOrigin `json:"origin,omitempty"`
+	InputsMissing  []string   `json:"inputs_missing,omitempty"`
+	KeyMissing     bool       `json:"key_missing,omitempty"`
 	IdempotencyKey string     `json:"idempotency_key"`
 }
 type LostStarts struct {
@@ -3296,7 +3300,6 @@ type ReportLostStartsRequest struct {
 	Count          uint64 `json:"count"`
 	FirstMS        uint64 `json:"first_ms"`
 	LastMS         uint64 `json:"last_ms"`
-	Reason         string `json:"reason,omitempty"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type GetRunRequest struct {

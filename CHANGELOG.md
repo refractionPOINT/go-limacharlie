@@ -8,6 +8,13 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: starts of rules that lack an input
+
+These need the workflow service after the next one.
+
+- `Run.InputsMissing` names the inputs of a D&R rule that the event had no value for. The run began without them, because the input schema of the workflow does not require them.
+- `RuleFault` of `Health` and `WorkflowFleetAttention` counts the starts of rules that did not fit the workflow, and `Inputs` names the inputs that the last one was about. `Reason` is `input_missing`, `input_invalid` or `key_missing`. The reasons of before are gone.
+
 ### Workflows: why a service refused a step, and answers with less to enter
 
 These need the next workflow service.
