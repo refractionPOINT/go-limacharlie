@@ -140,7 +140,69 @@ func TestEntityReads(t *testing.T) {
 	}
 }
 
-func TestLocateRead(t *testing.T) {
+// An answer keeps its form, and one whose fields contradict each other is no answer.
+func TestEntityAnswers(t *testing.T) {
+	const (
+		one     = `{"approximate":false,"candidates":[{"approximate":false,"confidence":"authoritative","entity_id":"eu_abc","kind":"user","via_type":"email"}],"confidence":"authoritative","confirmed_count":1,"entity_id":"eu_abc","freshness":[],"kind":"user","logons_status":"ok","observed_at_ms":1,"outcome":"matched","possible_count":0}`
+		card    = `{"cloud":[],"emails":["ann@example.com"],"entity_id":"eu_abc","freshness":[],"identifiers":[{"confidence":"authoritative","type":"email","value":"ann@example.com"}],"kind":"user","logons":[],"logons_status":"ok","observed_at_ms":1,"outcome":"found","related":[],"sensor_ids":[]}`
+		seen    = `{"complete":true,"entity_id":"eu_abc","findings":{"items":[],"more":false,"status":"ok"},"logons_status":"ok","observed_at_ms":2,"outcome":"found","since_ms":1,"until_ms":2}`
+		located = `{"attribution":{"text":"DB-IP","url":"https://db-ip.com"},"data_version":"2026-12","results":[{"asn":64500,"country_code":"CA","is_eu":false},{"scope":"invalid"}]}`
+	)
+	for _, tc := range []struct {
+		again    func([]byte) (any, error)
+		model    string
+		text     string
+		old, new string
+	}{
+		{decoded[EntityResolved], "EntityResolved", one, "", ""},
+		{decoded[EntityResolved], "EntityResolved", one, `"entity_id":"eu_abc","freshness"`, `"freshness"`},
+		{decoded[EntityResolved], "EntityResolved", one, `"approximate":false,"candidates"`, `"candidates"`},
+		{decoded[EntityResolved], "EntityResolved", one, `"outcome":"matched"`, `"outcome":"none"`},
+		{decoded[EntityResolved], "EntityResolved", one, `"confirmed_count":1`, `"confirmed_count":2`},
+		{decoded[EntityCard], "EntityCard", card, "", ""},
+		{decoded[EntityCard], "EntityCard", card, `"entity_id":"eu_abc",`, ``},
+		{decoded[EntityCard], "EntityCard", card, `"outcome":"found"`, `"outcome":"none"`},
+		{decoded[EntityActivity], "EntityActivity", seen, "", ""},
+		{decoded[EntityActivity], "EntityActivity", seen, `"entity_id":"eu_abc",`, ``},
+		{decoded[IpLocateResult], "IpLocateResult", located, "", ""},
+	} {
+		text := strings.Replace(tc.text, tc.old, tc.new, 1)
+		right := tc.old == tc.new
+		v, err := tc.again([]byte(text))
+		if _, _, project := ProjectAnswer(tc.model, []byte(text)); (project == nil) != right || (err == nil) != right {
+			t.Errorf("%s with %s: %v, %v", tc.model, tc.new, err, project)
+			continue
+		}
+		if !right {
+			continue
+		}
+		if raw, err := Canonical(v); err != nil || string(raw) != text {
+			t.Errorf("%s again: %s, %v", tc.model, raw, err)
+		}
+	}
+}
+
+func decoded[T any](raw []byte) (any, error) { return Decode[T](raw) }
+
+func TestEntityAndLocateInputs(t *testing.T) {
+	for _, tc := range []struct {
+		model, text string
+		ok          bool
+	}{
+		{"EntityGetInput", `{"entity_id":"eh_abc","logon_days":365}`, true},
+		{"EntityGetInput", `{"entity_id":"eh_abc","logon_days":0}`, false},
+		{"EntityGetInput", `{"entity_id":"abc"}`, false},
+		{"EntityActivityInput", `{"entity_id":"eu_abc","since_ms":1000,"sources":["email","sensors"]}`, true},
+		{"EntityActivityInput", `{"entity_id":"eu_abc","sources":["email","detections","sensors","findings","email"]}`, false},
+		{"EntityActivityInput", `{"entity_id":"eu_abc","sources":[]}`, false},
+		{"IpLocateInput", `{"fields":["asn"],"ips":["192.0.2.1","no address"]}`, true},
+		{"IpLocateInput", `{"fields":["mood"],"ips":["192.0.2.1"]}`, false},
+		{"IpLocateInput", `{"fields":["asn"]}`, false},
+	} {
+		if err := Validate(tc.model, []byte(tc.text)); (err == nil) != tc.ok {
+			t.Errorf("%s %s: %v", tc.model, tc.text, err)
+		}
+	}
 	op := plainOperation(t, "ip.locate@1")
 	if op.Limits["addresses"] != 1000 || op.Limits["asn_bytes"] != 20 || op.Outputs != "IpLocateResult" {
 		t.Errorf("%+v", op)

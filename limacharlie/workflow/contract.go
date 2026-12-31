@@ -475,6 +475,31 @@ func validateAs(name string, v any, reply bool) error {
 		return validTable(v.(Object))
 	case "WorkflowLibrary":
 		return validLibrary(v.(Object))
+	case "EntityResolved", "EntityCard", "EntityActivity":
+		return validEntityAnswer(v.(Object))
+	}
+	return nil
+}
+
+// validEntityAnswer checks that an answer names a person or machine only, and always, with
+// the outcome that says that there is exactly one.
+func validEntityAnswer(v Object) error {
+	outcome, needs := v["outcome"], []string{"entity_id"}
+	if v["candidates"] != nil {
+		confirmed, possible := v["confirmed_count"].(float64), v["possible_count"].(float64)
+		fits := map[any]bool{
+			"matched": confirmed == 1, "ambiguous": confirmed > 1, "possible": confirmed == 0 && possible > 0,
+			"none": confirmed+possible == 0, "not_ready": confirmed+possible == 0,
+		}[outcome]
+		if !fits {
+			return fmt.Errorf("%w at /outcome", Invalid)
+		}
+		needs = []string{"entity_id", "kind", "confidence", "approximate"}
+	}
+	for _, name := range needs {
+		if (v[name] != nil) != (outcome == "matched" || outcome == "found") {
+			return fmt.Errorf("%w at /%s", Invalid, name)
+		}
 	}
 	return nil
 }
@@ -788,7 +813,7 @@ func OptionalMember(name string, parts []string) bool {
 		if len(parts) == 0 {
 			return optional
 		}
-		if d.Type == "array" && d.Items != nil && strings.Trim(parts[0], "0123456789") == "" {
+		if d.Type == "array" && d.Items != nil && parts[0] != "" && strings.Trim(parts[0], "0123456789") == "" {
 			d, parts = d.Items, parts[1:]
 			continue
 		}

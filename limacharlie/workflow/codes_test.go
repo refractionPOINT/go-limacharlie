@@ -238,6 +238,9 @@ func TestMembers(t *testing.T) {
 		{"CaseView", "merged_into/x", false, false, false},
 		{"EntityResolved", "candidates", true, false, false},
 		{"EntityResolved", "confidence", true, true, true},
+		{"EntityResolved", "candidates/0/name", false, true, false}, // an item is no member, and OptionalMember says what it may lack
+		{"EntityResolved", "candidates/0/kind", false, false, false},
+		{"EntityResolved", "candidates//name", false, false, false},
 		{"CaseNoteItem", "workflow/run_id", true, true, true}, // required in an object that may be absent
 	} {
 		parts := strings.Split(x.path, "/")
