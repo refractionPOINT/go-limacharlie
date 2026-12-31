@@ -248,6 +248,9 @@ func TestWorkflowStepIOProjection(t *testing.T) {
 		"refused":              {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Response: json.RawMessage(`{"status":409}`)}, true},
 		"refused_too_large":    {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, ResponseTruncated: true}, true},
 		"refused_and_returned": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Output: json.RawMessage(`1`), Response: json.RawMessage(`{"status":409}`)}, false},
+		"refused_and_cut":      {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, OutputTruncated: true, Response: json.RawMessage(`{"status":409}`)}, false},
+		"returned_and_cut":     {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Output: json.RawMessage(`1`), ResponseTruncated: true}, false},
+		"neither":              {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true}, true},
 		"unavailable_response": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Response: json.RawMessage(`{"status":409}`)}, false},
 		"unavailable_cut":      {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, ResponseTruncated: true}, false},
 	} {
