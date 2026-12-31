@@ -8,6 +8,14 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: why a service refused a step, and answers with less to enter
+
+These need the next workflow service.
+
+- `StepIO` has `Response`: what a service or an extension said when it refused the step (`http_refused`, `extension_refused`). A step has `Output` or `Response`, never both.
+- `PendingApproval`, `RunChange` and `HeldAction` have `Extension` and `Action`: what an `extension.request@1` calls.
+- `AnswerField.Required` now means that every later path of the flow reads the field without a default. `SomePaths` marks one that only some paths read: the answer can lack it, and `AnswerMissing` of the `Receipt` then names it. A run that takes such a path fails there.
+
 ### Workflows: a flow can call the actions of extensions, and a template's files come with their own call
 
 These need the next workflow service. The contract is the one of its new Python environment.

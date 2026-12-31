@@ -245,6 +245,14 @@ func TestWorkflowStepIOProjection(t *testing.T) {
 		"unavailable_input":    {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Reason: "inspection_expired", Input: json.RawMessage(`{"a":1}`)}, false},
 		"unavailable_output":   {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Output: json.RawMessage(`1`)}, false},
 		"unavailable_truncate": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, InputTruncated: true}, false},
+		"refused":              {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Response: json.RawMessage(`{"status":409}`)}, true},
+		"refused_too_large":    {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, ResponseTruncated: true}, true},
+		"refused_and_returned": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Output: json.RawMessage(`1`), Response: json.RawMessage(`{"status":409}`)}, false},
+		"refused_and_cut":      {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, OutputTruncated: true, Response: json.RawMessage(`{"status":409}`)}, false},
+		"returned_and_cut":     {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true, Output: json.RawMessage(`1`), ResponseTruncated: true}, false},
+		"neither":              {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Available: true}, true},
+		"unavailable_response": {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, Response: json.RawMessage(`{"status":409}`)}, false},
+		"unavailable_cut":      {wf.StepIO{RunID: oldArtifact, JobID: newArtifact, ResponseTruncated: true}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
@@ -255,6 +263,7 @@ func TestWorkflowStepIOProjection(t *testing.T) {
 			if tc.valid {
 				require.NoError(t, e)
 				require.Equal(t, tc.reply.Available, got.Available)
+				require.Equal(t, tc.reply.Response, got.Response)
 				return
 			}
 			require.Equal(t, "invalid_response", WorkflowErrorCode(e))

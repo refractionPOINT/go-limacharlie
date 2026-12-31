@@ -2093,23 +2093,26 @@ type Revocation struct {
 	ChangedMS    uint64 `json:"changed_ms"`
 }
 type Receipt struct {
-	RunID             string `json:"run_id,omitempty"`
-	State             string `json:"state"`
-	Revision          string `json:"revision,omitempty"`
-	ArtifactSHA256    string `json:"artifact_sha256,omitempty"`
-	ReleaseSHA256     string `json:"release_sha256,omitempty"`
-	Outcome           string `json:"outcome,omitempty"`
-	Key               string `json:"key,omitempty"`
-	SourceOID         string `json:"source_oid,omitempty"`
-	Kept              bool   `json:"kept,omitempty"`
-	Workflow          string `json:"workflow,omitempty"`
-	Operation         string `json:"operation,omitempty"`
-	ContentRestricted bool   `json:"content_restricted,omitempty"`
+	RunID             string   `json:"run_id,omitempty"`
+	State             string   `json:"state"`
+	Revision          string   `json:"revision,omitempty"`
+	ArtifactSHA256    string   `json:"artifact_sha256,omitempty"`
+	ReleaseSHA256     string   `json:"release_sha256,omitempty"`
+	Outcome           string   `json:"outcome,omitempty"`
+	Key               string   `json:"key,omitempty"`
+	SourceOID         string   `json:"source_oid,omitempty"`
+	Kept              bool     `json:"kept,omitempty"`
+	Workflow          string   `json:"workflow,omitempty"`
+	Operation         string   `json:"operation,omitempty"`
+	ContentRestricted bool     `json:"content_restricted,omitempty"`
+	AnswerMissing     []string `json:"answer_missing,omitempty"`
 }
 type PendingApproval struct {
 	ApprovalID      string        `json:"approval_id"`
 	RunID           string        `json:"run_id,omitempty"`
 	Operation       string        `json:"operation"`
+	Extension       string        `json:"extension,omitempty"`
+	Action          string        `json:"action,omitempty"`
 	TargetLabel     string        `json:"target_label,omitempty"`
 	TargetSensor    *TargetSensor `json:"target_sensor,omitempty"`
 	ExpiresAtMS     uint64        `json:"expires_at_ms"`
@@ -2203,6 +2206,8 @@ type RunChange struct {
 	Workflow        string        `json:"workflow"`
 	At              Occurrence    `json:"at"`
 	Operation       string        `json:"operation"`
+	Extension       string        `json:"extension,omitempty"`
+	Action          string        `json:"action,omitempty"`
 	Connection      string        `json:"connection,omitempty"`
 	TargetLabel     string        `json:"target_label,omitempty"`
 	TargetSensor    *TargetSensor `json:"target_sensor,omitempty"`
@@ -2304,9 +2309,10 @@ type Finding struct {
 	Contradicted bool     `json:"contradicted,omitempty"`
 }
 type AnswerField struct {
-	Pointer  string          `json:"pointer"`
-	Required bool            `json:"required"`
-	Schema   json.RawMessage `json:"schema"`
+	Pointer   string          `json:"pointer"`
+	Required  bool            `json:"required"`
+	SomePaths bool            `json:"some_paths,omitempty"`
+	Schema    json.RawMessage `json:"schema"`
 }
 type JobAsk struct {
 	Alias        string `json:"alias"`
@@ -2875,6 +2881,8 @@ type HeldAction struct {
 	EffectID        string        `json:"effect_id"`
 	JobRevision     string        `json:"job_revision"`
 	Operation       string        `json:"operation"`
+	Extension       string        `json:"extension,omitempty"`
+	Action          string        `json:"action,omitempty"`
 	Connection      string        `json:"connection,omitempty"`
 	TargetLabel     string        `json:"target_label,omitempty"`
 	TargetSensor    *TargetSensor `json:"target_sensor,omitempty"`
@@ -2975,16 +2983,18 @@ type RunGraph struct {
 	Incomplete bool        `json:"incomplete,omitempty"`
 }
 type StepIO struct {
-	RunID           string          `json:"run_id"`
-	JobID           string          `json:"job_id"`
-	StepID          string          `json:"step_id,omitempty"`
-	Path            []PathItem      `json:"path,omitempty"`
-	Available       bool            `json:"available"`
-	Reason          string          `json:"reason,omitempty"`
-	Input           json.RawMessage `json:"input,omitempty"`
-	Output          json.RawMessage `json:"output,omitempty"`
-	InputTruncated  bool            `json:"input_truncated"`
-	OutputTruncated bool            `json:"output_truncated"`
+	RunID             string          `json:"run_id"`
+	JobID             string          `json:"job_id"`
+	StepID            string          `json:"step_id,omitempty"`
+	Path              []PathItem      `json:"path,omitempty"`
+	Available         bool            `json:"available"`
+	Reason            string          `json:"reason,omitempty"`
+	Input             json.RawMessage `json:"input,omitempty"`
+	Output            json.RawMessage `json:"output,omitempty"`
+	Response          json.RawMessage `json:"response,omitempty"`
+	InputTruncated    bool            `json:"input_truncated"`
+	OutputTruncated   bool            `json:"output_truncated"`
+	ResponseTruncated bool            `json:"response_truncated,omitempty"`
 }
 type ReadSession struct {
 	SessionID      string `json:"session_id"`

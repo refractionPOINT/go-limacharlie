@@ -1121,7 +1121,12 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 			return false // nothing says whose values these are
 		}
 		// Values travel only when the engine says they are available.
-		return v.Available || len(v.Input) == 0 && len(v.Output) == 0 && !v.InputTruncated && !v.OutputTruncated
+		if !v.Available {
+			return len(v.Input) == 0 && len(v.Output) == 0 && len(v.Response) == 0 && !v.InputTruncated && !v.OutputTruncated && !v.ResponseTruncated
+		}
+		// A step returned something, or it was refused. A value that is too large
+		// to show leaves only its flag.
+		return len(v.Output) == 0 && !v.OutputTruncated || len(v.Response) == 0 && !v.ResponseTruncated
 	case *wf.ReleaseHistoryPage:
 		for i, item := range v.Items {
 			raw, _ := out["items"].([]any)[i].(wf.Object)

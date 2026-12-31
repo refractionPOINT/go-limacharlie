@@ -1,6 +1,7 @@
 package limacharlie
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -37,6 +38,21 @@ func hostedTestCatalog(t *testing.T) wf.AuthoringCatalog {
 	return wf.AuthoringCatalog{Runtime: m.Runtime, Compiler: m.Compiler, Catalog: m.Catalog, Adapters: m.Adapters, Starters: []wf.Starter{{Name: "decision"}}}
 }
 
+// moveSuite names another suite in workflow.toml, and moves the file there too when asked.
+func moveSuite(t *testing.T, s *wf.StarterProject, to string, file bool) {
+	t.Helper()
+	var project, moved struct{ Suite string }
+	require.NoError(t, toml.Unmarshal(s.Files["workflow.toml"], &project))
+	require.NotEmpty(t, project.Suite)
+	s.Files["workflow.toml"] = bytes.Replace(s.Files["workflow.toml"], []byte(project.Suite), []byte(to), 1)
+	require.NoError(t, toml.Unmarshal(s.Files["workflow.toml"], &moved))
+	require.Equal(t, to, moved.Suite)
+	if file {
+		s.Files[to] = s.Files[project.Suite]
+		delete(s.Files, project.Suite)
+	}
+}
+
 func TestWorkflowHostedStarter(t *testing.T) {
 	m, _ := hostedTestManifest(t)
 	own, err := wf.Digest(wf.Object{"runtime": m.Runtime, "compiler": m.Compiler, "catalog": m.Catalog})
@@ -57,6 +73,9 @@ func TestWorkflowHostedStarter(t *testing.T) {
 		{"other packages", "", func(s *wf.StarterProject) { s.Files["pylock.toml"] = []byte("different lock") }, false},
 		{"other dependencies", "", func(s *wf.StarterProject) { s.Files["pyproject.toml"] = []byte("[project]\n") }, false},
 		{"suite", "", func(s *wf.StarterProject) { s.Files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n") }, false},
+		{"suite that is not there", "", func(s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", false) }, false},
+		{"suite moved", "", func(s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", true) }, true},
+		{"hidden suite", "", func(s *wf.StarterProject) { moveSuite(t, s, ".tests/workflow.json", true) }, false},
 		{"size", "", func(s *wf.StarterProject) { s.Files["large.txt"] = make([]byte, 256<<10) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
