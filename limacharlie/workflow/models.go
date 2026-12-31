@@ -727,6 +727,7 @@ type EntityCard struct {
 	Merged        bool                `json:"merged,omitempty"`
 	Name          string              `json:"name,omitempty"`
 	External      *bool               `json:"external,omitempty"`
+	Account       string              `json:"account,omitempty"`
 	Platform      string              `json:"platform,omitempty"`
 	Emails        *[]string           `json:"emails,omitempty"`
 	SensorIds     *[]string           `json:"sensor_ids,omitempty"`

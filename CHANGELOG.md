@@ -13,6 +13,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 These need the next workflow service. The contract is the one of its new Python environment.
 
 - `ExtensionInput` and `ExtensionResponse` are the input and the answer of `extension.request@1` and `extension.read@1`, with which a flow calls an action of an extension. `ExtensionRefusal` is what an extension said when it refused. `Extensions` of `Capabilities` and `Read` lists the actions, each as `extension/action`, and `ExtensionCalls` of `ReviewTarget` shows them to the person who approves the release.
+- `Account` of `EntityCard` says whether a user is a `person` or a `service`, when a source says so.
 - `WorkflowGetStarter` returns the files of one template of the service. It checks that the answer is a whole project, locked for the generation that was asked for.
 - **Breaking:** `Starter` has no `Files` any more: `WorkflowGetAuthoringCatalog` only describes the templates.
 
