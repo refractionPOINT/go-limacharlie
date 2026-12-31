@@ -2090,9 +2090,10 @@ type RevocationPreview struct {
 	Incomplete        bool              `json:"incomplete,omitempty"`
 }
 type ConnectionCheck struct {
-	AtMS uint64 `json:"at_ms"`
-	OK   bool   `json:"ok"`
-	Code string `json:"code,omitempty"`
+	AtMS    uint64 `json:"at_ms"`
+	OK      bool   `json:"ok"`
+	Checked string `json:"checked,omitempty"`
+	Code    string `json:"code,omitempty"`
 }
 type RecordUse struct {
 	Workflow       string `json:"workflow"`
@@ -2441,6 +2442,7 @@ type Job struct {
 	Image               string         `json:"image,omitempty"`
 	SandboxWaitSinceMS  uint64         `json:"sandbox_wait_since_ms,omitempty"`
 	Within              *Within        `json:"within,omitempty"`
+	CanCheckAgain       bool           `json:"can_check_again,omitempty"`
 }
 type Event struct {
 	JobID          string        `json:"job_id"`
