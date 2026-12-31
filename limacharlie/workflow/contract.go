@@ -482,9 +482,13 @@ func validateAs(name string, v any, reply bool) error {
 }
 
 // validEntityAnswer checks that an answer names a person or machine only, and always, with
-// the outcome that says that there is exactly one.
+// the outcome that says that there is exactly one. Of an outcome that this version does
+// not know it says nothing: only a reply can still have one here.
 func validEntityAnswer(v Object) error {
 	outcome, needs := v["outcome"], []string{"entity_id"}
+	if !slices.Contains([]any{"matched", "ambiguous", "possible", "found", "none", "not_ready"}, outcome) {
+		return nil
+	}
 	if v["candidates"] != nil {
 		confirmed, possible := v["confirmed_count"].(float64), v["possible_count"].(float64)
 		fits := map[any]bool{

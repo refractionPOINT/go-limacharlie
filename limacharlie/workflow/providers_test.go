@@ -182,6 +182,23 @@ func TestEntityAnswers(t *testing.T) {
 	}
 }
 
+// A later service can have another outcome. Its answer is read, and only a value that a
+// person writes has to be one that is known.
+func TestLaterEntityOutcomes(t *testing.T) {
+	for model, text := range map[string]string{
+		"EntityResolved": `{"candidates":[],"confirmed_count":0,"freshness":[],"logons_status":"ok","observed_at_ms":1,"outcome":"later","possible_count":0}`,
+		"EntityCard":     `{"entity_id":"eu_abc","freshness":[],"logons_status":"ok","observed_at_ms":1,"outcome":"later"}`,
+		"EntityActivity": `{"complete":false,"entity_id":"eu_abc","logons_status":"ok","observed_at_ms":1,"outcome":"later"}`,
+	} {
+		if _, _, err := ProjectAnswer(model, []byte(text)); err != nil {
+			t.Errorf("%s as a reply: %v", model, err)
+		}
+		if Validate(model, []byte(text)) == nil {
+			t.Errorf("%s: an unknown outcome is accepted where a person writes it", model)
+		}
+	}
+}
+
 func decoded[T any](raw []byte) (any, error) { return Decode[T](raw) }
 
 func TestEntityAndLocateInputs(t *testing.T) {
