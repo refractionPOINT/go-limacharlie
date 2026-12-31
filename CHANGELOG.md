@@ -13,6 +13,15 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `PlaybookCredentials` in `RequestApprovalOptions`, `RequestAcknowledgementOptions` and `RequestQuestionOptions` names the API key that the playbook runs with, as a `hive://secret/<name>` reference to a secret the caller has access to. Without it the playbook gets no SDK, as before.
 - `SlackSigningSecret` in `FeedbackChannel` and `FeedbackChannelUpdate` is the Signing Secret of the Slack app, with which every click is verified. A Slack channel needs it for requests with `PlaybookCredentials`.
 
+### Workflows: who and what is behind an indicator, and where IP addresses are
+
+These need the next workflow service. The contract is the one of its new Python environment.
+
+- `EntityResolved` is the answer of `entity.resolve@2`, which finds the one person or machine that has an email address, a host name, an IP address, a sensor or an account. `EntityCard` (`entity.get@1`) is what belongs to it, and `EntityActivity` (`entity.activity@1`) what happened around it.
+- `IpLocateResult` is the answer of `ip.locate@1`: the location and the network of up to 1,000 IP addresses.
+- `OptionalPermissions` of `AdapterOperation` says what is missing without each permission that an operation can do without, and `Limits` has the limits of that operation.
+- **Breaking:** `entity.resolve@1` is gone, and with it `EntityInput` and `EntityResult`.
+
 ### Workflows: an oauth2 connection can sign in with a private key
 
 This needs the next workflow service.

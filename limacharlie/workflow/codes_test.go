@@ -225,21 +225,6 @@ func TestLaterValuesOfOtherDocuments(t *testing.T) {
 	}
 }
 
-// The rules between the fields of a model hold for an answer too.
-func TestAnswerRelations(t *testing.T) {
-	v := EntityResult{Input: EntityInput{Type: "hostname", Value: "web"}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}
-	for ambiguous, ok := range map[bool]bool{false: true, true: false} {
-		v.Ambiguous = ambiguous
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := ProjectAnswer("EntityResult", raw); (err == nil) != ok {
-			t.Errorf("ambiguous %v without a match: %v", ambiguous, err)
-		}
-	}
-}
-
 func TestMembers(t *testing.T) {
 	for _, x := range []struct {
 		model, path              string
@@ -251,8 +236,8 @@ func TestMembers(t *testing.T) {
 		{"CaseView", "tags", true, false, false},
 		{"CaseView", "nothing", false, false, false},
 		{"CaseView", "merged_into/x", false, false, false},
-		{"EntityResult", "input", true, false, false},
-		{"EntityResult", "input/type", true, false, true},
+		{"EntityResolved", "candidates", true, false, false},
+		{"EntityResolved", "confidence", true, true, true},
 		{"CaseNoteItem", "workflow/run_id", true, true, true}, // required in an object that may be absent
 	} {
 		parts := strings.Split(x.path, "/")

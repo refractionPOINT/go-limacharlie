@@ -92,32 +92,58 @@ func TestFormAndSearchPages(t *testing.T) {
 	}
 }
 
-func TestEntityRead(t *testing.T) {
-	want := AdapterOperation{Adapter: "lc", Version: "1", Kind: "read", Inputs: "EntityInput", Outputs: "EntityResult", Receipt: "none"}
-	if !reflect.DeepEqual(plainOperation(t, "entity.resolve@1"), want) {
-		t.Fatal("unexpected identity lookup descriptor")
-	}
-	v := EntityResult{Input: EntityInput{Type: "hostname", Value: strings.Repeat("é", 512)}, IndexReady: true, PossibleCount: 1, Confidence: "none", ObservedAtMS: 1700000000000}
-	b, err := Canonical(v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := Decode[EntityResult](b); err != nil || got != v {
-		t.Fatal("weak match round trip", err)
-	}
-	for _, mutate := range []func(*EntityResult){
-		func(r *EntityResult) { r.Input.Value += "x" },
-		func(r *EntityResult) { r.Input.Type = "ip" },
-		func(r *EntityResult) { r.PossibleCount = 17 },
-		func(r *EntityResult) { r.EntityID = "eu_wrong" },
-		func(r *EntityResult) { r.Confidence = "possible" },
+func TestEntityReads(t *testing.T) {
+	for name, models := range map[string][2]string{
+		"entity.resolve@2":  {"EntityResolveInput", "EntityResolved"},
+		"entity.get@1":      {"EntityGetInput", "EntityCard"},
+		"entity.activity@1": {"EntityActivityInput", "EntityActivity"},
 	} {
-		bad := v
-		mutate(&bad)
-		raw, err := Canonical(bad)
-		if err != nil || Validate("EntityResult", raw) == nil {
-			t.Fatal("expected malformed resolver evidence to fail validation")
+		got := plainOperation(t, name)
+		if len(got.OptionalPermissions) == 0 {
+			t.Errorf("%s: no optional permissions", name)
 		}
+		got.OptionalPermissions = nil
+		want := AdapterOperation{Adapter: "lc", Version: "1", Kind: "read", Inputs: models[0], Outputs: models[1], Receipt: "none"}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	const at = 1700000000000
+	for _, tc := range []struct {
+		in EntityResolveInput
+		ok bool
+	}{
+		{EntityResolveInput{Value: "192.0.2.1", AtMS: at}, true},
+		{EntityResolveInput{Type: "hostname", Value: strings.Repeat("é", 512)}, true},
+		{EntityResolveInput{Type: "hostname", Value: strings.Repeat("é", 513)}, false},
+		{EntityResolveInput{Type: "name", Value: "desk"}, false},
+		{EntityResolveInput{Value: "host\n"}, false},
+	} {
+		raw, err := Canonical(tc.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Validate("EntityResolveInput", raw); (err == nil) != tc.ok {
+			t.Errorf("%.60s: %v", raw, err)
+		}
+	}
+	const answer = `{"candidates":[{"approximate":true,"confidence":"possible","entity_id":"eh_abc","kind":"host","via_type":"hostname"}],"confirmed_count":0,"freshness":[{"source":"okta","stale":true}],"logons_status":"no_permission","observed_at_ms":1700000000000,"outcome":"possible","possible_count":1}`
+	v, err := Decode[EntityResolved]([]byte(answer))
+	if err != nil || v.Outcome != "possible" || v.EntityID != "" || len(v.Candidates) != 1 {
+		t.Fatalf("%+v, %v", v, err)
+	}
+	if raw, err := Canonical(v); err != nil || string(raw) != answer {
+		t.Fatalf("again: %s, %v", raw, err)
+	}
+	if _, err := Decode[EntityResolved]([]byte(strings.Replace(answer, "eh_abc", "EH_ABC", 1))); err == nil {
+		t.Error("accepted an ID that no entity has")
+	}
+}
+
+func TestLocateRead(t *testing.T) {
+	op := plainOperation(t, "ip.locate@1")
+	if op.Limits["addresses"] != 1000 || op.Limits["asn_bytes"] != 20 || op.Outputs != "IpLocateResult" {
+		t.Errorf("%+v", op)
 	}
 }
 

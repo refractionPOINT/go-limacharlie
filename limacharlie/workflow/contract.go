@@ -475,18 +475,6 @@ func validateAs(name string, v any, reply bool) error {
 		return validTable(v.(Object))
 	case "WorkflowLibrary":
 		return validLibrary(v.(Object))
-	case "EntityResult":
-	default:
-		return nil
-	}
-	obj := v.(Object)
-	matches := obj["match_count"].(float64)
-	if obj["ambiguous"] != (matches > 1) || obj["stale_source_count"].(float64) > obj["source_count"].(float64) {
-		return Invalid
-	}
-	resolved := obj["index_ready"] == true && matches == 1
-	if (obj["entity_id"] != "") != resolved || (obj["confidence"] != "none") != resolved || !resolved && obj["approximate"] == true {
-		return Invalid
 	}
 	return nil
 }
@@ -788,6 +776,8 @@ func bounded(d *shape, depth int) bool {
 // OptionalMember reports whether parts name a declared member that a
 // result may leave out: it, or an object on the way to it, is not
 // required. A projection leaves such a member out when the answer has none.
+// A part can be the index of an item of a list. That the list may be shorter is
+// not what this tells.
 func OptionalMember(name string, parts []string) bool {
 	d, optional := definitions[name], false
 	for d != nil {
@@ -797,6 +787,10 @@ func OptionalMember(name string, parts []string) bool {
 		}
 		if len(parts) == 0 {
 			return optional
+		}
+		if d.Type == "array" && d.Items != nil && strings.Trim(parts[0], "0123456789") == "" {
+			d, parts = d.Items, parts[1:]
+			continue
 		}
 		if d.Type != "object" || d.Properties[parts[0]] == nil {
 			return false
