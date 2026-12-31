@@ -59,29 +59,31 @@ func TestWorkflowHostedStarter(t *testing.T) {
 	require.NoError(t, err)
 	for _, tc := range []struct {
 		name, asked string
-		edit        func(*wf.StarterProject)
+		edit        func(*testing.T, *wf.StarterProject)
 		ok          bool
 	}{
-		{"valid", "", func(*wf.StarterProject) {}, true},
-		{"newest", "newest", func(*wf.StarterProject) {}, true},
-		{"by ID", own, func(*wf.StarterProject) {}, true},
-		{"another generation", oldArtifact, func(*wf.StarterProject) {}, false},
-		{"another starter", "", func(s *wf.StarterProject) { s.Name = "enrich" }, false},
-		{"case", "", func(s *wf.StarterProject) { s.Files["FLOW.py"] = s.Files["flow.py"] }, false},
-		{"hidden file", "", func(s *wf.StarterProject) { s.Files[".env"] = []byte("x") }, false},
-		{"no lock", "", func(s *wf.StarterProject) { delete(s.Files, "workflow.lock") }, false},
-		{"other packages", "", func(s *wf.StarterProject) { s.Files["pylock.toml"] = []byte("different lock") }, false},
-		{"other dependencies", "", func(s *wf.StarterProject) { s.Files["pyproject.toml"] = []byte("[project]\n") }, false},
-		{"suite", "", func(s *wf.StarterProject) { s.Files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n") }, false},
-		{"suite that is not there", "", func(s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", false) }, false},
-		{"suite moved", "", func(s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", true) }, true},
-		{"hidden suite", "", func(s *wf.StarterProject) { moveSuite(t, s, ".tests/workflow.json", true) }, false},
-		{"size", "", func(s *wf.StarterProject) { s.Files["large.txt"] = make([]byte, 256<<10) }, false},
+		{"valid", "", func(*testing.T, *wf.StarterProject) {}, true},
+		{"newest", "newest", func(*testing.T, *wf.StarterProject) {}, true},
+		{"by ID", own, func(*testing.T, *wf.StarterProject) {}, true},
+		{"another generation", oldArtifact, func(*testing.T, *wf.StarterProject) {}, false},
+		{"another starter", "", func(_ *testing.T, s *wf.StarterProject) { s.Name = "enrich" }, false},
+		{"case", "", func(_ *testing.T, s *wf.StarterProject) { s.Files["FLOW.py"] = s.Files["flow.py"] }, false},
+		{"hidden file", "", func(_ *testing.T, s *wf.StarterProject) { s.Files[".env"] = []byte("x") }, false},
+		{"no lock", "", func(_ *testing.T, s *wf.StarterProject) { delete(s.Files, "workflow.lock") }, false},
+		{"other packages", "", func(_ *testing.T, s *wf.StarterProject) { s.Files["pylock.toml"] = []byte("different lock") }, false},
+		{"other dependencies", "", func(_ *testing.T, s *wf.StarterProject) { s.Files["pyproject.toml"] = []byte("[project]\n") }, false},
+		{"suite", "", func(_ *testing.T, s *wf.StarterProject) {
+			s.Files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n")
+		}, false},
+		{"suite that is not there", "", func(t *testing.T, s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", false) }, false},
+		{"suite moved", "", func(t *testing.T, s *wf.StarterProject) { moveSuite(t, s, "tests/other.json", true) }, true},
+		{"hidden suite", "", func(t *testing.T, s *wf.StarterProject) { moveSuite(t, s, ".tests/workflow.json", true) }, false},
+		{"size", "", func(_ *testing.T, s *wf.StarterProject) { s.Files["large.txt"] = make([]byte, 256<<10) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, files := hostedTestManifest(t)
 			starter := wf.StarterProject{Name: "decision", Files: files}
-			tc.edit(&starter)
+			tc.edit(t, &starter)
 			calls := 0
 			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 				calls++

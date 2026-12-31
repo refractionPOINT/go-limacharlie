@@ -8,6 +8,27 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: what uses a connection or a table, and more of what waits for a person
+
+These need the workflow service after the next one.
+
+- `WorkflowListRecordUses` lists the releases that use a `workflow_connection` or `workflow_table` record, also through a pinned child, with their unfinished runs. `EarlierVersion` marks a release that was made before the connection changed and cannot use it any more, and `LastCheck` is what the last check of the connection found. It needs `workflow_policy.get`.
+- **Breaking:** `WorkflowPreviewRevocation` no longer takes the selectors `connection` and `table`: no revocation names them.
+- **Breaking:** `MayDecide` and `CannotDecide` moved from `Deciders` to `ApprovalDetail`, beside the new `MayDecideFromMS`. They are there without `Deciders` too. `PendingApproval` has at most 5 `Deciders`, and `DecidersMore`.
+- `Run` in `WorkflowListRuns` has `PendingOutcomes`: the actions of which nobody knows whether they were done. `Run` also has `NextTryMS`, `SandboxWaitMS`, `StepData`, `EndsWithParent` and `DetailCode`, and `Job` has `Within` and `MissingValue`.
+- `AnswerField.Members` are the pointers below an open value that an answer must have.
+- `WorkflowFleetRequest.Tag` keeps the workflows with a tag, and an item has the `Description` and the `Tags` of the workflow. `WorkflowFleetLongestWait` puts the run that has waited longest for a sandbox first.
+- `WorkflowError` has `DetailCode`, `Remedy` and `CannotDecide`.
+- **Breaking:** the fleet lists need that service in every region: an organization in a region with an earlier one makes the page an `invalid_response`, because `AttentionWaits.ApprovalOnCaller`, `ApprovalOnOthers` and `StopChangeCounts.Unclear` are always there now.
+- **Breaking:** `ReportLostStartsRequest` has no `Reason` any more.
+
+### Workflows: starts of rules that lack an input
+
+These need the workflow service after the next one.
+
+- `Run.InputsMissing` names the inputs of a D&R rule that the event had no value for. The run began without them, because the input schema of the workflow does not require them.
+- `RuleFault` of `Health` and `WorkflowFleetAttention` counts the starts of rules that did not fit the workflow, and `Inputs` names the inputs that the last one was about. `Reason` is `input_missing`, `input_invalid` or `key_missing`. The reasons of before are gone.
+
 ### Workflows: why a service refused a step, and answers with less to enter
 
 These need the next workflow service.

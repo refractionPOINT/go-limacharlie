@@ -11,35 +11,25 @@ import (
 )
 
 func TestWorkflowPreviewRevocation(t *testing.T) {
-	const guid = "33333333-3333-3333-3333-333333333333"
 	good := wf.RevocationPreview{
 		Selector: "workflow", Value: "triage", Generation: "0", AffectedWorkflows: 1, AffectedReleases: 1, ActiveRuns: 2,
 		Items: []wf.RevocationMatch{{Workflow: "parent", ReleaseSHA256: oldArtifact, ViaChild: "triage", ActiveRuns: 2}},
 	}
-	impact := wf.RevocationPreview{Selector: "connection", Value: guid, Items: []wf.RevocationMatch{}, Cursor: "next", Incomplete: true}
 	for name, tc := range map[string]struct {
 		selector, value string
 		change          func(*wf.RevocationPreview)
 		ok              bool
 	}{
 		"scope":                   {"workflow", "triage", nil, true},
-		"connection":              {"connection", guid, nil, true},
-		"table":                   {"table", guid, nil, true},
 		"another value":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Value = "other" }, false},
 		"another selector":        {"workflow", "triage", func(v *wf.RevocationPreview) { v.Selector = "org" }, false},
 		"no generation":           {"workflow", "triage", func(v *wf.RevocationPreview) { v.Generation = "" }, false},
 		"more than the limit":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items = append(v.Items, v.Items[0]) }, false},
-		"generation of a record":  {"connection", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
-		"generation of a table":   {"table", guid, func(v *wf.RevocationPreview) { v.Generation = "1" }, false},
 		"not a workflow name":     {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].Workflow = "a b" }, false},
 		"not the name of a child": {"workflow", "triage", func(v *wf.RevocationPreview) { v.Items[0].ViaChild = "a b" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			reply := good
-			if tc.value == guid {
-				reply = impact
-				reply.Selector = tc.selector
-			}
 			reply.Items = append([]wf.RevocationMatch{}, reply.Items...)
 			if tc.change != nil {
 				tc.change(&reply)
@@ -53,6 +43,75 @@ func TestWorkflowPreviewRevocation(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, reply, *got)
 		})
+	}
+}
+
+func TestWorkflowListRecordUses(t *testing.T) {
+	const guid = "33333333-3333-3333-3333-333333333333"
+	uses := func(selector string) wf.RecordUses {
+		v := wf.RecordUses{
+			Selector: selector, Value: guid, AffectedWorkflows: 1, AffectedReleases: 2, ActiveRuns: 3, Cursor: "next", Incomplete: true,
+			Items: []wf.RecordUse{{Workflow: "parent", ReleaseSHA256: oldArtifact, ViaChild: "triage", ActiveRuns: 3}},
+		}
+		if selector == "connection" {
+			v.Items[0].EarlierVersion = true
+			v.LastCheck = &wf.ConnectionCheck{AtMS: 5, Code: "token_refused"}
+		}
+		return v
+	}
+	for name, tc := range map[string]struct {
+		selector string
+		change   func(*wf.RecordUses)
+		ok       bool
+	}{
+		"connection":              {"connection", nil, true},
+		"table":                   {"table", nil, true},
+		"another value":           {"connection", func(v *wf.RecordUses) { v.Value = "other" }, false},
+		"another selector":        {"connection", func(v *wf.RecordUses) { *v = uses("table") }, false},
+		"a check of a table":      {"table", func(v *wf.RecordUses) { v.LastCheck = &wf.ConnectionCheck{AtMS: 5, OK: true} }, false},
+		"a version of a table":    {"table", func(v *wf.RecordUses) { v.Items[0].EarlierVersion = true }, false},
+		"not the name of a child": {"connection", func(v *wf.RecordUses) { v.Items[0].ViaChild = "a b" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reply := uses(tc.selector)
+			if tc.change != nil {
+				tc.change(&reply)
+			}
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				require.True(t, strings.HasSuffix(r.URL.Path, "/records/uses"))
+				return workflowResponse(200, reply)
+			})
+			got, err := org.WorkflowListRecordUses(t.Context(), wf.ListRecordUsesRequest{Selector: tc.selector, Value: guid})
+			if !tc.ok {
+				require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, reply, *got)
+		})
+	}
+	// No revocation names a record.
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+		t.Fatal("a request was sent")
+		return nil, nil
+	})
+	_, err := org.WorkflowPreviewRevocation(t.Context(), wf.PreviewRevocationRequest{Selector: "connection", Value: guid})
+	require.Error(t, err)
+}
+
+func TestWorkflowErrorDetails(t *testing.T) {
+	// Also with a code that only a later service has.
+	for _, code := range []string{"unprocessable", "a_later_code"} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+			return workflowResponse(422, Dict{
+				"error_code": code, "reason_code": "GRANT_EXCEEDED", "detail_code": "connection_not_granted",
+				"field": "shared_connections.crm", "remedy": "save_policy", "retryable": false,
+			})
+		})
+		_, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
+		var e *WorkflowError
+		require.ErrorAs(t, err, &e)
+		require.Equal(t, []string{"GRANT_EXCEEDED", "connection_not_granted", "save_policy", ""}, []string{e.Reason, e.DetailCode, e.Remedy, e.CannotDecide}, code)
 	}
 }
 

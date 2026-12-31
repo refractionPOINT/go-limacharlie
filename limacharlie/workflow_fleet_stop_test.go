@@ -115,8 +115,9 @@ func TestWorkflowFleetAttention(t *testing.T) {
 		"kind": {Kinds: []string{"slow"}}, "kind twice": {Kinds: []string{"failed", "failed"}}, "workflow": {Workflow: "A"},
 		"limit": {Limit: 501}, "org": {OIDs: []string{"x"}}, "cursor": {Cursor: "a b"}, "time": {SinceMS: 1 << 60},
 		"order": {Order: "oldest"}, "order of all": {Order: WorkflowFleetEndsFirst}, "counted": {CountKinds: []string{"slow"}},
-		"order of two": {Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting", "failed"}},
-		"by workflow":  {ByWorkflow: true, Kinds: []string{"waiting"}},
+		"order of two":   {Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting", "failed"}},
+		"longest of all": {Order: WorkflowFleetLongestWait}, "longest of others": {Order: WorkflowFleetLongestWait, Kinds: []string{"waiting"}},
+		"by workflow": {ByWorkflow: true, Kinds: []string{"waiting"}},
 	} {
 		_, err := g.org(t).WorkflowFleetAttention(t.Context(), in)
 		require.ErrorIs(t, err, ErrWorkflowRequest, name)
@@ -228,6 +229,15 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	sandbox.Items[0], sandbox.Items[1] = sandbox.Items[1], sandbox.Items[0]
 	_, _, err = ask(in, sandbox)
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "the order of the kinds")
+	in = WorkflowFleetAttentionRequest{Order: WorkflowFleetLongestWait, Kinds: []string{"waiting_for_sandbox"}, CountKinds: []string{}}
+	longest := testAttentionPage(true, "", testAttention("waiting_for_sandbox", 2, 10), testAttention("waiting_for_sandbox", 1, 20))
+	page, sent, err = ask(in, longest)
+	require.NoError(t, err)
+	require.Equal(t, &longest, page)
+	require.Equal(t, Dict{"order": "longest_wait", "kinds": []any{"waiting_for_sandbox"}, "count_kinds": []any{}}, sent)
+	longest.Items[0], longest.Items[1] = longest.Items[1], longest.Items[0]
+	_, _, err = ask(in, longest)
+	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "the longest wait is not first")
 	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", testAttention("waiting_for_sandbox", 1, 20)))
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a kind that nobody asked for")
 
@@ -266,7 +276,7 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	fault := func(n int, workflow string) WorkflowFleetAttentionItem {
 		row := over(n, workflow)
 		row.Kind, row.Limits = "rule_fault", nil
-		row.RuleFaults = []wf.RuleFault{{Reason: "key_empty", LastHour: "12", LastMS: 20, Rule: "general.to-triage"}, {Reason: "a_later_reason", LastHour: "1", LastMS: 10}}
+		row.RuleFaults = []wf.RuleFault{{Reason: "input_missing", LastHour: "12", LastMS: 20, Rule: "general.to-triage", Inputs: []string{"host"}}, {Reason: "a_later_reason", LastHour: "1", LastMS: 10}}
 		return row
 	}
 	in = WorkflowFleetAttentionRequest{Kinds: []string{"rule_fault", "start_limit"}, CountKinds: []string{"rule_fault"}}
@@ -772,6 +782,7 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	item := testFleetItem(workflowTestOID(1), "contain", "revoked")
 	item.Stop = &wf.Stop{StopID: testStopID, Scope: "workflow", By: "user:a", Reason: "wrong hosts", AtMS: 5}
 	item.LastRunMS, item.LastState, item.OpenAlerts = 7, "failed", &none
+	item.Description, item.Tags, item.TagsMore = "Contains a host", []string{"soc", "tier-1"}, true
 	// A code that this version does not know is passed on.
 	item.ConnectionProblems = &wf.ConnectionProblems{Count: 2, Code: "a_later_code"}
 	stale := testFleetItem(workflowTestOID(2), "contain", "blocked")
@@ -780,17 +791,26 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	off.DisabledBecause, off.ExpiredAtMS = "expired", 5
 	page := WorkflowFleetPage{Items: []WorkflowFleetActivation{item, stale, off}}
 	g := &testFleetGateway{replies: []any{page}}
-	got, err := g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Health: true})
+	got, err := g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Health: true, Tag: "tier-1"})
 	require.NoError(t, err)
 	require.Equal(t, page, *got)
-	require.Equal(t, []Dict{{"health": true}}, g.sent)
+	require.Equal(t, []Dict{{"health": true, "tag": "tier-1"}}, g.sent)
+	for _, tag := range []string{strings.Repeat("x", 1000), "a\x00b"} {
+		_, err = g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Tag: tag})
+		require.ErrorIs(t, err, ErrWorkflowRequest)
+	}
+	require.Len(t, g.sent, 1)
 
 	stopped, uncounted, uncoded := item, item, item
 	stopped.Stop = &wf.Stop{StopID: "x"}
 	uncounted.ConnectionProblems = &wf.ConnectionProblems{Code: "token_refused"}
 	uncoded.ConnectionProblems = &wf.ConnectionProblems{Count: 1, Code: "No code"}
 	unread := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", ConnectionProblems: item.ConnectionProblems}
-	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread} {
+	many, empty, long := item, item, item
+	many.Tags, empty.Tags = strings.Split(strings.Repeat("x,", 16)+"x", ","), []string{"soc", ""}
+	long.Description = strings.Repeat("x", 1025)
+	tagged := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", Tags: item.Tags}
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long} {
 		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}

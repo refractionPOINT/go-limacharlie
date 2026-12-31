@@ -304,10 +304,11 @@ func TestInputsAndAnswersOfTheNewEnvironment(t *testing.T) {
 		{"CaseInput", `{"summary":"s","detection":{"detection_id":"d","cat":"c","detect":{}}}`, false},
 		{"CaseInput", `{"summary":"s","detection":{"detection_id":"d","cat":"c","priority":"5"}}`, false},
 		{"CaseInput", `{"summary":"s","severity":"urgent"}`, false},
-		{"RuleFault", `{"reason":"key_empty","last_hour":"12","last_ms":5}`, true},
-		{"RuleFault", `{"reason":"key_empty","last_hour":12,"last_ms":5}`, false},
+		{"RuleFault", `{"reason":"input_missing","last_hour":"12","last_ms":5,"inputs":["host","hosts[1].name"]}`, true},
+		{"RuleFault", `{"reason":"key_missing","last_hour":"12","last_ms":5}`, true},
+		{"RuleFault", `{"reason":"input_missing","last_hour":12,"last_ms":5}`, false},
+		{"RuleFault", `{"reason":"input_missing","last_hour":"12","last_ms":5,"inputs":[]}`, false},
 		{"RuleFault", `{"reason":"Not a reason","last_hour":"12","last_ms":5}`, false},
-		{"ReportLostStartsRequest", `{"workflow":"w","count":1,"first_ms":1,"last_ms":2,"reason":"Not a reason","idempotency_key":"k"}`, false},
 	} {
 		if err := Validate(x.model, []byte(x.raw)); (err == nil) != x.valid {
 			t.Errorf("%s %s: %v", x.model, x.raw, err)

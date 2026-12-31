@@ -99,7 +99,7 @@ func TestWorkflowWhyAnApprovalIsAsked(t *testing.T) {
 		Reason: &wf.ApprovalReason{
 			Text: `The AI says "malicious"`, Parts: []wf.ReasonPart{{Text: "The AI says "}, {Text: "malicious", Name: "verdict"}},
 		},
-		Deciders: &wf.Deciders{Entries: []string{"ana@provider.example"}, MayDecide: &no},
+		Deciders: &wf.Deciders{Entries: []string{"ana@provider.example"}}, MayDecide: &no,
 	}
 	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, detail) })
 	got, err := org.WorkflowGetApproval(t.Context(), wf.GetApprovalRequest{RunID: newArtifact, ApprovalID: oldArtifact})

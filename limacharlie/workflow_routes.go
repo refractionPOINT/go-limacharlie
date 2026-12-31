@@ -452,6 +452,29 @@ func (org *Organization) WorkflowListQueuePages(ctx context.Context, in wf.ListQ
 	})
 }
 
+// WorkflowListRecordUses sends POST /records/uses once. Requires workflow_policy.get.
+func (org *Organization) WorkflowListRecordUses(ctx context.Context, in wf.ListRecordUsesRequest) (*wf.RecordUses, error) {
+	return workflowCall[wf.RecordUses](ctx, org, "list_record_uses", in)
+}
+
+// WorkflowListRecordUsesPages follows even empty pages until the cursor ends or the budget is exhausted.
+func (org *Organization) WorkflowListRecordUsesPages(ctx context.Context, in wf.ListRecordUsesRequest, maxPages int, visit func(*wf.RecordUses) error) error {
+	if visit == nil {
+		return ErrWorkflowRequest
+	}
+
+	return workflowPages(maxPages, in.Cursor, func(cursor string) (string, error) {
+		in.Cursor = cursor
+		page, err := org.WorkflowListRecordUses(ctx, in)
+		if err != nil {
+			return "", err
+		}
+
+		next := page.Cursor
+		return next, visit(page)
+	})
+}
+
 // WorkflowListReleaseHistory sends POST /releases/history once. Requires workflow_policy.get.
 func (org *Organization) WorkflowListReleaseHistory(ctx context.Context, in wf.ListReleaseHistoryRequest) (*wf.ReleaseHistoryPage, error) {
 	return workflowCall[wf.ReleaseHistoryPage](ctx, org, "list_release_history", in)
