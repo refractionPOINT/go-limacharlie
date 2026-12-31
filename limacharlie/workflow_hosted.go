@@ -52,43 +52,51 @@ func workflowServedGeneration(asked string, c *wf.AuthoringCatalog) bool {
 }
 
 func workflowAuthoringCatalog(c *wf.AuthoringCatalog) bool {
-	names, total := map[string]bool{}, 0
+	names := map[string]bool{}
 	for _, starter := range c.Starters {
 		if names[starter.Name] {
 			return false
 		}
 		names[starter.Name] = true
-		paths := map[string]bool{}
-		for path, data := range starter.Files {
-			folded := strings.ToLower(path)
-			if !workflowStarterPath(path) || paths[folded] {
-				return false
-			}
-			paths[folded] = true
-			total += len(data)
-			if total > 256<<10 {
-				return false
-			}
-		}
-		lock, err := wf.Decode[wf.Lock](starter.Files["workflow.lock"])
-		if err != nil || !workflowEqual(lock.Runtime, c.Runtime) || lock.Compiler != c.Compiler || lock.Catalog != c.Catalog {
+	}
+	return true
+}
+
+// workflowStarterProject checks that the answer is the starter that was asked for, and a
+// whole project with a lock for that generation, "" and "newest" for the one of the service.
+func workflowStarterProject(name, generation string, starter *wf.StarterProject) bool {
+	if starter.Name != name {
+		return false
+	}
+	paths, total := map[string]bool{}, 0
+	for path, data := range starter.Files {
+		folded := strings.ToLower(path)
+		if !workflowStarterPath(path) || paths[folded] {
 			return false
 		}
-		for alias, pin := range lock.Adapters {
-			if got, ok := c.Adapters[alias]; !ok || got != pin {
-				return false
-			}
-		}
-		pylock, dependencies := starter.Files["pylock.toml"], starter.Files["pyproject.toml"]
-		if len(pylock) == 0 || len(dependencies) == 0 || lock.Pylock.Size != uint64(len(pylock)) || lock.Pylock.SHA256 != wf.Hash(pylock) || lock.DependencySpecSHA256 != wf.Hash(dependencies) {
-			return false
-		}
-		var project struct{ Runtime, Suite string }
-		if toml.Unmarshal(starter.Files["workflow.toml"], &project) != nil || project.Runtime != lock.Runtime.ID || !workflowStarterPath(project.Suite) || len(starter.Files[project.Suite]) == 0 {
+		paths[folded] = true
+		total += len(data)
+		if total > 256<<10 {
 			return false
 		}
 	}
-	return true
+	lock, err := wf.Decode[wf.Lock](starter.Files["workflow.lock"])
+	if err != nil {
+		return false
+	}
+	if generation != "" && generation != "newest" {
+		// The ID of a generation is the hash of its three pins.
+		id, err := wf.Digest(wf.Object{"runtime": lock.Runtime, "compiler": lock.Compiler, "catalog": lock.Catalog})
+		if err != nil || id != generation {
+			return false
+		}
+	}
+	pylock, dependencies := starter.Files["pylock.toml"], starter.Files["pyproject.toml"]
+	if len(pylock) == 0 || len(dependencies) == 0 || lock.Pylock.Size != uint64(len(pylock)) || lock.Pylock.SHA256 != wf.Hash(pylock) || lock.DependencySpecSHA256 != wf.Hash(dependencies) {
+		return false
+	}
+	var project struct{ Runtime, Suite string }
+	return toml.Unmarshal(starter.Files["workflow.toml"], &project) == nil && project.Runtime == lock.Runtime.ID && workflowStarterPath(project.Suite) && len(starter.Files[project.Suite]) != 0
 }
 
 func workflowReleaseDetails(m wf.Object, details *wf.ReleaseDetails) bool {

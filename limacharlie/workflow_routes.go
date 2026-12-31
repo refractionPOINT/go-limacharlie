@@ -276,6 +276,11 @@ func (org *Organization) WorkflowGetSchedule(ctx context.Context, in wf.GetSched
 	return workflowCall[wf.ScheduleStatus](ctx, org, "get_schedule", in)
 }
 
+// WorkflowGetStarter sends GET /packages/authoring/starters/{name} once. Requires workflow.get.
+func (org *Organization) WorkflowGetStarter(ctx context.Context, in wf.GetStarterRequest) (*wf.StarterProject, error) {
+	return workflowCall[wf.StarterProject](ctx, org, "get_starter", in)
+}
+
 // WorkflowGetStepIo sends POST /runs/{run_id}/jobs/{job_id}/io once. Requires workflow.run.get, workflow.evidence.get.
 func (org *Organization) WorkflowGetStepIo(ctx context.Context, in wf.GetStepIoRequest) (*wf.StepIO, error) {
 	return workflowCall[wf.StepIO](ctx, org, "get_step_io", in)

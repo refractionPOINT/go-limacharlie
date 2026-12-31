@@ -1050,6 +1050,10 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 	case *wf.AuthoringCatalog:
 		asked, _ := m["generation"].(string)
 		return workflowServedGeneration(asked, v) && workflowAuthoringCatalog(v)
+	case *wf.StarterProject:
+		name, _ := m["name"].(string)
+		asked, _ := m["generation"].(string)
+		return workflowStarterProject(name, asked, v)
 	case *wf.BuildReport:
 		for _, item := range v.Items {
 			if item.Passed && len(item.Issues) != 0 {

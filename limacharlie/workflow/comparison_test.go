@@ -63,7 +63,7 @@ func TestPolicyComparisonFields(t *testing.T) {
 		"approvers":      []any{"ana@provider.example"},
 		"package_sha256": Hash([]byte("y")), "profile": "other", "profile_sha256": Hash([]byte("z"))}
 	counts := Object{"allow_manual": true, "dr_rules": []any{"general.a"}, "identity": "hive://secret/a", "http_hosts": []any{"a.example.com"},
-		"extensions": []any{"ext-a"}, "allow_schedule": true, "allow_subflow": true, "webhook_secret": "hive://secret/a",
+		"extensions": []any{"ext-a/create"}, "allow_schedule": true, "allow_subflow": true, "webhook_secret": "hive://secret/a",
 		"connections":     Object{"a": Object{"host": "a.example.com", "secret": "hive://secret/a", "kind": "bearer"}},
 		"inspect_seconds": 60, "inspect_fields": []any{"input.a"}, "shared_connections": Object{"a": "b"}, "require_review": true,
 		"tables": Object{"a": "read"}, "ai_agents": []any{"a"}, "ai_max_budget_usd": 1.5, "ai_max_steps": 3, "private_actions": []any{"a"},
