@@ -41,6 +41,7 @@ type Read struct {
 	MaxCalls   uint64   `json:"max_calls"`
 	Paths      []string `json:"paths,omitempty"`
 	Entries    []string `json:"entries,omitempty"`
+	Extensions []string `json:"extensions,omitempty"`
 }
 type Connection struct {
 	Adapter    string   `json:"adapter"`
@@ -63,6 +64,7 @@ type Capabilities struct {
 	Approvals     []string              `json:"approvals"`
 	CaptureFields []string              `json:"capture_fields"`
 	Asks          map[string]Ask        `json:"asks,omitempty"`
+	Extensions    []string              `json:"extensions,omitempty"`
 }
 type Schemas struct {
 	Inputs  string `json:"inputs"`
@@ -725,6 +727,7 @@ type EntityCard struct {
 	Merged        bool                `json:"merged,omitempty"`
 	Name          string              `json:"name,omitempty"`
 	External      *bool               `json:"external,omitempty"`
+	Account       string              `json:"account,omitempty"`
 	Platform      string              `json:"platform,omitempty"`
 	Emails        *[]string           `json:"emails,omitempty"`
 	SensorIds     *[]string           `json:"sensor_ids,omitempty"`
@@ -1023,6 +1026,20 @@ type HttpResponse struct {
 	Omitted        string          `json:"omitted,omitempty"`
 	WithheldFields []string        `json:"withheld_fields,omitempty"`
 	WithheldMore   bool            `json:"withheld_more,omitempty"`
+}
+type ExtensionInput struct {
+	Extension string `json:"extension"`
+	Action    string `json:"action"`
+	Data      Object `json:"data"`
+}
+type ExtensionResponse struct {
+	Data           json.RawMessage `json:"data,omitempty"`
+	Omitted        string          `json:"omitted,omitempty"`
+	WithheldFields []string        `json:"withheld_fields,omitempty"`
+	WithheldMore   bool            `json:"withheld_more,omitempty"`
+}
+type ExtensionRefusal struct {
+	Message string `json:"message"`
 }
 type AdapterRestartResult struct {
 	Name          string `json:"name"`
@@ -1346,13 +1363,16 @@ type Build struct {
 	Image           string       `json:"image,omitempty"`
 }
 type Starter struct {
-	Name          string            `json:"name"`
-	Title         string            `json:"title,omitempty"`
-	Category      string            `json:"category,omitempty"`
-	Uses          []string          `json:"uses,omitempty"`
-	Purpose       string            `json:"purpose,omitempty"`
-	Prerequisites []string          `json:"prerequisites,omitempty"`
-	Files         map[string][]byte `json:"files"`
+	Name          string   `json:"name"`
+	Title         string   `json:"title,omitempty"`
+	Category      string   `json:"category,omitempty"`
+	Uses          []string `json:"uses,omitempty"`
+	Purpose       string   `json:"purpose,omitempty"`
+	Prerequisites []string `json:"prerequisites,omitempty"`
+}
+type StarterProject struct {
+	Name  string            `json:"name"`
+	Files map[string][]byte `json:"files"`
 }
 type ServedGeneration struct {
 	ID       string  `json:"id"`
@@ -1528,6 +1548,18 @@ type HttpEndpoint struct {
 	Sets              []string          `json:"sets,omitempty"`
 	PathUnclear       bool              `json:"path_unclear,omitempty"`
 }
+type ExtensionCall struct {
+	Extension        string   `json:"extension"`
+	Action           string   `json:"action"`
+	Read             bool     `json:"read,omitempty"`
+	Approval         bool     `json:"approval,omitempty"`
+	Activity         string   `json:"activity,omitempty"`
+	Parameters       []string `json:"parameters,omitempty"`
+	Secrets          []string `json:"secrets,omitempty"`
+	CodeChooses      bool     `json:"code_chooses,omitempty"`
+	RunChooses       bool     `json:"run_chooses,omitempty"`
+	CredentialFields []string `json:"credential_fields,omitempty"`
+}
 type PolicySave struct {
 	Child         string   `json:"child,omitempty"`
 	By            string   `json:"by,omitempty"`
@@ -1579,6 +1611,7 @@ type ReviewTarget struct {
 	Asks              []AskDetail        `json:"asks,omitempty"`
 	AISteps           []AiStep           `json:"ai_steps,omitempty"`
 	HttpCalls         []HttpEndpoint     `json:"http_calls,omitzero"`
+	ExtensionCalls    []ExtensionCall    `json:"extension_calls,omitzero"`
 }
 type StaleReference struct {
 	Kind string `json:"kind"`
@@ -3082,6 +3115,10 @@ type CompileProjectRequest struct {
 	IdempotencyKey   string `json:"idempotency_key"`
 }
 type GetAuthoringCatalogRequest struct {
+	Generation string `json:"generation,omitempty"`
+}
+type GetStarterRequest struct {
+	Name       string `json:"name"`
 	Generation string `json:"generation,omitempty"`
 }
 type GetBuildRequest struct {

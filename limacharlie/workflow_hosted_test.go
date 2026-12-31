@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func hostedTestCatalog(t *testing.T) wf.AuthoringCatalog {
+func hostedTestManifest(t *testing.T) (wf.Manifest, map[string][]byte) {
 	t.Helper()
 	bundle, err := wf.Decode[wf.Bundle](decisionPackage)
 	require.NoError(t, err)
@@ -28,27 +28,72 @@ func hostedTestCatalog(t *testing.T) wf.AuthoringCatalog {
 	var project struct{ Suite string }
 	require.NoError(t, toml.Unmarshal(files["workflow.toml"], &project))
 	files[project.Suite] = bundle.Blobs[m.Suite.SHA256]
-	return wf.AuthoringCatalog{Runtime: m.Runtime, Compiler: m.Compiler, Catalog: m.Catalog, Adapters: m.Adapters, Starters: []wf.Starter{{Name: "decision", Files: files}}}
+	return m, files
+}
+
+func hostedTestCatalog(t *testing.T) wf.AuthoringCatalog {
+	t.Helper()
+	m, _ := hostedTestManifest(t)
+	return wf.AuthoringCatalog{Runtime: m.Runtime, Compiler: m.Compiler, Catalog: m.Catalog, Adapters: m.Adapters, Starters: []wf.Starter{{Name: "decision"}}}
+}
+
+func TestWorkflowHostedStarter(t *testing.T) {
+	m, _ := hostedTestManifest(t)
+	own, err := wf.Digest(wf.Object{"runtime": m.Runtime, "compiler": m.Compiler, "catalog": m.Catalog})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, asked string
+		edit        func(*wf.StarterProject)
+		ok          bool
+	}{
+		{"valid", "", func(*wf.StarterProject) {}, true},
+		{"newest", "newest", func(*wf.StarterProject) {}, true},
+		{"by ID", own, func(*wf.StarterProject) {}, true},
+		{"another generation", oldArtifact, func(*wf.StarterProject) {}, false},
+		{"another starter", "", func(s *wf.StarterProject) { s.Name = "enrich" }, false},
+		{"case", "", func(s *wf.StarterProject) { s.Files["FLOW.py"] = s.Files["flow.py"] }, false},
+		{"hidden file", "", func(s *wf.StarterProject) { s.Files[".env"] = []byte("x") }, false},
+		{"no lock", "", func(s *wf.StarterProject) { delete(s.Files, "workflow.lock") }, false},
+		{"other packages", "", func(s *wf.StarterProject) { s.Files["pylock.toml"] = []byte("different lock") }, false},
+		{"other dependencies", "", func(s *wf.StarterProject) { s.Files["pyproject.toml"] = []byte("[project]\n") }, false},
+		{"suite", "", func(s *wf.StarterProject) { s.Files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n") }, false},
+		{"size", "", func(s *wf.StarterProject) { s.Files["large.txt"] = make([]byte, 256<<10) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, files := hostedTestManifest(t)
+			starter := wf.StarterProject{Name: "decision", Files: files}
+			tc.edit(&starter)
+			calls := 0
+			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+				calls++
+				require.Equal(t, "GET", r.Method)
+				require.Equal(t, "/v1/workflows/"+testOID+"/packages/authoring/starters/decision", r.URL.Path)
+				require.Equal(t, tc.asked, r.URL.Query().Get("generation"))
+				return workflowResponse(200, starter)
+			})
+			got, err := org.WorkflowGetStarter(t.Context(), wf.GetStarterRequest{Name: "decision", Generation: tc.asked})
+			if tc.ok {
+				require.NoError(t, err)
+				require.Equal(t, starter, *got)
+			} else {
+				require.Equal(t, "invalid_response", WorkflowErrorCode(err))
+			}
+			require.Equal(t, 1, calls)
+		})
+	}
 }
 
 func TestWorkflowHostedAuthoring(t *testing.T) {
-	for _, change := range []string{"valid", "pin", "duplicate", "case", "lock", "suite", "size"} {
+	for _, change := range []string{"valid", "pin", "duplicate"} {
 		t.Run(change, func(t *testing.T) {
-			catalog := hostedTestCatalog(t)
-			files := catalog.Starters[0].Files
+			catalog, asked := hostedTestCatalog(t), ""
 			switch change {
 			case "pin":
+				asked = "newest"
+				catalog.Generations = []wf.ServedGeneration{{ID: newArtifact, Epoch: 7, Runtime: catalog.Runtime, Compiler: catalog.Compiler, Catalog: catalog.Catalog}}
 				catalog.Compiler.Blob.SHA256 = oldArtifact
 			case "duplicate":
 				catalog.Starters = append(catalog.Starters, catalog.Starters[0])
-			case "case":
-				files["FLOW.py"] = files["flow.py"]
-			case "lock":
-				files["pylock.toml"] = []byte("different lock")
-			case "suite":
-				files["workflow.toml"] = []byte("runtime = 'wrong'\nsuite = []\n")
-			case "size":
-				files["large.txt"] = make([]byte, 256<<10)
 			}
 			calls := 0
 			org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
@@ -57,7 +102,7 @@ func TestWorkflowHostedAuthoring(t *testing.T) {
 				require.Equal(t, "/v1/workflows/"+testOID+"/packages/authoring/catalog", r.URL.Path)
 				return workflowResponse(200, catalog)
 			})
-			got, err := org.WorkflowGetAuthoringCatalog(t.Context(), wf.GetAuthoringCatalogRequest{})
+			got, err := org.WorkflowGetAuthoringCatalog(t.Context(), wf.GetAuthoringCatalogRequest{Generation: asked})
 			if change == "valid" {
 				require.NoError(t, err)
 				require.Equal(t, catalog, *got)
