@@ -2443,6 +2443,7 @@ type Job struct {
 	SandboxWaitSinceMS  uint64         `json:"sandbox_wait_since_ms,omitempty"`
 	Within              *Within        `json:"within,omitempty"`
 	CanCheckAgain       bool           `json:"can_check_again,omitempty"`
+	CanGoOn             bool           `json:"can_go_on,omitempty"`
 }
 type Event struct {
 	JobID          string        `json:"job_id"`
