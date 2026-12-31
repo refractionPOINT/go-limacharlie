@@ -93,8 +93,14 @@ type WorkflowError struct {
 	// Record is the Hive record that WorkflowGetActivationStatus did not find: its
 	// Kind ("workflow" or "workflow_policy") and its Name. It is nil when you may
 	// not read the records of that kind.
-	Record  *wf.MissingRecord
-	Unknown bool
+	Record *wf.MissingRecord
+	// DetailCode tells apart the causes of one Reason, such as
+	// connection_not_granted with GRANT_EXCEEDED. Remedy is what a person has to do
+	// before a refused workflow starts again, such as restore_record, and
+	// CannotDecide why the caller may not decide an approval (not_listed, not_yet,
+	// already_voted or unnamed). Each is empty when the service does not say it.
+	DetailCode, Remedy, CannotDecide string
+	Unknown                          bool
 	// UnknownFields are the paths of the fields in the refusal that this
 	// version does not know, such as "retry_hint". Never their values.
 	UnknownFields []string
@@ -230,6 +236,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Record = x.Record
+			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
 			// A code of a later service: the status says what it means here.
@@ -1040,9 +1047,15 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 		}
-		// Only a revocation has a generation, and no revocation names a record.
-		record := v.Selector == "connection" || v.Selector == "table"
-		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Generation == "") == record
+		return v.Selector == m["selector"] && v.Value == m["value"] && v.Generation != ""
+	case *wf.RecordUses:
+		for _, item := range v.Items {
+			// Nobody checks a table, and a release has no version of it.
+			if item.ViaChild != "" && !ValidWorkflowName(item.ViaChild) || v.Selector == "table" && item.EarlierVersion {
+				return false
+			}
+		}
+		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Selector == "connection" || v.LastCheck == nil)
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
 	case *wf.Usage:

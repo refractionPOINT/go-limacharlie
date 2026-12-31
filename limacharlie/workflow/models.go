@@ -144,6 +144,7 @@ type Diagnostic struct {
 	Scope    []string `json:"scope,omitempty"`
 	Pointer  string   `json:"pointer,omitempty"`
 	Hint     string   `json:"hint,omitempty"`
+	Command  string   `json:"command,omitempty"`
 }
 type Retry struct {
 	MaxAttempts uint64   `json:"max_attempts"`
@@ -312,6 +313,7 @@ type StepSide struct {
 	Branch        string          `json:"branch,omitempty"`
 	Operation     string          `json:"operation,omitempty"`
 	Output        json.RawMessage `json:"output,omitempty"`
+	Response      json.RawMessage `json:"response,omitempty"`
 	OutputOmitted string          `json:"output_omitted,omitempty"`
 }
 type Divergence struct {
@@ -1308,6 +1310,7 @@ type MissingRecord struct {
 type Error struct {
 	ErrorCode    string         `json:"error_code"`
 	ReasonCode   string         `json:"reason_code,omitempty"`
+	DetailCode   string         `json:"detail_code,omitempty"`
 	Field        string         `json:"field,omitempty"`
 	Message      string         `json:"message,omitempty"`
 	Retryable    bool           `json:"retryable"`
@@ -1570,6 +1573,7 @@ type PolicySave struct {
 	Added         uint64   `json:"added,omitempty"`
 	Removed       uint64   `json:"removed,omitempty"`
 	Yours         bool     `json:"yours,omitempty"`
+	First         bool     `json:"first,omitempty"`
 }
 type ApprovalTakenBack struct {
 	ReleaseSHA256 string `json:"release_sha256"`
@@ -1660,16 +1664,18 @@ type ActivationStatus struct {
 	Standing        *StandingRelease `json:"standing,omitempty"`
 	ReviewNote      string           `json:"review_note,omitempty"`
 	Renewed         *Renewed         `json:"renewed,omitempty"`
+	Warnings        []PolicyWarning  `json:"warnings,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
 	Cursor string             `json:"cursor,omitempty"`
 }
 type PolicyWarning struct {
-	Code    string `json:"code"`
-	Field   string `json:"field"`
-	Message string `json:"message"`
-	SinceMS uint64 `json:"since_ms,omitempty"`
+	Code    string   `json:"code"`
+	Field   string   `json:"field"`
+	Message string   `json:"message"`
+	SinceMS uint64   `json:"since_ms,omitempty"`
+	Secrets []string `json:"secrets,omitempty"`
 }
 type PolicyCheck struct {
 	Workflow      string          `json:"workflow"`
@@ -1953,8 +1959,6 @@ type Deciders struct {
 	Entries           []string `json:"entries"`
 	EscalationEntries []string `json:"escalation_entries,omitempty"`
 	EscalatesAtMS     uint64   `json:"escalates_at_ms,omitempty"`
-	MayDecide         *bool    `json:"may_decide,omitempty"`
-	CannotDecide      string   `json:"cannot_decide,omitempty"`
 }
 type Restored struct {
 	OpenedMS    uint64 `json:"opened_ms"`
@@ -1979,6 +1983,9 @@ type ApprovalDetail struct {
 	Approvers       []string        `json:"approvers,omitempty"`
 	Reason          *ApprovalReason `json:"reason,omitempty"`
 	About           *RunAbout       `json:"about,omitempty"`
+	MayDecide       *bool           `json:"may_decide,omitempty"`
+	CannotDecide    string          `json:"cannot_decide,omitempty"`
+	MayDecideFromMS uint64          `json:"may_decide_from_ms,omitempty"`
 	Deciders        *Deciders       `json:"deciders,omitempty"`
 	Restored        *Restored       `json:"restored,omitempty"`
 	FilledHeaders   []string        `json:"filled_headers,omitempty"`
@@ -2082,6 +2089,31 @@ type RevocationPreview struct {
 	Cursor            string            `json:"cursor,omitempty"`
 	Incomplete        bool              `json:"incomplete,omitempty"`
 }
+type ConnectionCheck struct {
+	AtMS uint64 `json:"at_ms"`
+	OK   bool   `json:"ok"`
+	Code string `json:"code,omitempty"`
+}
+type RecordUse struct {
+	Workflow       string `json:"workflow"`
+	ReleaseSHA256  string `json:"release_sha256"`
+	ViaChild       string `json:"via_child,omitempty"`
+	ActiveRuns     uint64 `json:"active_runs"`
+	ReleasedMS     uint64 `json:"released_ms,omitempty"`
+	Revision       string `json:"revision,omitempty"`
+	EarlierVersion bool   `json:"earlier_version,omitempty"`
+}
+type RecordUses struct {
+	Selector          string           `json:"selector"`
+	Value             string           `json:"value"`
+	AffectedWorkflows uint64           `json:"affected_workflows"`
+	AffectedReleases  uint64           `json:"affected_releases"`
+	ActiveRuns        uint64           `json:"active_runs"`
+	Items             []RecordUse      `json:"items"`
+	Cursor            string           `json:"cursor,omitempty"`
+	Incomplete        bool             `json:"incomplete,omitempty"`
+	LastCheck         *ConnectionCheck `json:"last_check,omitempty"`
+}
 type Revocation struct {
 	RevocationID string `json:"revocation_id"`
 	Selector     string `json:"selector"`
@@ -2120,6 +2152,18 @@ type PendingApproval struct {
 	MayDecide       *bool         `json:"may_decide,omitempty"`
 	CannotDecide    string        `json:"cannot_decide,omitempty"`
 	MayDecideFromMS uint64        `json:"may_decide_from_ms,omitempty"`
+	Deciders        []string      `json:"deciders,omitempty"`
+	DecidersMore    uint64        `json:"deciders_more,omitempty"`
+}
+type PendingOutcome struct {
+	RunID        string        `json:"run_id,omitempty"`
+	JobID        string        `json:"job_id"`
+	EffectID     string        `json:"effect_id"`
+	Operation    string        `json:"operation"`
+	Extension    string        `json:"extension,omitempty"`
+	Action       string        `json:"action,omitempty"`
+	TargetLabel  string        `json:"target_label,omitempty"`
+	TargetSensor *TargetSensor `json:"target_sensor,omitempty"`
 }
 type HandledFailures struct {
 	Count      uint64 `json:"count"`
@@ -2135,6 +2179,10 @@ type Findings struct {
 type RunScope struct {
 	SourceOID string `json:"source_oid"`
 	Scope     string `json:"scope"`
+}
+type StepData struct {
+	Kept        string `json:"kept"`
+	KeptUntilMS uint64 `json:"kept_until_ms,omitempty"`
 }
 type Run struct {
 	RunID              string            `json:"run_id"`
@@ -2155,6 +2203,7 @@ type Run struct {
 	EndedMS            uint64            `json:"ended_ms,omitempty"`
 	FailedStep         string            `json:"failed_step,omitempty"`
 	Attempts           uint64            `json:"attempts,omitempty"`
+	DetailCode         string            `json:"detail_code,omitempty"`
 	PendingApprovals   []PendingApproval `json:"pending_approvals,omitempty"`
 	MoreApprovals      bool              `json:"more_approvals,omitempty"`
 	ParentRunID        string            `json:"parent_run_id,omitempty"`
@@ -2170,6 +2219,12 @@ type Run struct {
 	SandboxWaitSinceMS uint64            `json:"sandbox_wait_since_ms,omitempty"`
 	About              *RunAbout         `json:"about,omitempty"`
 	Restored           *Restored         `json:"restored,omitempty"`
+	PendingOutcomes    []PendingOutcome  `json:"pending_outcomes,omitempty"`
+	MoreOutcomes       bool              `json:"more_outcomes,omitempty"`
+	SandboxWaitMS      uint64            `json:"sandbox_wait_ms,omitempty"`
+	NextTryMS          uint64            `json:"next_try_ms,omitempty"`
+	EndsWithParent     bool              `json:"ends_with_parent,omitempty"`
+	StepData           *StepData         `json:"step_data,omitempty"`
 	InputsMissing      []string          `json:"inputs_missing,omitempty"`
 	ACLScopes          []RunScope        `json:"acl_scopes,omitempty"`
 	ContentWithheld    string            `json:"content_withheld,omitempty"`
@@ -2300,19 +2355,25 @@ type Resend struct {
 	ApprovalID string `json:"approval_id,omitempty"`
 }
 type Finding struct {
-	Outcome      string   `json:"outcome"`
-	By           string   `json:"by,omitempty"`
-	ByLabel      string   `json:"by_label,omitempty"`
-	AtMS         uint64   `json:"at_ms"`
-	EvidenceRef  string   `json:"evidence_ref"`
-	Note         string   `json:"note,omitempty"`
-	Fields       []string `json:"fields,omitempty"`
-	Contradicted bool     `json:"contradicted,omitempty"`
+	Outcome       string   `json:"outcome"`
+	By            string   `json:"by,omitempty"`
+	ByLabel       string   `json:"by_label,omitempty"`
+	AtMS          uint64   `json:"at_ms"`
+	EvidenceRef   string   `json:"evidence_ref"`
+	Note          string   `json:"note,omitempty"`
+	Fields        []string `json:"fields,omitempty"`
+	AnswerMissing []string `json:"answer_missing,omitempty"`
+	Contradicted  bool     `json:"contradicted,omitempty"`
+}
+type MissingValue struct {
+	StepID  string `json:"step_id,omitempty"`
+	Pointer string `json:"pointer"`
 }
 type AnswerField struct {
 	Pointer   string          `json:"pointer"`
 	Required  bool            `json:"required"`
 	SomePaths bool            `json:"some_paths,omitempty"`
+	Members   []string        `json:"members,omitempty"`
 	Schema    json.RawMessage `json:"schema"`
 }
 type JobAsk struct {
@@ -2333,6 +2394,10 @@ type RestoreHold struct {
 	EndsMS       uint64 `json:"ends_ms"`
 	AsksApproval bool   `json:"asks_approval,omitempty"`
 }
+type Within struct {
+	StepID     string `json:"step_id"`
+	DeadlineMS uint64 `json:"deadline_ms"`
+}
 type Job struct {
 	JobID               string         `json:"job_id"`
 	ParentID            string         `json:"parent_id,omitempty"`
@@ -2352,6 +2417,7 @@ type Job struct {
 	DeniedAt            *Occurrence    `json:"denied_at,omitempty"`
 	DeniedRunID         string         `json:"denied_run_id,omitempty"`
 	DetailCode          string         `json:"detail_code,omitempty"`
+	MissingValue        *MissingValue  `json:"missing_value,omitempty"`
 	Call                *OutsideCall   `json:"call,omitempty"`
 	ReferenceKinds      []string       `json:"reference_kinds,omitempty"`
 	DueMS               uint64         `json:"due_ms,omitempty"`
@@ -2374,26 +2440,28 @@ type Job struct {
 	RestoreHold         *RestoreHold   `json:"restore_hold,omitempty"`
 	Image               string         `json:"image,omitempty"`
 	SandboxWaitSinceMS  uint64         `json:"sandbox_wait_since_ms,omitempty"`
+	Within              *Within        `json:"within,omitempty"`
 }
 type Event struct {
-	JobID          string       `json:"job_id"`
-	Seq            string       `json:"seq"`
-	At             Occurrence   `json:"at"`
-	State          string       `json:"state"`
-	Reason         string       `json:"reason,omitempty"`
-	Detail         string       `json:"detail,omitempty"`
-	Finding        *Finding     `json:"finding,omitempty"`
-	DecidedBy      string       `json:"decided_by,omitempty"`
-	DecidedByLabel string       `json:"decided_by_label,omitempty"`
-	DecisionNote   string       `json:"decision_note,omitempty"`
-	DeniedAt       *Occurrence  `json:"denied_at,omitempty"`
-	DeniedRunID    string       `json:"denied_run_id,omitempty"`
-	DetailCode     string       `json:"detail_code,omitempty"`
-	Call           *OutsideCall `json:"call,omitempty"`
-	Failure        string       `json:"failure,omitempty"`
-	CommittedAt    string       `json:"committed_at"`
-	Ask            *JobAsk      `json:"ask,omitempty"`
-	Image          string       `json:"image,omitempty"`
+	JobID          string        `json:"job_id"`
+	Seq            string        `json:"seq"`
+	At             Occurrence    `json:"at"`
+	State          string        `json:"state"`
+	Reason         string        `json:"reason,omitempty"`
+	Detail         string        `json:"detail,omitempty"`
+	Finding        *Finding      `json:"finding,omitempty"`
+	DecidedBy      string        `json:"decided_by,omitempty"`
+	DecidedByLabel string        `json:"decided_by_label,omitempty"`
+	DecisionNote   string        `json:"decision_note,omitempty"`
+	DeniedAt       *Occurrence   `json:"denied_at,omitempty"`
+	DeniedRunID    string        `json:"denied_run_id,omitempty"`
+	DetailCode     string        `json:"detail_code,omitempty"`
+	MissingValue   *MissingValue `json:"missing_value,omitempty"`
+	Call           *OutsideCall  `json:"call,omitempty"`
+	Failure        string        `json:"failure,omitempty"`
+	CommittedAt    string        `json:"committed_at"`
+	Ask            *JobAsk       `json:"ask,omitempty"`
+	Image          string        `json:"image,omitempty"`
 }
 type Obligation struct {
 	ObligationID string        `json:"obligation_id"`
@@ -2404,6 +2472,8 @@ type Obligation struct {
 	DeadlineMS   uint64        `json:"deadline_ms"`
 	Workflow     string        `json:"workflow,omitempty"`
 	Operation    string        `json:"operation,omitempty"`
+	Extension    string        `json:"extension,omitempty"`
+	Action       string        `json:"action,omitempty"`
 	TargetLabel  string        `json:"target_label,omitempty"`
 	TargetSensor *TargetSensor `json:"target_sensor,omitempty"`
 }
@@ -2533,6 +2603,7 @@ type RecentRun struct {
 	State     string `json:"state"`
 	CreatedMS uint64 `json:"created_ms"`
 	Reason    string `json:"reason,omitempty"`
+	NextTryMS uint64 `json:"next_try_ms,omitempty"`
 }
 type StartTrigger struct {
 	Kind     string   `json:"kind"`
@@ -2607,6 +2678,7 @@ type Health struct {
 	ConnectionProblems       *ConnectionProblems     `json:"connection_problems,omitempty"`
 	ExpiresAtMS              uint64                  `json:"expires_at_ms,omitempty"`
 	SandboxWaits             *SandboxWaits           `json:"sandbox_waits,omitempty"`
+	SandboxWaitingNow        *SandboxWaits           `json:"sandbox_waiting_now,omitempty"`
 	StartsWaitingForLimit    []StartsWaitingForLimit `json:"starts_waiting_for_limit,omitempty"`
 	RuleFaults               []RuleFault             `json:"rule_faults,omitempty"`
 }
@@ -2766,6 +2838,9 @@ type FleetActivation struct {
 	Standing           *StandingRelease    `json:"standing,omitempty"`
 	ConnectionProblems *ConnectionProblems `json:"connection_problems,omitempty"`
 	Renewed            *Renewed            `json:"renewed,omitempty"`
+	Description        string              `json:"description,omitempty"`
+	Tags               []string            `json:"tags,omitempty"`
+	TagsMore           bool                `json:"tags_more,omitempty"`
 }
 type FleetActivationPage struct {
 	Items  []FleetActivation `json:"items"`
@@ -2785,14 +2860,17 @@ type AttentionItem struct {
 	About          *RunAbout               `json:"about,omitempty"`
 	WaitingSinceMS uint64                  `json:"waiting_since_ms,omitempty"`
 	Reason         string                  `json:"reason,omitempty"`
+	DetailCode     string                  `json:"detail_code,omitempty"`
 	Limits         []StartsWaitingForLimit `json:"limits,omitempty"`
 	RuleFaults     []RuleFault             `json:"rule_faults,omitempty"`
 }
 type AttentionWaits struct {
-	Approval uint64 `json:"approval"`
-	Answer   uint64 `json:"answer"`
-	Signal   uint64 `json:"signal"`
-	Unknown  uint64 `json:"unknown,omitempty"`
+	Approval         uint64 `json:"approval"`
+	ApprovalOnCaller uint64 `json:"approval_on_caller"`
+	ApprovalOnOthers uint64 `json:"approval_on_others"`
+	Answer           uint64 `json:"answer"`
+	Signal           uint64 `json:"signal"`
+	Unknown          uint64 `json:"unknown,omitempty"`
 }
 type AttentionCounts struct {
 	OID               string          `json:"oid"`
@@ -2864,6 +2942,7 @@ type StopChangeCounts struct {
 	Runs          uint64 `json:"runs"`
 	HostsIsolated uint64 `json:"hosts_isolated"`
 	Changes       uint64 `json:"changes"`
+	Unclear       uint64 `json:"unclear"`
 	AtLeast       bool   `json:"at_least,omitempty"`
 	Ending        bool   `json:"ending,omitempty"`
 }
@@ -3226,6 +3305,12 @@ type PreviewRevocationRequest struct {
 	Cursor   string `json:"cursor,omitempty"`
 	Limit    uint64 `json:"limit,omitempty"`
 }
+type ListRecordUsesRequest struct {
+	Selector string `json:"selector"`
+	Value    string `json:"value"`
+	Cursor   string `json:"cursor,omitempty"`
+	Limit    uint64 `json:"limit,omitempty"`
+}
 type ListRevocationsRequest struct {
 	Selector string `json:"selector,omitempty"`
 	Value    string `json:"value,omitempty"`
@@ -3500,6 +3585,7 @@ type FleetActivationStatusRequest struct {
 	Oids          []string `json:"oids"`
 	Workflow      string   `json:"workflow,omitempty"`
 	PackageSHA256 string   `json:"package_sha256,omitempty"`
+	Tag           string   `json:"tag,omitempty"`
 	Cursor        string   `json:"cursor,omitempty"`
 	Health        bool     `json:"health,omitempty"`
 }

@@ -40,6 +40,9 @@ type WorkflowFleetRequest struct {
 	// each item. They need workflow.run.get in the org too. A client with
 	// ClientOptions.UID whose Permissions lack it is refused.
 	Health bool `json:"health,omitempty"`
+	// Tag keeps only workflows whose record has this tag. It looks at all of
+	// them, also those that an item leaves out.
+	Tag string `json:"tag,omitempty"`
 }
 
 // WorkflowFleetActivation is one org's policy status. State "unknown" with
@@ -120,6 +123,11 @@ type WorkflowFleetActivation struct {
 	// nil when there is none. State stays as it is. Show a code that you do not
 	// know as it is.
 	ConnectionProblems *wf.ConnectionProblems `json:"connection_problems,omitempty"`
+	// Description and Tags are those of the workflow record. There are at most 16
+	// Tags, and TagsMore says that the record has others.
+	Description string   `json:"description,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	TagsMore    bool     `json:"tags_more,omitempty"`
 }
 
 // WorkflowFleetReach says which orgs a list is about. It comes with the first
@@ -237,6 +245,9 @@ func (in WorkflowFleetRequest) valid() bool {
 		in.Limit < 0 || in.Limit > WorkflowFleetMaxLimit || len(in.OIDs) > WorkflowFleetMaxOIDs {
 		return false
 	}
+	if tag, err := json.Marshal(in.Tag); in.Tag != "" && (err != nil || wf.Validate("find_text", tag) != nil) {
+		return false
+	}
 	seen := make(map[string]bool, len(in.OIDs))
 	for _, oid := range in.OIDs {
 		if !ValidWorkflowOID(oid) || seen[oid] {
@@ -314,7 +325,8 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil {
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil ||
+				item.Description != "" || len(item.Tags) != 0 || item.TagsMore {
 				return false
 			}
 			continue

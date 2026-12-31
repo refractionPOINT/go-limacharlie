@@ -35,8 +35,9 @@ type WorkflowFleetNamedOrg struct {
 
 // The orders of WorkflowFleetAttention.
 const (
-	WorkflowFleetNewest    = "newest"
-	WorkflowFleetEndsFirst = "ends_first"
+	WorkflowFleetNewest      = "newest"
+	WorkflowFleetEndsFirst   = "ends_first"
+	WorkflowFleetLongestWait = "longest_wait"
 )
 
 // WorkflowFleetAttentionRequest selects the runs that need attention. Every
@@ -63,6 +64,8 @@ type WorkflowFleetAttentionRequest struct {
 	// WorkflowFleetEndsFirst for the wait that ends first, only with the kind
 	// waiting alone. When the wait of a run ends between two pages, the run can
 	// come again with the end of its next wait: the later row is the right one.
+	// WorkflowFleetLongestWait is for the run that has waited longest first, only
+	// with the kind waiting_for_sandbox alone. A run can come again there too.
 	Order string `json:"order,omitempty"`
 	// ByWorkflow lists one row for each org and workflow, its newest failed run,
 	// with the number of them in Runs, only with the kind failed alone.
@@ -523,10 +526,12 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 	if !workflowListValid(in.Kinds, len(workflowAttentionKinds), isKind) || !workflowListValid(in.CountKinds, len(workflowAttentionKinds), isKind) {
 		return nil, workflowRequestError("Kinds and CountKinds are failed, waiting, unclear, waiting_for_sandbox, start_limit and rule_fault, each at most once")
 	}
-	endsFirst := in.Order == WorkflowFleetEndsFirst
+	endsFirst, longest := in.Order == WorkflowFleetEndsFirst, in.Order == WorkflowFleetLongestWait
 	switch {
-	case in.Order != "" && in.Order != WorkflowFleetNewest && !endsFirst:
-		return nil, workflowRequestError("Order is WorkflowFleetNewest or WorkflowFleetEndsFirst")
+	case in.Order != "" && in.Order != WorkflowFleetNewest && !endsFirst && !longest:
+		return nil, workflowRequestError("Order is WorkflowFleetNewest, WorkflowFleetEndsFirst or WorkflowFleetLongestWait")
+	case longest && !slices.Equal(in.Kinds, []string{"waiting_for_sandbox"}):
+		return nil, workflowRequestError("WorkflowFleetLongestWait needs the kind waiting_for_sandbox alone")
 	case endsFirst && !slices.Equal(in.Kinds, []string{"waiting"}):
 		return nil, workflowRequestError("WorkflowFleetEndsFirst needs the kind waiting alone")
 	case in.ByWorkflow && !slices.Equal(in.Kinds, []string{"failed"}):
@@ -577,7 +582,7 @@ func (org *Organization) WorkflowFleetAttention(ctx context.Context, in Workflow
 				row.Kind == workflowAttentionStartLimit && len(row.Limits) == 0 || row.Kind == workflowAttentionRuleFault && len(row.RuleFaults) == 0 {
 				return false
 			}
-			if !slices.Contains(listed, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow || i > 0 && compareWorkflowAttention(p.Items[i-1], row, endsFirst) >= 0 {
+			if !slices.Contains(listed, row.Kind) || in.Workflow != "" && row.Workflow != in.Workflow || i > 0 && compareWorkflowAttention(p.Items[i-1], row, in.Order) >= 0 {
 				return false
 			}
 			oids = append(oids, row.OID)
@@ -606,12 +611,15 @@ func workflowAttentionPlace(row WorkflowFleetAttentionItem) string {
 	return row.RunID
 }
 
-// compareWorkflowAttention is the order of the rows: by kind, and the newest or
-// the wait that ends first.
-func compareWorkflowAttention(a, b WorkflowFleetAttentionItem, endsFirst bool) int {
+// compareWorkflowAttention is the order of the rows: by kind, and the newest, the
+// wait that ends first or the longest one.
+func compareWorkflowAttention(a, b WorkflowFleetAttentionItem, order string) int {
 	when := cmp.Compare(b.AtMS, a.AtMS)
-	if endsFirst {
+	switch order {
+	case WorkflowFleetEndsFirst:
 		when = cmp.Compare(a.ExpiresAtMS, b.ExpiresAtMS)
+	case WorkflowFleetLongestWait:
+		when = cmp.Compare(a.AtMS, b.AtMS)
 	}
 	return cmp.Or(cmp.Compare(slices.Index(workflowAttentionKinds, a.Kind), slices.Index(workflowAttentionKinds, b.Kind)),
 		when, cmp.Compare(a.OID, b.OID), cmp.Compare(workflowAttentionPlace(a), workflowAttentionPlace(b)))
