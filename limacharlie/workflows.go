@@ -247,6 +247,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 				e.Code = "unprocessable"
 			}
 			e.Reason, e.Field, e.Message, e.UnknownFields = x.ReasonCode, x.Field, message, unknown
+			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
 			e.Retryable, e.RetryAfterMS = x.Retryable, x.RetryAfterMS
 		}
 	}

@@ -100,16 +100,19 @@ func TestWorkflowListRecordUses(t *testing.T) {
 }
 
 func TestWorkflowErrorDetails(t *testing.T) {
-	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
-		return workflowResponse(422, Dict{
-			"error_code": "unprocessable", "reason_code": "GRANT_EXCEEDED", "detail_code": "connection_not_granted",
-			"field": "shared_connections.crm", "remedy": "save_policy", "retryable": false,
+	// Also with a code that only a later service has.
+	for _, code := range []string{"unprocessable", "a_later_code"} {
+		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) {
+			return workflowResponse(422, Dict{
+				"error_code": code, "reason_code": "GRANT_EXCEEDED", "detail_code": "connection_not_granted",
+				"field": "shared_connections.crm", "remedy": "save_policy", "retryable": false,
+			})
 		})
-	})
-	_, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
-	var e *WorkflowError
-	require.ErrorAs(t, err, &e)
-	require.Equal(t, []string{"GRANT_EXCEEDED", "connection_not_granted", "save_policy", ""}, []string{e.Reason, e.DetailCode, e.Remedy, e.CannotDecide})
+		_, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
+		var e *WorkflowError
+		require.ErrorAs(t, err, &e)
+		require.Equal(t, []string{"GRANT_EXCEEDED", "connection_not_granted", "save_policy", ""}, []string{e.Reason, e.DetailCode, e.Remedy, e.CannotDecide}, code)
+	}
 }
 
 func TestWorkflowListRevocations(t *testing.T) {

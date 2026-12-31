@@ -19,6 +19,8 @@ These need the workflow service after the next one.
 - `AnswerField.Members` are the pointers below an open value that an answer must have.
 - `WorkflowFleetRequest.Tag` keeps the workflows with a tag, and an item has the `Description` and the `Tags` of the workflow. `WorkflowFleetLongestWait` puts the run that has waited longest for a sandbox first.
 - `WorkflowError` has `DetailCode`, `Remedy` and `CannotDecide`.
+- **Breaking:** the fleet lists need that service in every region: an organization in a region with an earlier one makes the page an `invalid_response`, because `AttentionWaits.ApprovalOnCaller`, `ApprovalOnOthers` and `StopChangeCounts.Unclear` are always there now.
+- **Breaking:** `ReportLostStartsRequest` has no `Reason` any more.
 
 ### Workflows: starts of rules that lack an input
 

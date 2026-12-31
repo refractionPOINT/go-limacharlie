@@ -124,7 +124,8 @@ type WorkflowFleetActivation struct {
 	// know as it is.
 	ConnectionProblems *wf.ConnectionProblems `json:"connection_problems,omitempty"`
 	// Description and Tags are those of the workflow record. There are at most 16
-	// Tags, and TagsMore says that the record has others.
+	// Tags, and TagsMore says that the record has others. People wrote them:
+	// escape them before you print them to a terminal.
 	Description string   `json:"description,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	TagsMore    bool     `json:"tags_more,omitempty"`
@@ -340,7 +341,10 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
 			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") || item.Renewed != nil && !workflowFleetModel(item.Renewed, "Renewed") ||
-			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") {
+			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") ||
+			!workflowFleetModel(wf.FleetActivation{
+				OID: item.OID, Workflow: item.Workflow, State: "ready", Description: item.Description, Tags: item.Tags, TagsMore: item.TagsMore,
+			}, "FleetActivation") || slices.Contains(item.Tags, "") {
 			return false
 		}
 	}

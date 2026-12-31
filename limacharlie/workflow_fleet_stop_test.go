@@ -115,8 +115,9 @@ func TestWorkflowFleetAttention(t *testing.T) {
 		"kind": {Kinds: []string{"slow"}}, "kind twice": {Kinds: []string{"failed", "failed"}}, "workflow": {Workflow: "A"},
 		"limit": {Limit: 501}, "org": {OIDs: []string{"x"}}, "cursor": {Cursor: "a b"}, "time": {SinceMS: 1 << 60},
 		"order": {Order: "oldest"}, "order of all": {Order: WorkflowFleetEndsFirst}, "counted": {CountKinds: []string{"slow"}},
-		"order of two": {Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting", "failed"}},
-		"by workflow":  {ByWorkflow: true, Kinds: []string{"waiting"}},
+		"order of two":   {Order: WorkflowFleetEndsFirst, Kinds: []string{"waiting", "failed"}},
+		"longest of all": {Order: WorkflowFleetLongestWait}, "longest of others": {Order: WorkflowFleetLongestWait, Kinds: []string{"waiting"}},
+		"by workflow": {ByWorkflow: true, Kinds: []string{"waiting"}},
 	} {
 		_, err := g.org(t).WorkflowFleetAttention(t.Context(), in)
 		require.ErrorIs(t, err, ErrWorkflowRequest, name)
@@ -794,14 +795,22 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, page, *got)
 	require.Equal(t, []Dict{{"health": true, "tag": "tier-1"}}, g.sent)
+	for _, tag := range []string{strings.Repeat("x", 1000), "a\x00b"} {
+		_, err = g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Tag: tag})
+		require.ErrorIs(t, err, ErrWorkflowRequest)
+	}
+	require.Len(t, g.sent, 1)
 
 	stopped, uncounted, uncoded := item, item, item
 	stopped.Stop = &wf.Stop{StopID: "x"}
 	uncounted.ConnectionProblems = &wf.ConnectionProblems{Code: "token_refused"}
 	uncoded.ConnectionProblems = &wf.ConnectionProblems{Count: 1, Code: "No code"}
 	unread := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", ConnectionProblems: item.ConnectionProblems}
+	many, empty, long := item, item, item
+	many.Tags, empty.Tags = strings.Split(strings.Repeat("x,", 16)+"x", ","), []string{"soc", ""}
+	long.Description = strings.Repeat("x", 1025)
 	tagged := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", Tags: item.Tags}
-	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged} {
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long} {
 		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}
