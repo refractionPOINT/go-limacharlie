@@ -361,37 +361,22 @@ type Operation struct {
 	Timeout  bool     `json:"timeout"`
 }
 type AdapterOperation struct {
-	Adapter      string   `json:"adapter"`
-	Version      string   `json:"version"`
-	Kind         string   `json:"kind"`
-	Inputs       string   `json:"inputs"`
-	Outputs      string   `json:"outputs"`
-	Approval     bool     `json:"approval"`
-	Receipt      string   `json:"receipt"`
-	Lookup       string   `json:"lookup,omitempty"`
-	Confirmation string   `json:"confirmation,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	Permissions  []string `json:"permissions,omitempty"`
-	ApprovalArgs []string `json:"approval_args,omitempty"`
-	Refusals     []string `json:"refusals,omitempty"`
-	Extension    string   `json:"extension,omitempty"`
-}
-type EntityInput struct {
-	Type  string `json:"type"`
-	Value string `json:"value"`
-}
-type EntityResult struct {
-	Input            EntityInput `json:"input"`
-	IndexReady       bool        `json:"index_ready"`
-	MatchCount       uint64      `json:"match_count"`
-	PossibleCount    uint64      `json:"possible_count"`
-	Ambiguous        bool        `json:"ambiguous"`
-	EntityID         string      `json:"entity_id"`
-	Confidence       string      `json:"confidence"`
-	Approximate      bool        `json:"approximate"`
-	SourceCount      uint64      `json:"source_count"`
-	StaleSourceCount uint64      `json:"stale_source_count"`
-	ObservedAtMS     uint64      `json:"observed_at_ms"`
+	Adapter             string            `json:"adapter"`
+	Version             string            `json:"version"`
+	Kind                string            `json:"kind"`
+	Inputs              string            `json:"inputs"`
+	Outputs             string            `json:"outputs"`
+	Approval            bool              `json:"approval"`
+	Receipt             string            `json:"receipt"`
+	Lookup              string            `json:"lookup,omitempty"`
+	Confirmation        string            `json:"confirmation,omitempty"`
+	Description         string            `json:"description,omitempty"`
+	Permissions         []string          `json:"permissions,omitempty"`
+	ApprovalArgs        []string          `json:"approval_args,omitempty"`
+	Refusals            []string          `json:"refusals,omitempty"`
+	Extension           string            `json:"extension,omitempty"`
+	Limits              map[string]uint64 `json:"limits,omitempty"`
+	OptionalPermissions map[string]string `json:"optional_permissions,omitempty"`
 }
 type TicketLink struct {
 	CaseNumber   uint64 `json:"case_number"`
@@ -648,6 +633,181 @@ type Detection struct {
 	Detect        Object `json:"detect,omitempty"`
 	DetectOmitted string `json:"detect_omitted,omitempty"`
 }
+type EntityResolveInput struct {
+	Value string `json:"value"`
+	Type  string `json:"type,omitempty"`
+	AtMS  uint64 `json:"at_ms,omitempty"`
+}
+type EntityCandidate struct {
+	EntityID    string `json:"entity_id"`
+	Kind        string `json:"kind"`
+	Confidence  string `json:"confidence"`
+	ViaType     string `json:"via_type"`
+	Approximate bool   `json:"approximate"`
+	Name        string `json:"name,omitempty"`
+}
+type EntityFreshness struct {
+	Source        string `json:"source"`
+	LastSuccessMS uint64 `json:"last_success_ms,omitempty"`
+	Stale         bool   `json:"stale"`
+}
+type EntityResolved struct {
+	Outcome        string            `json:"outcome"`
+	EntityID       string            `json:"entity_id,omitempty"`
+	Kind           string            `json:"kind,omitempty"`
+	Confidence     string            `json:"confidence,omitempty"`
+	Approximate    *bool             `json:"approximate,omitempty"`
+	Candidates     []EntityCandidate `json:"candidates"`
+	ConfirmedCount uint64            `json:"confirmed_count"`
+	PossibleCount  uint64            `json:"possible_count"`
+	LogonsStatus   string            `json:"logons_status"`
+	HiddenByScope  bool              `json:"hidden_by_scope,omitempty"`
+	ObservedAtMS   uint64            `json:"observed_at_ms"`
+	Freshness      []EntityFreshness `json:"freshness"`
+}
+type EntityGetInput struct {
+	EntityID  string `json:"entity_id"`
+	LogonDays uint64 `json:"logon_days,omitempty"`
+}
+type EntityIdentifier struct {
+	Type       string `json:"type"`
+	Value      string `json:"value"`
+	Confidence string `json:"confidence"`
+	LastSeenMS uint64 `json:"last_seen_ms,omitempty"`
+}
+type EntityRelated struct {
+	Rel        string `json:"rel"`
+	Direction  string `json:"direction"`
+	EntityID   string `json:"entity_id"`
+	Kind       string `json:"kind"`
+	Confidence string `json:"confidence"`
+	Name       string `json:"name,omitempty"`
+}
+type EntityLogon struct {
+	Rel        string `json:"rel"`
+	Sid        string `json:"sid"`
+	Hostname   string `json:"hostname,omitempty"`
+	Account    string `json:"account"`
+	FirstMS    uint64 `json:"first_ms"`
+	LastMS     uint64 `json:"last_ms"`
+	Confidence string `json:"confidence"`
+	EntityID   string `json:"entity_id,omitempty"`
+}
+type EntityCloud struct {
+	Urn          string  `json:"urn"`
+	Type         string  `json:"type"`
+	Exposed      *bool   `json:"exposed,omitempty"`
+	OpenFindings *uint64 `json:"open_findings,omitempty"`
+}
+type EntityDirectory struct {
+	Source       string   `json:"source"`
+	Status       string   `json:"status,omitempty"`
+	Mfa          string   `json:"mfa"`
+	AdminRoles   []string `json:"admin_roles"`
+	JobTitle     string   `json:"job_title,omitempty"`
+	Department   string   `json:"department,omitempty"`
+	ManagerEmail string   `json:"manager_email,omitempty"`
+}
+type EntityLeftOut struct {
+	Emails      uint64 `json:"emails,omitempty"`
+	SensorIds   uint64 `json:"sensor_ids,omitempty"`
+	Identifiers uint64 `json:"identifiers,omitempty"`
+	Related     uint64 `json:"related,omitempty"`
+	Logons      uint64 `json:"logons,omitempty"`
+	Cloud       uint64 `json:"cloud,omitempty"`
+	Directory   uint64 `json:"directory,omitempty"`
+	AdminRoles  uint64 `json:"admin_roles,omitempty"`
+}
+type EntityCard struct {
+	Outcome       string              `json:"outcome"`
+	EntityID      string              `json:"entity_id,omitempty"`
+	Kind          string              `json:"kind,omitempty"`
+	Merged        bool                `json:"merged,omitempty"`
+	Name          string              `json:"name,omitempty"`
+	External      *bool               `json:"external,omitempty"`
+	Platform      string              `json:"platform,omitempty"`
+	Emails        *[]string           `json:"emails,omitempty"`
+	SensorIds     *[]string           `json:"sensor_ids,omitempty"`
+	Identifiers   *[]EntityIdentifier `json:"identifiers,omitempty"`
+	Related       *[]EntityRelated    `json:"related,omitempty"`
+	Logons        *[]EntityLogon      `json:"logons,omitempty"`
+	LogonsStatus  string              `json:"logons_status"`
+	Cloud         *[]EntityCloud      `json:"cloud,omitempty"`
+	Directory     *[]EntityDirectory  `json:"directory,omitempty"`
+	LeftOut       *EntityLeftOut      `json:"left_out,omitempty"`
+	HiddenByScope bool                `json:"hidden_by_scope,omitempty"`
+	ObservedAtMS  uint64              `json:"observed_at_ms"`
+	Freshness     []EntityFreshness   `json:"freshness"`
+}
+type EntityActivityInput struct {
+	EntityID string   `json:"entity_id"`
+	Sources  []string `json:"sources,omitempty"`
+	SinceMS  uint64   `json:"since_ms,omitempty"`
+	UntilMS  uint64   `json:"until_ms,omitempty"`
+}
+type EntityMail struct {
+	MsgUuid     string `json:"msg_uuid"`
+	Verdict     string `json:"verdict"`
+	Disposition string `json:"disposition,omitempty"`
+	Direction   string `json:"direction,omitempty"`
+	TsMS        uint64 `json:"ts_ms"`
+}
+type EntityDetection struct {
+	DetectionID string `json:"detection_id"`
+	Cat         string `json:"cat"`
+	Sid         string `json:"sid"`
+	Hostname    string `json:"hostname,omitempty"`
+	Priority    uint64 `json:"priority"`
+	TsMS        uint64 `json:"ts_ms"`
+}
+type EntitySensor struct {
+	Sid      string `json:"sid"`
+	Hostname string `json:"hostname,omitempty"`
+	Platform string `json:"platform"`
+	Online   *bool  `json:"online,omitempty"`
+}
+type EntityFinding struct {
+	FindingID      string `json:"finding_id"`
+	Severity       string `json:"severity"`
+	Title          string `json:"title"`
+	ResourceUrn    string `json:"resource_urn"`
+	KnownExploited bool   `json:"known_exploited,omitempty"`
+}
+type EntityMails struct {
+	Status string        `json:"status"`
+	Items  *[]EntityMail `json:"items,omitempty"`
+	More   bool          `json:"more"`
+}
+type EntityDetections struct {
+	Status string             `json:"status"`
+	Items  *[]EntityDetection `json:"items,omitempty"`
+	More   bool               `json:"more"`
+}
+type EntitySensors struct {
+	Status string          `json:"status"`
+	Items  *[]EntitySensor `json:"items,omitempty"`
+	More   bool            `json:"more"`
+}
+type EntityFindings struct {
+	Status string           `json:"status"`
+	Items  *[]EntityFinding `json:"items,omitempty"`
+	More   bool             `json:"more"`
+}
+type EntityActivity struct {
+	Outcome       string            `json:"outcome"`
+	EntityID      string            `json:"entity_id,omitempty"`
+	Merged        bool              `json:"merged,omitempty"`
+	SinceMS       *uint64           `json:"since_ms,omitempty"`
+	UntilMS       *uint64           `json:"until_ms,omitempty"`
+	Complete      bool              `json:"complete"`
+	HiddenByScope bool              `json:"hidden_by_scope,omitempty"`
+	LogonsStatus  string            `json:"logons_status"`
+	Email         *EntityMails      `json:"email,omitempty"`
+	Detections    *EntityDetections `json:"detections,omitempty"`
+	Sensors       *EntitySensors    `json:"sensors,omitempty"`
+	Findings      *EntityFindings   `json:"findings,omitempty"`
+	ObservedAtMS  uint64            `json:"observed_at_ms"`
+}
 type CaseDetection struct {
 	DetectionID string `json:"detection_id"`
 	Cat         string `json:"cat"`
@@ -774,6 +934,33 @@ type IocPrevalence struct {
 	Hosts17D    uint64 `json:"hosts_1_7d"`
 	Hosts730D   uint64 `json:"hosts_7_30d"`
 	Hosts30365D uint64 `json:"hosts_30_365d"`
+}
+type IpLocateInput struct {
+	Ips    []string `json:"ips"`
+	Fields []string `json:"fields,omitempty"`
+}
+type IpLocation struct {
+	Ip            string   `json:"ip,omitempty"`
+	Scope         string   `json:"scope,omitempty"`
+	CountryCode   string   `json:"country_code,omitempty"`
+	Country       string   `json:"country,omitempty"`
+	ContinentCode string   `json:"continent_code,omitempty"`
+	IsEu          *bool    `json:"is_eu,omitempty"`
+	Region        string   `json:"region,omitempty"`
+	City          string   `json:"city,omitempty"`
+	Latitude      *float64 `json:"latitude,omitempty"`
+	Longitude     *float64 `json:"longitude,omitempty"`
+	Asn           uint64   `json:"asn,omitempty"`
+	AsOrg         string   `json:"as_org,omitempty"`
+}
+type IpCredit struct {
+	Text string `json:"text"`
+	URL  string `json:"url"`
+}
+type IpLocateResult struct {
+	Results     []IpLocation `json:"results"`
+	DataVersion string       `json:"data_version"`
+	Attribution IpCredit     `json:"attribution"`
 }
 type NotifyInput struct {
 	Channel string `json:"channel"`

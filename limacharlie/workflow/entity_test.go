@@ -1,51 +1,67 @@
 package workflow
 
-import "testing"
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
 
-func TestEntityReadOutcomes(t *testing.T) {
-	input := EntityInput{Type: "hostname", Value: "desk"}
-	for _, v := range []EntityResult{
-		{Input: input, IndexReady: true, MatchCount: 1, EntityID: "eh_abc234", Confidence: "direct", ObservedAtMS: 1700000000000},
-		{Input: input, IndexReady: true, MatchCount: 1, EntityID: "eh_abc234", Confidence: "corroborated", Approximate: true, ObservedAtMS: 1700000000000},
-		{Input: input, IndexReady: true, MatchCount: 2, Ambiguous: true, Confidence: "none", ObservedAtMS: 1700000000000},
-	} {
-		b, err := Canonical(v)
-		if err != nil {
-			t.Fatal(err)
+// The optional permissions of an operation are offered when somebody builds a policy, with
+// the text that says what is missing without each.
+func TestOptionalPermissions(t *testing.T) {
+	some := 0
+	for name, op := range DefaultCatalog().Operations {
+		if op.OptionalPermissions != nil && len(op.OptionalPermissions) == 0 {
+			t.Error(name, "has an empty list, which is no list")
 		}
-		if got, err := Decode[EntityResult](b); err != nil || got != v {
-			t.Fatalf("round trip %#v: %v", v, err)
+		for permission, without := range op.OptionalPermissions {
+			some++
+			if slices.Contains(op.Permissions, permission) {
+				t.Errorf("%s needs %s, and works without it", name, permission)
+			}
+			if !strings.HasPrefix(without, "Without it") || len(without) > 200 || strings.ContainsAny(without, "\r\n") {
+				t.Errorf("%s: %s: %q", name, permission, without)
+			}
 		}
 	}
-	input.Value = "host\n"
-	b, err := Canonical(input)
-	if err != nil || Validate("EntityInput", b) == nil {
-		t.Fatal("control character accepted", err)
+	if some == 0 {
+		t.Error("no operation has any")
 	}
 }
 
-func TestEntityResultConsistency(t *testing.T) {
-	complete := EntityResult{Input: EntityInput{Type: "hostname", Value: "host"}, IndexReady: true, MatchCount: 1, EntityID: "eh_real", Confidence: "direct", ObservedAtMS: 1}
-	for _, alter := range []func(*EntityResult){
-		func(v *EntityResult) { v.Ambiguous = true },
-		func(v *EntityResult) { v.StaleSourceCount = 1 },
-		func(v *EntityResult) { v.Confidence = "none" },
-		func(v *EntityResult) { v.EntityID = "" },
-		func(v *EntityResult) { v.IndexReady = false },
-		func(v *EntityResult) { v.MatchCount = 2; v.Ambiguous = true },
-		func(v *EntityResult) { v.MatchCount = 0; v.EntityID = ""; v.Confidence = "none"; v.Approximate = true },
-	} {
-		v := complete
-		alter(&v)
-		b, err := Canonical(v)
-		if err != nil {
-			t.Fatal(err)
+// The ID of an entity and text from outside are found by the names of their definitions.
+func TestEntityMarks(t *testing.T) {
+	var s struct {
+		Defs map[string]struct {
+			Properties map[string]json.RawMessage
+		} `json:"$defs"`
+	}
+	mustJSON(schema, &s)
+	outside := map[string]string{"EntityCandidate.name": "outside_name", "EntityCard.name": "outside_name", "EntityRelated.name": "outside_name",
+		"EntityIdentifier.value": "outside_identifier", "EntityLogon.account": "outside_account", "EntityLogon.hostname": "outside_hostname",
+		"EntityDetection.hostname": "outside_hostname", "EntitySensor.hostname": "outside_hostname"}
+	found := 0
+	for name, d := range s.Defs {
+		if !strings.HasPrefix(name, "Entity") {
+			continue
 		}
-		if Validate("EntityResult", b) == nil {
-			t.Fatalf("inconsistent result accepted %+v", v)
+		for member, raw := range d.Properties {
+			at, want := name+"."+member, ""
+			if member == "entity_id" {
+				want = "entity_id"
+			} else {
+				want = outside[at]
+			}
+			if want != "" {
+				found++
+				if got := string(raw); strings.Join(strings.Fields(got), "") != `{"$ref":"#/$defs/`+want+`"}` {
+					t.Errorf("%s: %s, want a reference to %s", at, got, want)
+				}
+			}
 		}
-		if _, e := Decode[EntityResult](b); e == nil {
-			t.Fatalf("inconsistent result decoded %+v", v)
-		}
+	}
+	if found < len(outside)+8 {
+		t.Error("only", found, "marks")
 	}
 }
