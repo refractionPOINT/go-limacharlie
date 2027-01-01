@@ -2149,6 +2149,8 @@ type Receipt struct {
 	Operation         string   `json:"operation,omitempty"`
 	ContentRestricted bool     `json:"content_restricted,omitempty"`
 	AnswerMissing     []string `json:"answer_missing,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	NotBeforeMS       uint64   `json:"not_before_ms,omitempty"`
 }
 type PendingApproval struct {
 	ApprovalID      string        `json:"approval_id"`
@@ -2645,6 +2647,7 @@ type StartsWaitingForLimit struct {
 	ExpiredLastHour uint64 `json:"expired_last_hour,omitempty"`
 	SinceMS         uint64 `json:"since_ms,omitempty"`
 	Sources         uint64 `json:"sources,omitempty"`
+	Scope           string `json:"scope,omitempty"`
 }
 type RuleFault struct {
 	Reason   string   `json:"reason"`
@@ -2657,6 +2660,7 @@ type Health struct {
 	Workflow                 string                  `json:"workflow"`
 	Active                   string                  `json:"active"`
 	Waiting                  string                  `json:"waiting"`
+	NeedsResolution          *uint64                 `json:"needs_resolution,omitempty"`
 	PendingKeys              string                  `json:"pending_keys"`
 	QueuedEvents             string                  `json:"queued_events"`
 	OldestPendingMS          uint64                  `json:"oldest_pending_ms,omitempty"`
