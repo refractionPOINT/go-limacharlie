@@ -8,6 +8,20 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: what holds every alert that waits to start a run
+
+These need a later workflow service than the other Workflows sections here.
+
+- `Limit` of `StartsWaitingForLimit`, in `Health.StartsWaitingForLimit` and `AttentionItem.Limits`, has five new values: `start_pace` (the organization asks for more starts than its part of the region), `max_active`, `queue_full`, `run_budget` and `platform_delay` (a fault or a delay of the service). With the last four `Waiting` is 0: they are only about alerts that were lost. Both lists have up to 10 entries.
+- `Scope` of such an entry, for `max_starts_per_hour` and `run_budget`, says whether the limit is that of the `workflow` or that of the `organization`. One list can have both.
+- `ExpiredLastHour` counts every alert that was lost: it waited too long, the last try to start its run failed, or a limit refused it at once.
+- `Health.NeedsResolution` is how many runs have an action of which nobody knows whether it was done, also those that ended, up to 1,000. They are in neither `Active` nor `Waiting`.
+- `Run.Reason` is `start_pace` while an accepted run waits for the part of its organization. It was accepted at `CreatedMS` and begins at `NotBeforeMS`. `delayed` stays for the delay that the caller asked for. `Receipt` of a start has both too, as `Reason` and `NotBeforeMS`.
+- `ActiveRuns` of a revocation preview and of the uses of a record now counts the runs that wait for somebody to say what became of an action too, unless they have ended.
+- `StaleReference` of `WorkflowError` is the record that `Remedy` is about, by its own kind and name.
+- When a connection or its Secret was changed, replaced, turned off or deleted after the run began, a step that uses it cannot go on, and the reason is `CONNECTION_CHANGED`. An approval that waits for such a step can only be denied. `WaitsFor` of an `AttentionItem` has `approval` when nobody can tell whether the caller may decide it.
+- A step that the service is too slow to send tries again for 10 minutes, and no longer for 60 seconds.
+
 ### New permissions: `endpoint_control_policy` and `endpoint_control_rule` hives
 
 - `KnownHives` and `SyncAll()` now include `endpoint_control_policy` and `endpoint_control_rule`, the record types of Endpoint Control. Reading them needs `app_control.get`. Writing and removing them needs `app_control.set`, and the writer must be able to read each Lookup that a rule names. These are the permissions that `app_control_policy` and `app_control_rule` need, so a key that syncs those needs nothing new. A full sync with a key without `app_control.get` fails unless `SkipUnauthorizedHives` is set.

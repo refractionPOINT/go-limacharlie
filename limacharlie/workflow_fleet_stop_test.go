@@ -241,7 +241,7 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	_, _, err = ask(WorkflowFleetAttentionRequest{}, testAttentionPage(true, "", testAttention("waiting_for_sandbox", 1, 20)))
 	require.Equal(t, "invalid_response", WorkflowErrorCode(err), "a kind that nobody asked for")
 
-	// Workflows whose alerts wait for an hourly limit have no run. Their order is by the hash of the name.
+	// Workflows whose alerts wait to start a run have none. Their order is by the hash of the name.
 	over := func(n int, workflow string) WorkflowFleetAttentionItem {
 		return WorkflowFleetAttentionItem{Name: "Tenant", AttentionItem: wf.AttentionItem{
 			OID: workflowTestOID(n), Kind: "start_limit", Workflow: workflow, AtMS: 10,

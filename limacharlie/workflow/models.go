@@ -1308,18 +1308,19 @@ type MissingRecord struct {
 	Name string `json:"name"`
 }
 type Error struct {
-	ErrorCode          string         `json:"error_code"`
-	ReasonCode         string         `json:"reason_code,omitempty"`
-	DetailCode         string         `json:"detail_code,omitempty"`
-	Field              string         `json:"field,omitempty"`
-	Message            string         `json:"message,omitempty"`
-	Retryable          bool           `json:"retryable"`
-	RetryAfterMS       uint64         `json:"retry_after_ms,omitempty"`
-	Record             *MissingRecord `json:"record,omitempty"`
-	Remedy             string         `json:"remedy,omitempty"`
-	VersionBecause     string         `json:"version_because,omitempty"`
-	VersionExpiredAtMS uint64         `json:"version_expired_at_ms,omitempty"`
-	CannotDecide       string         `json:"cannot_decide,omitempty"`
+	ErrorCode          string          `json:"error_code"`
+	ReasonCode         string          `json:"reason_code,omitempty"`
+	DetailCode         string          `json:"detail_code,omitempty"`
+	Field              string          `json:"field,omitempty"`
+	Message            string          `json:"message,omitempty"`
+	Retryable          bool            `json:"retryable"`
+	RetryAfterMS       uint64          `json:"retry_after_ms,omitempty"`
+	Record             *MissingRecord  `json:"record,omitempty"`
+	Remedy             string          `json:"remedy,omitempty"`
+	StaleReference     *StaleReference `json:"stale_reference,omitempty"`
+	VersionBecause     string          `json:"version_because,omitempty"`
+	VersionExpiredAtMS uint64          `json:"version_expired_at_ms,omitempty"`
+	CannotDecide       string          `json:"cannot_decide,omitempty"`
 }
 type Success struct {
 	OID       string          `json:"oid"`
@@ -2149,6 +2150,8 @@ type Receipt struct {
 	Operation         string   `json:"operation,omitempty"`
 	ContentRestricted bool     `json:"content_restricted,omitempty"`
 	AnswerMissing     []string `json:"answer_missing,omitempty"`
+	Reason            string   `json:"reason,omitempty"`
+	NotBeforeMS       uint64   `json:"not_before_ms,omitempty"`
 }
 type PendingApproval struct {
 	ApprovalID      string        `json:"approval_id"`
@@ -2645,6 +2648,7 @@ type StartsWaitingForLimit struct {
 	ExpiredLastHour uint64 `json:"expired_last_hour,omitempty"`
 	SinceMS         uint64 `json:"since_ms,omitempty"`
 	Sources         uint64 `json:"sources,omitempty"`
+	Scope           string `json:"scope,omitempty"`
 }
 type RuleFault struct {
 	Reason   string   `json:"reason"`
@@ -2657,6 +2661,7 @@ type Health struct {
 	Workflow                 string                  `json:"workflow"`
 	Active                   string                  `json:"active"`
 	Waiting                  string                  `json:"waiting"`
+	NeedsResolution          *uint64                 `json:"needs_resolution,omitempty"`
 	PendingKeys              string                  `json:"pending_keys"`
 	QueuedEvents             string                  `json:"queued_events"`
 	OldestPendingMS          uint64                  `json:"oldest_pending_ms,omitempty"`

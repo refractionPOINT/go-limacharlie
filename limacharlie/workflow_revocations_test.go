@@ -106,12 +106,14 @@ func TestWorkflowErrorDetails(t *testing.T) {
 			return workflowResponse(422, Dict{
 				"error_code": code, "reason_code": "GRANT_EXCEEDED", "detail_code": "connection_not_granted",
 				"field": "shared_connections.crm", "remedy": "save_policy", "retryable": false,
+				"stale_reference": Dict{"kind": "connection", "name": "crm"},
 			})
 		})
 		_, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "triage"})
 		var e *WorkflowError
 		require.ErrorAs(t, err, &e)
 		require.Equal(t, []string{"GRANT_EXCEEDED", "connection_not_granted", "save_policy", ""}, []string{e.Reason, e.DetailCode, e.Remedy, e.CannotDecide}, code)
+		require.Equal(t, &wf.StaleReference{Kind: "connection", Name: "crm"}, e.StaleReference, code)
 	}
 }
 
