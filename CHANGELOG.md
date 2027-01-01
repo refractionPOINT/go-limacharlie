@@ -18,7 +18,7 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 These need the next workflow service.
 
-- **Breaking:** `Run.WaitsFor` is a pointer to a list, and is there for each run in the state `waiting` or `needs_resolution`. An empty list means that the run waits for no person, and nil that the service could not tell. `AttentionItem` has `WaitsFor`, `Deciders` and `DecidersMore`.
+- **Breaking:** `Run.WaitsFor` is a pointer to a list, and is there for each run that has not ended. An empty list means that the run waits for no person. Nil means that the service could not tell, or that the caller may not see the content of the run (`ContentWithheld`). `AttentionItem` has `WaitsFor`, `Deciders` and `DecidersMore`.
 - **Breaking:** `FailedStep` of `Run` and `BlockingChild` is now `FailedAt`, with the `StepID` and the `Use` of the step. `HandledFailures` has the `Use` too.
 - **Breaking:** `TargetsWithheld` of `RunChange` and `HeldAction` is a text: `permission` (the caller lacks `workflow.approve`) or `restricted_run` (an access tag restricts the run).
 - **Breaking:** `EarlierVersion` of `RecordUse` is now `UnusableBecause`: `changed`, `recreated` or `secret_gone`.
