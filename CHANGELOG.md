@@ -8,6 +8,12 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### New permissions: `endpoint_control_policy` and `endpoint_control_rule` hives
+
+- `KnownHives` and `SyncAll()` now include `endpoint_control_policy` and `endpoint_control_rule`, the record types of Endpoint Control. Reading them needs `app_control.get`. Writing and removing them needs `app_control.set`, and the writer must be able to read each Lookup that a rule names. These are the permissions that `app_control_policy` and `app_control_rule` need, so a key that syncs those needs nothing new. A full sync with a key without `app_control.get` fails unless `SkipUnauthorizedHives` is set.
+- `app_control_policy` and `app_control_rule` stay in the sync until the API no longer has them. From then on a fetch skips them (reason `unknown_hive`).
+- A region that does not have the new types yet skips them in a fetch in the same way.
+
 ### Workflows: what uses a connection or a table, and more of what waits for a person
 
 These need the workflow service after the next one.
