@@ -782,7 +782,7 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	item := testFleetItem(workflowTestOID(1), "contain", "revoked")
 	item.Stop = &wf.Stop{StopID: testStopID, Scope: "workflow", By: "user:a", Reason: "wrong hosts", AtMS: 5}
 	item.LastRunMS, item.LastState, item.OpenAlerts = 7, "failed", &none
-	item.DayCountedSinceMS, item.StartsLastDay, item.FailuresLastDay = 3, &item.LastRunMS, &none
+	item.DayCountedSinceMS, item.StartsLastDay, item.FailuresLastDay, item.LastDayAtLeast = 3, &item.LastRunMS, &none, true
 	item.Description, item.Tags, item.TagsMore = "Contains a host", []string{"soc", "tier-1"}, true
 	// A code that this version does not know is passed on.
 	item.ConnectionProblems = &wf.ConnectionProblems{Count: 2, Code: "a_later_code"}
@@ -817,9 +817,10 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	tagged := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", Tags: item.Tags}
 	counted := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", StartsLastDay: &none}
 	since := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", LiveSinceMS: 5}
+	atLeast := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", LastDayAtLeast: true}
 	because := version
 	because.VersionBecause = "No code"
-	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long, counted, since, because} {
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long, counted, since, atLeast, because} {
 		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}

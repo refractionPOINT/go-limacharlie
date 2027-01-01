@@ -129,10 +129,12 @@ type WorkflowFleetActivation struct {
 	HealthWithheld bool    `json:"health_withheld,omitempty"`
 	// StartsLastDay and FailuresLastDay count from DayCountedSinceMS on: this
 	// clock hour (UTC) and the 23 before it. They come with Health, and are nil
-	// when nobody counted, which is not 0.
+	// when nobody counted, which is not 0. With LastDayAtLeast there may be more
+	// of both, also of a 0: WorkflowGetHealth has the exact numbers.
 	DayCountedSinceMS uint64  `json:"day_counted_since_ms,omitempty"`
 	StartsLastDay     *uint64 `json:"starts_last_day,omitempty"`
 	FailuresLastDay   *uint64 `json:"failures_last_day,omitempty"`
+	LastDayAtLeast    bool    `json:"last_day_at_least,omitempty"`
 	// ConnectionProblems says how many connections of the release that runs
 	// cannot sign in, and the first of their codes. It comes with Health, and is
 	// nil when there is none. State stays as it is. Show a code that you do not
@@ -342,7 +344,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
 				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil ||
-				item.VersionBecause != "" || item.VersionExpiredAtMS != 0 || item.LiveSinceMS != 0 || item.DayCountedSinceMS != 0 || item.StartsLastDay != nil || item.FailuresLastDay != nil ||
+				item.VersionBecause != "" || item.VersionExpiredAtMS != 0 || item.LiveSinceMS != 0 || item.DayCountedSinceMS != 0 || item.StartsLastDay != nil || item.FailuresLastDay != nil || item.LastDayAtLeast ||
 				item.Description != "" || len(item.Tags) != 0 || item.TagsMore {
 				return false
 			}

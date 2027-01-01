@@ -2855,6 +2855,7 @@ type FleetActivation struct {
 	DayCountedSinceMS  uint64              `json:"day_counted_since_ms,omitempty"`
 	StartsLastDay      *uint64             `json:"starts_last_day,omitempty"`
 	FailuresLastDay    *uint64             `json:"failures_last_day,omitempty"`
+	LastDayAtLeast     bool                `json:"last_day_at_least,omitempty"`
 	LastRunMS          uint64              `json:"last_run_ms,omitempty"`
 	LastState          string              `json:"last_state,omitempty"`
 	LastReason         string              `json:"last_reason,omitempty"`
