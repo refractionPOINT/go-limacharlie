@@ -16,7 +16,9 @@ These need the workflow service after the next one.
 - **Breaking:** `WorkflowPreviewRevocation` no longer takes the selectors `connection` and `table`: no revocation names them.
 - **Breaking:** `MayDecide` and `CannotDecide` moved from `Deciders` to `ApprovalDetail`, beside the new `MayDecideFromMS`. They are there without `Deciders` too. `PendingApproval` has at most 5 `Deciders`, and `DecidersMore`.
 - `Run` in `WorkflowListRuns` has `PendingOutcomes`: the actions of which nobody knows whether they were done. `Run` also has `NextTryMS`, `SandboxWaitMS`, `StepData`, `EndsWithParent` and `DetailCode`, and `Job` has `Within` and `MissingValue`.
-- `AnswerField.Members` are the pointers below an open value that an answer must have.
+- `AnswerField.Members` are the places below a field that an answer must have too. They count from the start of the whole answer, as `Pointer` does: `/json/ticket/id` for the field `/json/ticket`.
+- `Job.CanCheckAgain` says that `WorkflowReconcileRun` takes the outcome `lookup` for the job, and `Job.CanGoOn` that the run goes on once somebody settled the action.
+- Also new: `Diagnostic.Command`, `ActivationStatus.Warnings`, `PolicyWarning.Secrets`, `PolicySave.First`, `StepSide.Response`, `Finding.AnswerMissing`, `Extension` and `Action` of an `Obligation`, `Health.SandboxWaitingNow`, and `DetailCode` of an `AttentionItem`.
 - `WorkflowFleetRequest.Tag` keeps the workflows with a tag, and an item has the `Description` and the `Tags` of the workflow. `WorkflowFleetLongestWait` puts the run that has waited longest for a sandbox first.
 - `WorkflowError` has `DetailCode`, `Remedy` and `CannotDecide`.
 - **Breaking:** the fleet lists need that service in every region: an organization in a region with an earlier one makes the page an `invalid_response`, because `AttentionWaits.ApprovalOnCaller`, `ApprovalOnOthers` and `StopChangeCounts.Unclear` are always there now.
