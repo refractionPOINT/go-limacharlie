@@ -24,7 +24,7 @@ These need the next workflow service.
 - **Breaking:** `EarlierVersion` of `RecordUse` is now `UnusableBecause`: `changed`, `recreated` or `secret_gone`.
 - `WorkflowGetItemLabels` returns the keys that the author gave the items of a map, for up to 100 jobs of a run. It needs `workflow.run.get` and `workflow.evidence.get`, and a policy that lets people see values.
 - `VersionBecause` (`turned_off` or `expired`) and `VersionExpiredAtMS` of `ActivationStatus`, `WorkflowFleetActivation` and `WorkflowError` say why the saved version of a workflow cannot be used.
-- `LiveSinceMS` of `ActivationStatus`, `WorkflowFleetActivation` and `ReleaseHistoryEntry` is since when new starts use the release. With `Health`, a `WorkflowFleetActivation` has `StartsLastDay` and `FailuresLastDay`.
+- `LiveSinceMS` of `ActivationStatus`, `WorkflowFleetActivation` and `ReleaseHistoryEntry` is since when new starts use the release. With `Health`, a `WorkflowFleetActivation` has `StartsLastDay` and `FailuresLastDay`, and with `LastDayAtLeast` there may be more of both.
 - `ApprovalDetail.CannotSend` says that an approval would send nothing because of a value in the request. `WaitCounts` has `OnOthersOrOutcome`. The reason `inspection_no_time` says that the policy keeps values for 0 seconds.
 
 ### Workflows: what uses a connection or a table, and more of what waits for a person
