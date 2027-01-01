@@ -100,6 +100,11 @@ type WorkflowError struct {
 	// CannotDecide why the caller may not decide an approval (not_listed, not_yet,
 	// already_voted or unnamed). Each is empty when the service does not say it.
 	DetailCode, Remedy, CannotDecide string
+	// StaleReference is the record that Remedy is about, by its own Kind and Name.
+	// Field may have the name that the package gives it, such as connections.crm. Of
+	// a connection whose Secret cannot be used it is the Secret. Nil when the
+	// service does not say it.
+	StaleReference *wf.StaleReference
 	// VersionBecause says why the saved version of the workflow cannot be used:
 	// turned_off, or expired at VersionExpiredAtMS.
 	VersionBecause     string
@@ -240,7 +245,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.Retryable = x.Retryable
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Record = x.Record
-			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
+			e.DetailCode, e.Remedy, e.CannotDecide, e.StaleReference = x.DetailCode, x.Remedy, x.CannotDecide, x.StaleReference
 			e.VersionBecause, e.VersionExpiredAtMS = x.VersionBecause, x.VersionExpiredAtMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
@@ -252,7 +257,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 				e.Code = "unprocessable"
 			}
 			e.Reason, e.Field, e.Message, e.UnknownFields = x.ReasonCode, x.Field, message, unknown
-			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
+			e.DetailCode, e.Remedy, e.CannotDecide, e.StaleReference = x.DetailCode, x.Remedy, x.CannotDecide, x.StaleReference
 			e.VersionBecause, e.VersionExpiredAtMS = x.VersionBecause, x.VersionExpiredAtMS
 			e.Retryable, e.RetryAfterMS = x.Retryable, x.RetryAfterMS
 		}

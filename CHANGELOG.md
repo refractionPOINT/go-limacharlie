@@ -18,7 +18,8 @@ These need a later workflow service than the other Workflows sections here.
 - `Health.NeedsResolution` is how many runs have an action of which nobody knows whether it was done, also those that ended, up to 1,000. They are in neither `Active` nor `Waiting`.
 - `Run.Reason` is `start_pace` while an accepted run waits for the part of its organization. It was accepted at `CreatedMS` and begins at `NotBeforeMS`. `delayed` stays for the delay that the caller asked for. `Receipt` of a start has both too, as `Reason` and `NotBeforeMS`.
 - `ActiveRuns` of a revocation preview and of the uses of a record now counts the runs that wait for somebody to say what became of an action too, unless they have ended.
-- An approval whose connection or Secret changed after the run began is refused with the reason code `CONNECTION_CHANGED`: only a denial works. `WaitsFor` of an `AttentionItem` has `approval` when nobody can tell whether the caller may decide it.
+- `StaleReference` of `WorkflowError` is the record that `Remedy` is about, by its own kind and name.
+- When a connection or its Secret was changed, replaced, turned off or deleted after the run began, a step that uses it cannot go on, and the reason is `CONNECTION_CHANGED`. An approval that waits for such a step can only be denied. `WaitsFor` of an `AttentionItem` has `approval` when nobody can tell whether the caller may decide it.
 - A step that the service is too slow to send tries again for 10 minutes, and no longer for 60 seconds.
 
 ### New permissions: `endpoint_control_policy` and `endpoint_control_rule` hives
