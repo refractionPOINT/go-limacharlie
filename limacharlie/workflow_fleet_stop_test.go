@@ -251,6 +251,15 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	in = WorkflowFleetAttentionRequest{Kinds: []string{"start_limit"}, CountKinds: []string{"start_limit"}}
 	// The SHA-256 begins with 0f916789 of triage, 310ff200 of close, dd9245cc of contain.
 	limits := testAttentionPage(true, "", over(1, "triage"), over(1, "close"), over(1, "contain"))
+	// Every cause at once, and the two that the organization can have too.
+	limits.Items[1].Limits = []wf.StartsWaitingForLimit{
+		{Limit: "max_starts_per_hour", Scope: "workflow", Waiting: 1, SinceMS: 10},
+		{Limit: "max_starts_per_hour", Scope: "organization", Waiting: 1, SinceMS: 10},
+		{Limit: "max_events_per_hour", Waiting: 1, SinceMS: 10}, {Limit: "max_events_per_source_hour", Waiting: 1, SinceMS: 10, Sources: 2},
+		{Limit: "start_pace", Waiting: 1, SinceMS: 10}, {Limit: "max_active", ExpiredLastHour: 1}, {Limit: "queue_full", ExpiredLastHour: 1},
+		{Limit: "run_budget", Scope: "workflow", ExpiredLastHour: 1}, {Limit: "run_budget", Scope: "organization", ExpiredLastHour: 1},
+		{Limit: "platform_delay", ExpiredLastHour: 1},
+	}
 	limits.Totals = &WorkflowFleetAttentionTotals{StartLimit: &rows}
 	limits.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), StartLimit: &rows}}}
 	page, sent, err = ask(in, limits)

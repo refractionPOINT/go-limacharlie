@@ -202,9 +202,11 @@ func TestWorkflowListReplays(t *testing.T) {
 }
 
 func TestWorkflowHealthSaysSinceWhenItCounts(t *testing.T) {
+	unsettled := uint64(3)
 	health := wf.Health{
 		Workflow: "triage", Active: "0", Waiting: "0", PendingKeys: "0", QueuedEvents: "0", CountedSinceMS: 1797872400000,
-		StartsLastHour: "1", EventsLastHour: "1", FailuresLastHour: "0", RefusalsLastHour: map[string]string{}, State: "ok", Alerts: []string{},
+		NeedsResolution: &unsettled,
+		StartsLastHour:  "1", EventsLastHour: "1", FailuresLastHour: "0", RefusalsLastHour: map[string]string{}, State: "ok", Alerts: []string{},
 		ConnectionProblems: &wf.ConnectionProblems{Count: 2, Code: "token_refused"},
 	}
 	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, health) })

@@ -136,11 +136,12 @@ func TestWorkflowStartRunKeyed(t *testing.T) {
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "/v1/workflows/"+testOID+"/runs", r.URL.Path)
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
-		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Outcome: "queued", Key: "host-1"})
+		return workflowResponse(202, wf.Receipt{RunID: oldArtifact, State: "accepted", Revision: "1", ReleaseSHA256: oldArtifact, ArtifactSHA256: newArtifact, Outcome: "queued", Key: "host-1", Reason: "start_pace", NotBeforeMS: 1_900_000_000_000})
 	})
 	receipt, e := org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: "host-1", DelaySeconds: 60, Flush: true, IdempotencyKey: "k1"})
 	require.NoError(t, e)
-	require.Equal(t, "queued", receipt.Outcome)
+	require.Equal(t, []string{"queued", "start_pace"}, []string{receipt.Outcome, receipt.Reason})
+	require.Equal(t, uint64(1_900_000_000_000), receipt.NotBeforeMS)
 	require.Equal(t, map[string]any{"workflow": "triage", "inputs": map[string]any{}, "key": "host-1", "delay_seconds": float64(60), "flush": true, "idempotency_key": "k1"}, got)
 	got = nil
 	_, e = org.WorkflowStartRun(t.Context(), wf.StartRunRequest{Workflow: "triage", Inputs: wf.Object{}, Key: "host-1", StartAtMS: 1_900_000_000_000, IdempotencyKey: "k2"})
