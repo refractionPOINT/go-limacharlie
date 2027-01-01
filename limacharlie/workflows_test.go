@@ -85,16 +85,18 @@ func TestWorkflowRefusalsPathsAndErrors(t *testing.T) {
 		require.Equal(t, before+1, calls)
 		require.Equal(t, status >= 500 || status < 400, IsWorkflowOutcomeUnknown(e))
 	}
-	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
-		b, _ := io.ReadAll(r.Body)
-		require.JSONEq(t, "{}", string(b))
-		require.Equal(t, "/v1/workflows/"+testOID+"/runs/"+newArtifact+"/inspect", r.URL.Path)
-		return workflowResponse(403, `{"error":"forbidden","reason_code":"inspection_expired"}`)
-	})
-	_, e = org.WorkflowInspectRun(ctx, wf.InspectRunRequest{RunID: newArtifact})
-	var refusal *WorkflowError
-	require.ErrorAs(t, e, &refusal)
-	require.Equal(t, "inspection_expired", refusal.Reason)
+	for _, reason := range []string{"inspection_expired", "inspection_disabled", "inspection_no_time", "authorization_revoked"} {
+		org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
+			b, _ := io.ReadAll(r.Body)
+			require.JSONEq(t, "{}", string(b))
+			require.Equal(t, "/v1/workflows/"+testOID+"/runs/"+newArtifact+"/inspect", r.URL.Path)
+			return workflowResponse(403, `{"error":"forbidden","reason_code":"`+reason+`"}`)
+		})
+		_, e = org.WorkflowInspectRun(ctx, wf.InspectRunRequest{RunID: newArtifact})
+		var refusal *WorkflowError
+		require.ErrorAs(t, e, &refusal)
+		require.Equal(t, reason, refusal.Reason)
+	}
 	org = workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "period=2026-12&workflow=triage", r.URL.RawQuery)
 		require.Empty(t, r.ContentLength)
