@@ -423,7 +423,7 @@ func TestWorkflowDayHealthAndStepIO(t *testing.T) {
 
 	// A refusal has no values. It may leave the step out, but not name another one.
 	reply["available"] = false
-	for _, reason := range []string{"inspection_disabled", "inspection_expired", "authorization_revoked", "not_evaluated"} {
+	for _, reason := range []string{"inspection_disabled", "inspection_no_time", "inspection_expired", "authorization_revoked", "not_evaluated"} {
 		reply["reason"] = reason
 		delete(reply, "step_id")
 		io, err := org.WorkflowGetStepIo(t.Context(), wf.GetStepIoRequest{RunID: oldArtifact, JobID: newArtifact, StepID: "enrich"})

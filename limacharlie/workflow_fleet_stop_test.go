@@ -782,6 +782,7 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	item := testFleetItem(workflowTestOID(1), "contain", "revoked")
 	item.Stop = &wf.Stop{StopID: testStopID, Scope: "workflow", By: "user:a", Reason: "wrong hosts", AtMS: 5}
 	item.LastRunMS, item.LastState, item.OpenAlerts = 7, "failed", &none
+	item.DayCountedSinceMS, item.StartsLastDay, item.FailuresLastDay = 3, &item.LastRunMS, &none
 	item.Description, item.Tags, item.TagsMore = "Contains a host", []string{"soc", "tier-1"}, true
 	// A code that this version does not know is passed on.
 	item.ConnectionProblems = &wf.ConnectionProblems{Count: 2, Code: "a_later_code"}
@@ -789,7 +790,11 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	stale.StaleReference, stale.HealthWithheld = &wf.StaleReference{Kind: "ai_agent", Name: "SOC triage"}, true
 	off := testFleetItem(workflowTestOID(3), "contain", "disabled")
 	off.DisabledBecause, off.ExpiredAtMS = "expired", 5
-	page := WorkflowFleetPage{Items: []WorkflowFleetActivation{item, stale, off}}
+	version := testFleetItem(workflowTestOID(4), "contain", "blocked")
+	version.Reason, version.VersionBecause, version.VersionExpiredAtMS = "CANDIDATE_NOT_FOUND", "expired", 5
+	live := testFleetItem(workflowTestOID(5), "contain", "ready")
+	live.LiveSinceMS = 5
+	page := WorkflowFleetPage{Items: []WorkflowFleetActivation{item, stale, off, version, live}}
 	g := &testFleetGateway{replies: []any{page}}
 	got, err := g.org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{Health: true, Tag: "tier-1"})
 	require.NoError(t, err)
@@ -810,7 +815,11 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	many.Tags, empty.Tags = strings.Split(strings.Repeat("x,", 16)+"x", ","), []string{"soc", ""}
 	long.Description = strings.Repeat("x", 1025)
 	tagged := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", Tags: item.Tags}
-	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long} {
+	counted := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", StartsLastDay: &none}
+	since := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", LiveSinceMS: 5}
+	because := version
+	because.VersionBecause = "No code"
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long, counted, since, because} {
 		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}

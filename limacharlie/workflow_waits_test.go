@@ -12,7 +12,7 @@ import (
 func TestWorkflowListRunsByWait(t *testing.T) {
 	run := wf.Run{
 		RunID: oldArtifact, Workflow: "triage", State: "waiting", Revision: "3", Trigger: "dr", ReleaseSHA256: oldArtifact,
-		ArtifactSHA256: oldArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2, WaitsFor: []string{"approval", "unknown"},
+		ArtifactSHA256: oldArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2, WaitsFor: &[]string{"approval", "unknown"},
 	}
 	counts := &wf.WaitCounts{
 		Approval: wf.WaitCount{Runs: 3}, Signal: wf.WaitCount{Runs: 2, Incomplete: true}, Outcome: wf.WaitCount{Runs: 1},

@@ -15,7 +15,7 @@ func TestWorkflowListRunsWithHandledFailures(t *testing.T) {
 	run := wf.Run{
 		RunID: oldArtifact, Workflow: "demo", State: "completed", Revision: "1", Trigger: "manual", ReleaseSHA256: oldArtifact,
 		ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2,
-		HandledFailures: &wf.HandledFailures{Count: 2, StepID: "open_ticket", Reason: "http_refused"},
+		HandledFailures: &wf.HandledFailures{Count: 2, StepID: "open_ticket", Use: "http.send@1", Reason: "http_refused"},
 	}
 	var bodies []string
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {

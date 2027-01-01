@@ -184,6 +184,9 @@ An inconsistent create response leaves the outcome unknown.
   `WorkflowGetHealth`, `WorkflowListHealthPages` and `WorkflowListQueuePages`
   read a run's graph, a step's input and output, the plan, policy health and
   the keyed-start queue.
+- `WorkflowGetItemLabels` returns the keys that the author gave the items of a
+  map, such as a host name, for up to 100 jobs. Every other answer has them
+  hashed. They are values of the run, so the policy has to let people see values.
 - To find the step that failed, call `WorkflowListJobsPages` with a `State`
   (`failed`, `blocked`, `timed_out` or `needs_resolution`). If none has a job,
   look in `subflow` (the step waits for a child run that needs resolution) and

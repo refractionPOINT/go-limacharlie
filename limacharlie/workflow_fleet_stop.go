@@ -89,7 +89,10 @@ type WorkflowFleetAttentionRequest struct {
 // matched, or when the last one expired. rule_fault has RuleFaults, and its AtMS
 // is when the first of the starts came that did not fit the workflow; LastMS of a
 // RuleFault is when the last one did, and Inputs which inputs that one was about. About is what the run is about. Its
-// texts can come from outside: escape them before you print them to a terminal. WaitingSinceMS is when the oldest wait of the run began, or 0
+// texts can come from outside: escape them before you print them to a terminal.
+// WaitsFor says for what a run waits. Deciders are at most 5 who can decide its
+// approval that ends first, for a caller with workflow.approve, and DecidersMore
+// is how many others can. WaitingSinceMS is when the oldest wait of the run began, or 0
 // when the service cannot tell. AtMS is not that time.
 type WorkflowFleetAttentionItem struct {
 	Name string `json:"name,omitempty"`

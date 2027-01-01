@@ -165,7 +165,7 @@ func TestCurrentReleaseDiscoveryContract(t *testing.T) {
 // new version of the operation.
 func TestApprovalMembersAreInformationOnly(t *testing.T) {
 	decides := []string{"approval_id", "intent_sha256", "operation", "binding", "target_ref", "arguments_sha256", "fields", "quorum", "votes", "expires_at_ms"}
-	information := []string{"target_label", "target_sensor", "fields_withheld", "inputs_checked", "failed_inputs", "approvers", "about", "may_decide", "cannot_decide", "may_decide_from_ms", "deciders", "restored", "filled_headers"}
+	information := []string{"target_label", "target_sensor", "fields_withheld", "inputs_checked", "failed_inputs", "approvers", "about", "may_decide", "cannot_decide", "cannot_send", "may_decide_from_ms", "deciders", "restored", "filled_headers"}
 	// intent_sha256 covers it when it is there, and only then.
 	boundWhenPresent := []string{"reason"}
 	var schema struct {
@@ -182,6 +182,16 @@ func TestApprovalMembersAreInformationOnly(t *testing.T) {
 	for name := range detail.Properties {
 		if !slices.Contains(decides, name) && !slices.Contains(information, name) && !slices.Contains(boundWhenPresent, name) {
 			t.Errorf("%s: a member of an approval that nobody marked", name)
+		}
+	}
+}
+
+// A run that waits for no person says so. One whose waits nobody could read says nothing.
+func TestARunThatWaitsForNoPersonSaysSo(t *testing.T) {
+	for want, v := range map[bool]Run{true: {WaitsFor: &[]string{}}, false: {}} {
+		raw, err := Canonical(v)
+		if err != nil || strings.Contains(string(raw), `"waits_for":[]`) != want || !want && strings.Contains(string(raw), "waits_for") {
+			t.Error(string(raw), err)
 		}
 	}
 }

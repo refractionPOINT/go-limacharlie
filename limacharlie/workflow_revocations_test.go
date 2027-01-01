@@ -54,7 +54,7 @@ func TestWorkflowListRecordUses(t *testing.T) {
 			Items: []wf.RecordUse{{Workflow: "parent", ReleaseSHA256: oldArtifact, ViaChild: "triage", ActiveRuns: 3}},
 		}
 		if selector == "connection" {
-			v.Items[0].EarlierVersion = true
+			v.Items[0].UnusableBecause = "changed"
 			v.LastCheck = &wf.ConnectionCheck{AtMS: 5, Code: "token_refused"}
 		}
 		return v
@@ -69,7 +69,7 @@ func TestWorkflowListRecordUses(t *testing.T) {
 		"another value":           {"connection", func(v *wf.RecordUses) { v.Value = "other" }, false},
 		"another selector":        {"connection", func(v *wf.RecordUses) { *v = uses("table") }, false},
 		"a check of a table":      {"table", func(v *wf.RecordUses) { v.LastCheck = &wf.ConnectionCheck{AtMS: 5, OK: true} }, false},
-		"a version of a table":    {"table", func(v *wf.RecordUses) { v.Items[0].EarlierVersion = true }, false},
+		"an unusable table":       {"table", func(v *wf.RecordUses) { v.Items[0].UnusableBecause = "changed" }, false},
 		"not the name of a child": {"connection", func(v *wf.RecordUses) { v.Items[0].ViaChild = "a b" }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

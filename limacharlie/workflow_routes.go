@@ -185,6 +185,11 @@ func (org *Organization) WorkflowGetHealth(ctx context.Context, in wf.GetHealthR
 	return workflowCall[wf.Health](ctx, org, "get_health", in)
 }
 
+// WorkflowGetItemLabels sends POST /runs/{run_id}/item-labels once. Requires workflow.run.get, workflow.evidence.get.
+func (org *Organization) WorkflowGetItemLabels(ctx context.Context, in wf.GetItemLabelsRequest) (*wf.ItemLabels, error) {
+	return workflowCall[wf.ItemLabels](ctx, org, "get_item_labels", in)
+}
+
 // WorkflowGetPackage sends GET /packages/{artifact_sha256} once. Requires workflow.get.
 func (org *Organization) WorkflowGetPackage(ctx context.Context, in wf.GetPackageRequest) (*wf.Artifact, error) {
 	return workflowCall[wf.Artifact](ctx, org, "get_package", in)

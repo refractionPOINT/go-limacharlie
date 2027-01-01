@@ -95,6 +95,15 @@ type WorkflowFleetActivation struct {
 	// expired.
 	DisabledBecause string `json:"disabled_because,omitempty"`
 	ExpiredAtMS     uint64 `json:"expired_at_ms,omitempty"`
+	// VersionBecause says why the saved version of the workflow cannot be used,
+	// with the Reason CANDIDATE_NOT_FOUND: turned_off, or expired at
+	// VersionExpiredAtMS. Empty when the version is not there or the caller may
+	// not see it.
+	VersionBecause     string `json:"version_because,omitempty"`
+	VersionExpiredAtMS uint64 `json:"version_expired_at_ms,omitempty"`
+	// LiveSinceMS is since when new starts use ReleaseSHA256, or 0 when they do
+	// not or when the service cannot tell.
+	LiveSinceMS uint64 `json:"live_since_ms,omitempty"`
 	// ExpiresAtMS is when the policy will expire. Nothing starts from then on.
 	ExpiresAtMS uint64 `json:"expires_at_ms,omitempty"`
 	// Stop says that somebody stopped the workflow. State is then revoked, and
@@ -118,6 +127,12 @@ type WorkflowFleetActivation struct {
 	LastReason     string  `json:"last_reason,omitempty"`
 	OpenAlerts     *uint64 `json:"open_alerts,omitempty"`
 	HealthWithheld bool    `json:"health_withheld,omitempty"`
+	// StartsLastDay and FailuresLastDay count from DayCountedSinceMS on: this
+	// clock hour (UTC) and the 23 before it. They come with Health, and are nil
+	// when nobody counted, which is not 0.
+	DayCountedSinceMS uint64  `json:"day_counted_since_ms,omitempty"`
+	StartsLastDay     *uint64 `json:"starts_last_day,omitempty"`
+	FailuresLastDay   *uint64 `json:"failures_last_day,omitempty"`
 	// ConnectionProblems says how many connections of the release that runs
 	// cannot sign in, and the first of their codes. It comes with Health, and is
 	// nil when there is none. State stays as it is. Show a code that you do not
@@ -327,6 +342,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
 				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil ||
+				item.VersionBecause != "" || item.VersionExpiredAtMS != 0 || item.LiveSinceMS != 0 || item.DayCountedSinceMS != 0 || item.StartsLastDay != nil || item.FailuresLastDay != nil ||
 				item.Description != "" || len(item.Tags) != 0 || item.TagsMore {
 				return false
 			}
@@ -338,6 +354,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.ProfileSHA256 != "" && !workflowSHA256Re.MatchString(item.ProfileSHA256) || item.PolicySHA256 != "" && !workflowSHA256Re.MatchString(item.PolicySHA256) ||
 			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
+			item.VersionBecause != "" && !workflowCodeRe.MatchString(item.VersionBecause) ||
 			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
 			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") || item.Renewed != nil && !workflowFleetModel(item.Renewed, "Renewed") ||
