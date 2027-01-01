@@ -100,7 +100,11 @@ type WorkflowError struct {
 	// CannotDecide why the caller may not decide an approval (not_listed, not_yet,
 	// already_voted or unnamed). Each is empty when the service does not say it.
 	DetailCode, Remedy, CannotDecide string
-	Unknown                          bool
+	// VersionBecause says why the saved version of the workflow cannot be used:
+	// turned_off, or expired at VersionExpiredAtMS.
+	VersionBecause     string
+	VersionExpiredAtMS uint64
+	Unknown            bool
 	// UnknownFields are the paths of the fields in the refusal that this
 	// version does not know, such as "retry_hint". Never their values.
 	UnknownFields []string
@@ -216,7 +220,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 		m, _ := v.(wf.Object)
 		if m["error"] == "forbidden" {
 			switch m["reason_code"] {
-			case "inspection_expired", "inspection_disabled", "authorization_revoked":
+			case "inspection_expired", "inspection_disabled", "inspection_no_time", "authorization_revoked":
 				e.Reason = m["reason_code"].(string)
 				return e
 			}
@@ -237,6 +241,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			e.RetryAfterMS = x.RetryAfterMS
 			e.Record = x.Record
 			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
+			e.VersionBecause, e.VersionExpiredAtMS = x.VersionBecause, x.VersionExpiredAtMS
 			e.Unknown = !refused && (e.Unknown || write && (x.ErrorCode == "outcome_unknown" || x.ErrorCode == "incomplete"))
 		} else if want[x.ErrorCode] == 0 && status >= 400 && status < 500 {
 			// A code of a later service: the status says what it means here.
@@ -248,6 +253,7 @@ func workflowFailure(op string, status int, body []byte, write bool) error {
 			}
 			e.Reason, e.Field, e.Message, e.UnknownFields = x.ReasonCode, x.Field, message, unknown
 			e.DetailCode, e.Remedy, e.CannotDecide = x.DetailCode, x.Remedy, x.CannotDecide
+			e.VersionBecause, e.VersionExpiredAtMS = x.VersionBecause, x.VersionExpiredAtMS
 			e.Retryable, e.RetryAfterMS = x.Retryable, x.RetryAfterMS
 		}
 	}
@@ -1051,12 +1057,23 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 		return v.Selector == m["selector"] && v.Value == m["value"] && v.Generation != ""
 	case *wf.RecordUses:
 		for _, item := range v.Items {
-			// Nobody checks a table, and a release has no version of it.
-			if item.ViaChild != "" && !ValidWorkflowName(item.ViaChild) || v.Selector == "table" && item.EarlierVersion {
+			// Only a change of a connection makes a release unusable.
+			if item.ViaChild != "" && !ValidWorkflowName(item.ViaChild) || v.Selector == "table" && item.UnusableBecause != "" {
 				return false
 			}
 		}
 		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Selector == "connection" || v.LastCheck == nil)
+	case *wf.ItemLabels:
+		// A job that is not one of the run is not in the answer.
+		asked, _ := m["job_ids"].([]any)
+		seen := map[string]bool{}
+		for _, item := range v.Items {
+			if !v.Available || seen[item.JobID] || !slices.Contains(asked, any(item.JobID)) {
+				return false
+			}
+			seen[item.JobID] = true
+		}
+		return true
 	case *wf.RunHealthPage:
 		return workflowHealthPage(v, m)
 	case *wf.Usage:

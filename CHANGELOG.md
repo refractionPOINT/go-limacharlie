@@ -14,11 +14,24 @@ This file starts at the entry below. Changes made before it are not reconstructe
 - `app_control_policy` and `app_control_rule` stay in the sync until the API no longer has them. From then on a fetch skips them (reason `unknown_hive`).
 - A region that does not have the new types yet skips them in a fetch in the same way.
 
+### Workflows: what a run waits for, the names of map items, and why a version cannot be used
+
+These need the next workflow service.
+
+- **Breaking:** `Run.WaitsFor` is a pointer to a list, and is there for each run in the state `waiting` or `needs_resolution`. An empty list means that the run waits for no person, and nil that the service could not tell. `AttentionItem` has `WaitsFor`, `Deciders` and `DecidersMore`.
+- **Breaking:** `FailedStep` of `Run` and `BlockingChild` is now `FailedAt`, with the `StepID` and the `Use` of the step. `HandledFailures` has the `Use` too.
+- **Breaking:** `TargetsWithheld` of `RunChange` and `HeldAction` is a text: `permission` (the caller lacks `workflow.approve`) or `restricted_run` (an access tag restricts the run).
+- **Breaking:** `EarlierVersion` of `RecordUse` is now `UnusableBecause`: `changed`, `recreated` or `secret_gone`.
+- `WorkflowGetItemLabels` returns the keys that the author gave the items of a map, for up to 100 jobs of a run. It needs `workflow.run.get` and `workflow.evidence.get`, and a policy that lets people see values.
+- `VersionBecause` (`turned_off` or `expired`) and `VersionExpiredAtMS` of `ActivationStatus`, `WorkflowFleetActivation` and `WorkflowError` say why the saved version of a workflow cannot be used.
+- `LiveSinceMS` of `ActivationStatus`, `WorkflowFleetActivation` and `ReleaseHistoryEntry` is since when new starts use the release. With `Health`, a `WorkflowFleetActivation` has `StartsLastDay` and `FailuresLastDay`.
+- `ApprovalDetail.CannotSend` says that an approval would send nothing because of a value in the request. `WaitCounts` has `OnOthersOrOutcome`. The reason `inspection_no_time` says that the policy keeps values for 0 seconds.
+
 ### Workflows: what uses a connection or a table, and more of what waits for a person
 
 These need the workflow service after the next one.
 
-- `WorkflowListRecordUses` lists the releases that use a `workflow_connection` or `workflow_table` record, also through a pinned child, with their unfinished runs. `EarlierVersion` marks a release that was made before the connection changed and cannot use it any more, and `LastCheck` is what the last check of the connection found. It needs `workflow_policy.get`.
+- `WorkflowListRecordUses` lists the releases that use a `workflow_connection` or `workflow_table` record, also through a pinned child, with their unfinished runs. `LastCheck` is what the last check of the connection found. It needs `workflow_policy.get`.
 - **Breaking:** `WorkflowPreviewRevocation` no longer takes the selectors `connection` and `table`: no revocation names them.
 - **Breaking:** `MayDecide` and `CannotDecide` moved from `Deciders` to `ApprovalDetail`, beside the new `MayDecideFromMS`. They are there without `Deciders` too. `PendingApproval` has at most 5 `Deciders`, and `DecidersMore`.
 - `Run` in `WorkflowListRuns` has `PendingOutcomes`: the actions of which nobody knows whether they were done. `Run` also has `NextTryMS`, `SandboxWaitMS`, `StepData`, `EndsWithParent` and `DetailCode`, and `Job` has `Within` and `MissingValue`.

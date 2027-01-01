@@ -53,7 +53,7 @@ func TestWorkflowListChildRuns(t *testing.T) {
 
 func TestWorkflowListRunsInTheOrderOfTheirWaits(t *testing.T) {
 	run := workflowChildRun(newArtifact, "")
-	run.State, run.WaitsFor, run.WaitingSinceMS = "waiting", []string{"approval"}, 5
+	run.State, run.WaitsFor, run.WaitingSinceMS = "waiting", &[]string{"approval"}, 5
 	page := wf.RunPage{Items: []wf.Run{run}, Incomplete: true}
 	var body []byte
 	org := workflowTestOrg(testOID, func(r *http.Request) (*http.Response, error) {
