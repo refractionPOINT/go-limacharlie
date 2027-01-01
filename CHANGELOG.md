@@ -8,6 +8,15 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: what holds every alert that waits to start a run
+
+These need a later workflow service than the other Workflows sections here.
+
+- `Limit` of `StartsWaitingForLimit`, in `Health.StartsWaitingForLimit` and `AttentionItem.Limits`, has five new values: `start_pace` (the organization asks for more starts than its part of the region), `max_active`, `queue_full`, `run_budget` and `platform_delay` (a fault or a delay of the service). With the last four `Waiting` is 0: they are only about alerts that were lost. Both lists have up to 8 entries.
+- `ExpiredLastHour` counts every alert that was lost: it waited too long, or the last try to start its run failed.
+- `Run.Reason` is `start_pace` while an accepted run waits for the part of its organization. It was accepted at `CreatedMS` and begins at `NotBeforeMS`. `delayed` stays for the delay that the caller asked for.
+- A step that the service is too slow to send tries again for 10 minutes, and no longer for 60 seconds.
+
 ### New permissions: `endpoint_control_policy` and `endpoint_control_rule` hives
 
 - `KnownHives` and `SyncAll()` now include `endpoint_control_policy` and `endpoint_control_rule`, the record types of Endpoint Control. Reading them needs `app_control.get`. Writing and removing them needs `app_control.set`, and the writer must be able to read each Lookup that a rule names. These are the permissions that `app_control_policy` and `app_control_rule` need, so a key that syncs those needs nothing new. A full sync with a key without `app_control.get` fails unless `SkipUnauthorizedHives` is set.

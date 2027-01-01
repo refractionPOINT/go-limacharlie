@@ -48,8 +48,8 @@ type WorkflowFleetAttentionRequest struct {
 	// Kinds are any of failed, waiting (for an approval or an answer), unclear (a
 	// change whose outcome a person must settle), waiting_for_sandbox (a Python
 	// step has waited for a sandbox for more than 5 minutes), start_limit
-	// (workflows, not runs: alerts wait for a place in an hourly limit of the
-	// policy, or expired while they waited) and rule_fault (workflows too: a D&R
+	// (workflows, not runs: alerts wait to start a run, or were lost in this clock
+	// hour or the one before, and Limits says why) and rule_fault (workflows too: a D&R
 	// rule matched and could not start them, so the rule has to change). None is
 	// the first three: the others come only when you name them. A run that waits
 	// for a sandbox can be waiting or unclear too, and then has a row in both.
@@ -86,7 +86,7 @@ type WorkflowFleetAttentionRequest struct {
 // WorkflowFleetAttentionItem is a run that needs a person, or with the kinds
 // start_limit and rule_fault a workflow. Those have no RunID, ReleaseSHA256 or
 // State. start_limit has Limits, and its AtMS is when the first alert that waits
-// matched, or when the last one expired. rule_fault has RuleFaults, and its AtMS
+// matched, or when the last one was lost. rule_fault has RuleFaults, and its AtMS
 // is when the first of the starts came that did not fit the workflow; LastMS of a
 // RuleFault is when the last one did, and Inputs which inputs that one was about. About is what the run is about. Its
 // texts can come from outside: escape them before you print them to a terminal.
@@ -514,7 +514,7 @@ func workflowFleetUnknown(rows []WorkflowFleetUnknownOrg) (oids []string, ok boo
 // WorkflowFleetAttention sends POST /workflows-fleet/attention once: the runs
 // that failed, wait for a person or have an unclear outcome, in many orgs, and with
 // the kind waiting_for_sandbox those that wait long for a sandbox. The kind
-// start_limit lists the workflows whose alerts wait for an hourly limit, and
+// start_limit lists the workflows whose alerts wait to start a run or were lost, and
 // rule_fault those that a D&R rule could not start.
 // Requires workflow.run.get in each. As with WorkflowFleetActivations, the
 // organization only supplies the credentials.
