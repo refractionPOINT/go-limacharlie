@@ -48,8 +48,8 @@ type WorkflowFleetAttentionRequest struct {
 	// Kinds are any of failed, waiting (for an approval or an answer), unclear (a
 	// change whose outcome a person must settle), waiting_for_sandbox (a Python
 	// step has waited for a sandbox for more than 5 minutes), start_limit
-	// (workflows, not runs: alerts wait to start a run, or were lost in this clock
-	// hour or the one before, and Limits says why) and rule_fault (workflows too: a D&R
+	// (workflows, not runs: starts by D&R rules, webhooks or schedules wait, or were
+	// lost in this clock hour or the one before, and Limits says why) and rule_fault (workflows too: a D&R
 	// rule matched and could not start them, so the rule has to change). None is
 	// the first three: the others come only when you name them. A run that waits
 	// for a sandbox can be waiting or unclear too, and then has a row in both.
@@ -85,8 +85,8 @@ type WorkflowFleetAttentionRequest struct {
 
 // WorkflowFleetAttentionItem is a run that needs a person, or with the kinds
 // start_limit and rule_fault a workflow. Those have no RunID, ReleaseSHA256 or
-// State. start_limit has Limits, and its AtMS is when the first alert that waits
-// matched, or when the last one was lost. rule_fault has RuleFaults, and its AtMS
+// State. start_limit has Limits, and its AtMS is since when the first start that
+// waits does, or when the last one was lost. FailedAt is the step where a failed run failed. rule_fault has RuleFaults, and its AtMS
 // is when the first of the starts came that did not fit the workflow; LastMS of a
 // RuleFault is when the last one did, and Inputs which inputs that one was about. About is what the run is about. Its
 // texts can come from outside: escape them before you print them to a terminal.
@@ -101,7 +101,8 @@ type WorkflowFleetAttentionItem struct {
 
 // WorkflowFleetAttentionOrg has the numbers of an org. A kind that was not
 // counted has none, which is not 0. WaitingFor is nil when the service does not
-// say for what the runs wait. A run can be in two of its numbers.
+// say for what the runs wait. A run can be in two of its numbers. UnclearWaitingFor
+// and StartLimitLost are as in WorkflowFleetAttentionTotals.
 type WorkflowFleetAttentionOrg struct {
 	Name string `json:"name,omitempty"`
 	wf.AttentionCounts
@@ -118,9 +119,18 @@ type WorkflowFleetAttentionTotals struct {
 	WaitingForSandbox *uint64 `json:"waiting_for_sandbox,omitempty"`
 	// StartLimit counts workflows, and is there only when CountKinds names it.
 	StartLimit *uint64 `json:"start_limit,omitempty"`
+	// StartLimitLost is how many of those in StartLimit lost starts. The others only
+	// have starts that wait, which still begin.
+	StartLimitLost *uint64 `json:"start_limit_lost,omitempty"`
 	// RuleFault counts workflows, and is there only when CountKinds names it.
 	RuleFault *uint64 `json:"rule_fault,omitempty"`
 	AtLeast   bool    `json:"at_least"`
+	// WaitingFor is what the runs in Waiting wait for, and UnclearWaitingFor what
+	// those in Unclear wait for beside their outcome. No run is in both, so Approval
+	// of the two together is how many wait for an approval. Each of these two, and
+	// StartLimitLost, is nil when a region did not say it of all that it counted.
+	WaitingFor        *wf.AttentionWaits `json:"waiting_for,omitempty"`
+	UnclearWaitingFor *wf.AttentionWaits `json:"unclear_waiting_for,omitempty"`
 	// Workflows is the number of rows of the whole list with ByWorkflow, and
 	// with WorkflowsAtLeast there may be more.
 	Workflows        *uint64 `json:"workflows,omitempty"`
@@ -514,7 +524,7 @@ func workflowFleetUnknown(rows []WorkflowFleetUnknownOrg) (oids []string, ok boo
 // WorkflowFleetAttention sends POST /workflows-fleet/attention once: the runs
 // that failed, wait for a person or have an unclear outcome, in many orgs, and with
 // the kind waiting_for_sandbox those that wait long for a sandbox. The kind
-// start_limit lists the workflows whose alerts wait to start a run or were lost, and
+// start_limit lists the workflows with starts that wait or were lost, and
 // rule_fault those that a D&R rule could not start.
 // Requires workflow.run.get in each. As with WorkflowFleetActivations, the
 // organization only supplies the credentials.

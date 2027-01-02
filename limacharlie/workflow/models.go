@@ -1635,6 +1635,16 @@ type Stop struct {
 	Reason        string `json:"reason,omitempty"`
 	AtMS          uint64 `json:"at_ms"`
 }
+type StopLift struct {
+	By      string `json:"by,omitempty"`
+	ByLabel string `json:"by_label,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+	AtMS    uint64 `json:"at_ms"`
+}
+type EarlierStop struct {
+	Stop   Stop      `json:"stop"`
+	Lifted *StopLift `json:"lifted,omitempty"`
+}
 type StandingRelease struct {
 	ReleaseSHA256 string   `json:"release_sha256"`
 	PackageSHA256 string   `json:"package_sha256"`
@@ -1671,6 +1681,10 @@ type ActivationStatus struct {
 	ReviewNote         string           `json:"review_note,omitempty"`
 	Renewed            *Renewed         `json:"renewed,omitempty"`
 	Warnings           []PolicyWarning  `json:"warnings,omitempty"`
+	OtherStops         []Stop           `json:"other_stops,omitempty"`
+	OtherStopsMore     uint64           `json:"other_stops_more,omitempty"`
+	EarlierStops       []EarlierStop    `json:"earlier_stops,omitempty"`
+	EarlierStopsMore   bool             `json:"earlier_stops_more,omitempty"`
 }
 type ActivationStatusPage struct {
 	Items  []ActivationStatus `json:"items"`
@@ -2191,6 +2205,11 @@ type FailedAt struct {
 	StepID string `json:"step_id"`
 	Use    string `json:"use"`
 }
+type DeniedStep struct {
+	StepID   string `json:"step_id"`
+	Use      string `json:"use,omitempty"`
+	Workflow string `json:"workflow,omitempty"`
+}
 type Findings struct {
 	Count        uint64 `json:"count"`
 	Contradicted uint64 `json:"contradicted,omitempty"`
@@ -2221,6 +2240,7 @@ type Run struct {
 	StartedMS          uint64            `json:"started_ms,omitempty"`
 	EndedMS            uint64            `json:"ended_ms,omitempty"`
 	FailedAt           *FailedAt         `json:"failed_at,omitempty"`
+	DeniedStep         *DeniedStep       `json:"denied_step,omitempty"`
 	Attempts           uint64            `json:"attempts,omitempty"`
 	DetailCode         string            `json:"detail_code,omitempty"`
 	PendingApprovals   []PendingApproval `json:"pending_approvals,omitempty"`
@@ -2468,6 +2488,7 @@ type Event struct {
 	JobID          string        `json:"job_id"`
 	Seq            string        `json:"seq"`
 	At             Occurrence    `json:"at"`
+	Use            string        `json:"use,omitempty"`
 	State          string        `json:"state"`
 	Reason         string        `json:"reason,omitempty"`
 	Detail         string        `json:"detail,omitempty"`
@@ -2621,11 +2642,12 @@ type HealthThresholds struct {
 	LagSeconds  uint64 `json:"lag_seconds,omitempty"`
 }
 type RecentRun struct {
-	RunID     string `json:"run_id"`
-	State     string `json:"state"`
-	CreatedMS uint64 `json:"created_ms"`
-	Reason    string `json:"reason,omitempty"`
-	NextTryMS uint64 `json:"next_try_ms,omitempty"`
+	RunID     string    `json:"run_id"`
+	State     string    `json:"state"`
+	CreatedMS uint64    `json:"created_ms"`
+	Reason    string    `json:"reason,omitempty"`
+	FailedAt  *FailedAt `json:"failed_at,omitempty"`
+	NextTryMS uint64    `json:"next_try_ms,omitempty"`
 }
 type StartTrigger struct {
 	Kind     string   `json:"kind"`
@@ -2646,6 +2668,7 @@ type StartsWaitingForLimit struct {
 	Limit           string `json:"limit"`
 	Waiting         uint64 `json:"waiting"`
 	ExpiredLastHour uint64 `json:"expired_last_hour,omitempty"`
+	LastLostMS      uint64 `json:"last_lost_ms,omitempty"`
 	SinceMS         uint64 `json:"since_ms,omitempty"`
 	Sources         uint64 `json:"sources,omitempty"`
 	Scope           string `json:"scope,omitempty"`
@@ -2864,6 +2887,7 @@ type FleetActivation struct {
 	LastRunMS          uint64              `json:"last_run_ms,omitempty"`
 	LastState          string              `json:"last_state,omitempty"`
 	LastReason         string              `json:"last_reason,omitempty"`
+	LastFailedAt       *FailedAt           `json:"last_failed_at,omitempty"`
 	OpenAlerts         *uint64             `json:"open_alerts,omitempty"`
 	HealthWithheld     bool                `json:"health_withheld,omitempty"`
 	WaitingSinceMS     uint64              `json:"waiting_since_ms,omitempty"`
@@ -2893,6 +2917,7 @@ type AttentionItem struct {
 	WaitingSinceMS uint64                  `json:"waiting_since_ms,omitempty"`
 	Reason         string                  `json:"reason,omitempty"`
 	DetailCode     string                  `json:"detail_code,omitempty"`
+	FailedAt       *FailedAt               `json:"failed_at,omitempty"`
 	Limits         []StartsWaitingForLimit `json:"limits,omitempty"`
 	RuleFaults     []RuleFault             `json:"rule_faults,omitempty"`
 	WaitsFor       []string                `json:"waits_for,omitempty"`
@@ -2914,9 +2939,11 @@ type AttentionCounts struct {
 	Unclear           *uint64         `json:"unclear,omitempty"`
 	WaitingForSandbox *uint64         `json:"waiting_for_sandbox,omitempty"`
 	StartLimit        *uint64         `json:"start_limit,omitempty"`
+	StartLimitLost    *uint64         `json:"start_limit_lost,omitempty"`
 	RuleFault         *uint64         `json:"rule_fault,omitempty"`
 	AtLeast           bool            `json:"at_least,omitempty"`
 	WaitingFor        *AttentionWaits `json:"waiting_for,omitempty"`
+	UnclearWaitingFor *AttentionWaits `json:"unclear_waiting_for,omitempty"`
 }
 type AttentionPosition struct {
 	AtMS        uint64 `json:"at_ms"`
@@ -2943,12 +2970,6 @@ type FleetStopResult struct {
 }
 type FleetStops struct {
 	Results []FleetStopResult `json:"results"`
-}
-type StopLift struct {
-	By      string `json:"by,omitempty"`
-	ByLabel string `json:"by_label,omitempty"`
-	Reason  string `json:"reason,omitempty"`
-	AtMS    uint64 `json:"at_ms"`
 }
 type StopStatus struct {
 	OID    string    `json:"oid"`

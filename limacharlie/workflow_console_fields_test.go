@@ -110,7 +110,15 @@ func TestWorkflowConsoleFieldsOfAnswers(t *testing.T) {
 	stale := &wf.StaleReference{Kind: "table", Name: "notes"}
 	status := wf.ActivationStatus{Workflow: "demo", State: "blocked", Reason: "STALE_REFERENCES", StaleReference: stale}
 	expired := wf.ActivationStatus{Workflow: "demo", State: "disabled", Reason: "POLICY_DISABLED", DisabledBecause: "expired", ExpiredAtMS: 5}
-	for _, want := range []wf.ActivationStatus{status, expired} {
+	stop := func(at uint64) wf.Stop {
+		return wf.Stop{StopID: testStopID, Scope: "everything", By: "user:a", AtMS: at}
+	}
+	first := stop(9)
+	stopped := wf.ActivationStatus{
+		Workflow: "demo", State: "blocked", Reason: "STOPPED", Stop: &first, OtherStops: []wf.Stop{stop(8)}, OtherStopsMore: 3,
+		EarlierStops: []wf.EarlierStop{{Stop: stop(7), Lifted: &wf.StopLift{By: "user:b", Reason: "fixed", AtMS: 8}}, {Stop: stop(6)}}, EarlierStopsMore: true,
+	}
+	for _, want := range []wf.ActivationStatus{status, expired, stopped} {
 		org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, want) })
 		got, err := org.WorkflowGetActivationStatus(t.Context(), wf.GetActivationStatusRequest{Workflow: "demo"})
 		require.NoError(t, err)
