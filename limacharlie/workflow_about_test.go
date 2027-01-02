@@ -165,7 +165,7 @@ func TestWorkflowEventsKeepTheQuestionsToAnAI(t *testing.T) {
 	page := wf.EventPage{Items: []wf.Event{
 		{JobID: oldArtifact, Seq: "1", At: at, State: "ready", Reason: "ai_unavailable", CommittedAt: "2026-12-23T18:04:05Z",
 			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", InputTokens: 3248, OutputTokens: 400, Estimated: true}},
-		{JobID: oldArtifact, Seq: "2", At: at, State: "completed", CommittedAt: "2026-12-23T18:04:06Z",
+		{JobID: oldArtifact, Seq: "2", At: at, Use: "lc/ask", State: "completed", CommittedAt: "2026-12-23T18:04:06Z",
 			Ask: &wf.JobAsk{Alias: "verdict", Agent: "soc-analyst", Model: "a-model"}},
 	}}
 	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, page) })

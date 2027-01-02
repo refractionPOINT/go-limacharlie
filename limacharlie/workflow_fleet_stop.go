@@ -120,7 +120,7 @@ type WorkflowFleetAttentionTotals struct {
 	// StartLimit counts workflows, and is there only when CountKinds names it.
 	StartLimit *uint64 `json:"start_limit,omitempty"`
 	// StartLimitLost is how many of those in StartLimit lost starts. The others only
-	// have starts that wait, which still begin.
+	// have starts that wait, which can still begin.
 	StartLimitLost *uint64 `json:"start_limit_lost,omitempty"`
 	// RuleFault counts workflows, and is there only when CountKinds names it.
 	RuleFault *uint64 `json:"rule_fault,omitempty"`
