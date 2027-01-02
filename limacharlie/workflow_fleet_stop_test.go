@@ -197,6 +197,11 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 	in = WorkflowFleetAttentionRequest{ByWorkflow: true, Kinds: []string{"failed"}}
 	groups := testAttentionPage(true, "", group(2, 20, 100), group(1, 10, 1))
 	groups.Items[0].RunsAtLeast, groups.Totals.Workflows = true, &rows
+	groups.Items[0].Reason, groups.Items[0].FailedAt = "http_refused", &wf.FailedAt{StepID: "isolate", Use: "http.send@1"}
+	// What the runs wait for, of an org and of all.
+	groups.Totals.WaitingFor = &wf.AttentionWaits{Approval: 2, ApprovalOnCaller: 1, ApprovalOnOthers: 1}
+	groups.Totals.UnclearWaitingFor = &wf.AttentionWaits{Approval: 1, ApprovalOnCaller: 1, Answer: 1}
+	groups.Orgs[0].WaitingFor, groups.Orgs[0].UnclearWaitingFor = groups.Totals.WaitingFor, groups.Totals.UnclearWaitingFor
 	page, _, err = ask(in, groups)
 	require.NoError(t, err)
 	require.Equal(t, &groups, page)
@@ -259,9 +264,11 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 		{Limit: "start_pace", Waiting: 1, SinceMS: 10}, {Limit: "max_active", ExpiredLastHour: 1}, {Limit: "queue_full", ExpiredLastHour: 1},
 		{Limit: "run_budget", Scope: "workflow", ExpiredLastHour: 1}, {Limit: "run_budget", Scope: "organization", ExpiredLastHour: 1},
 		{Limit: "platform_delay", ExpiredLastHour: 1},
+		{Limit: "stopped", ExpiredLastHour: 1, LastLostMS: 9}, {Limit: "paused", ExpiredLastHour: 1, LastLostMS: 9},
 	}
-	limits.Totals = &WorkflowFleetAttentionTotals{StartLimit: &rows}
-	limits.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), StartLimit: &rows}}}
+	lost := uint64(1)
+	limits.Totals = &WorkflowFleetAttentionTotals{StartLimit: &rows, StartLimitLost: &lost}
+	limits.Orgs = []WorkflowFleetAttentionOrg{{AttentionCounts: wf.AttentionCounts{OID: workflowTestOID(1), StartLimit: &rows, StartLimitLost: &lost}}}
 	page, sent, err = ask(in, limits)
 	require.NoError(t, err)
 	require.Equal(t, &limits, page)
@@ -791,6 +798,7 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	item := testFleetItem(workflowTestOID(1), "contain", "revoked")
 	item.Stop = &wf.Stop{StopID: testStopID, Scope: "workflow", By: "user:a", Reason: "wrong hosts", AtMS: 5}
 	item.LastRunMS, item.LastState, item.OpenAlerts = 7, "failed", &none
+	item.LastFailedAt = &wf.FailedAt{StepID: "isolate", Use: "http.send@1"}
 	item.DayCountedSinceMS, item.StartsLastDay, item.FailuresLastDay, item.LastDayAtLeast = 3, &item.LastRunMS, &none, true
 	item.Description, item.Tags, item.TagsMore = "Contains a host", []string{"soc", "tier-1"}, true
 	// A code that this version does not know is passed on.
@@ -829,7 +837,10 @@ func TestWorkflowFleetHealth(t *testing.T) {
 	atLeast := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", LastDayAtLeast: true}
 	because := version
 	because.VersionBecause = "No code"
-	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long, counted, since, atLeast, because} {
+	nowhere := item
+	nowhere.LastFailedAt = &wf.FailedAt{StepID: "no step"}
+	failed := WorkflowFleetActivation{OID: item.OID, State: "unknown", Reason: "SITE_UNAVAILABLE", LastFailedAt: item.LastFailedAt}
+	for _, bad := range []WorkflowFleetActivation{stopped, uncounted, uncoded, unread, tagged, many, empty, long, counted, since, atLeast, because, nowhere, failed} {
 		_, err = (&testFleetGateway{replies: []any{WorkflowFleetPage{Items: []WorkflowFleetActivation{bad}}}}).org(t).WorkflowFleetActivations(t.Context(), WorkflowFleetRequest{})
 		require.Equal(t, "invalid_response", WorkflowErrorCode(err))
 	}

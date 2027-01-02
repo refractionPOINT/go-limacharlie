@@ -43,6 +43,20 @@ func TestWorkflowListRunsWithHandledFailures(t *testing.T) {
 	require.JSONEq(t, `{}`, bodies[2], "an older service gets no field that it does not know")
 }
 
+// The step that a person denied can be in a child run, and then it has another workflow.
+func TestWorkflowDeniedStep(t *testing.T) {
+	run := wf.Run{
+		RunID: oldArtifact, Workflow: "demo", State: "blocked", Reason: "denied", Revision: "1", Trigger: "manual", ReleaseSHA256: oldArtifact,
+		ArtifactSHA256: newArtifact, BindingsSHA256: oldArtifact, CreatedMS: 1, DeadlineMS: 2,
+		FailedAt:   &wf.FailedAt{StepID: "contain", Use: "lc/subflow"},
+		DeniedStep: &wf.DeniedStep{StepID: "isolate", Use: "sensor.isolate@1", Workflow: "contain"},
+	}
+	org := workflowTestOrg(testOID, func(*http.Request) (*http.Response, error) { return workflowResponse(200, run) })
+	got, err := org.WorkflowGetRun(t.Context(), wf.GetRunRequest{RunID: oldArtifact})
+	require.NoError(t, err)
+	require.Equal(t, run, *got)
+}
+
 func TestCaughtFailure(t *testing.T) {
 	raw := []byte(`{"step":"open_ticket","reason":"http_refused","status":422,"detail":"The service refused it.","attempts":1,"response":{"status":422}}`)
 	failure, err := wf.Decode[wf.CaughtFailure](raw)

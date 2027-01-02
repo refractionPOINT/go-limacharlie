@@ -8,6 +8,16 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: every stop of a workflow, where a run failed, and starts that were lost
+
+These need a later workflow service than the other Workflows sections here.
+
+- With `max_active` reached, a start by a D&R rule, a webhook or a schedule waits for the end of a run, up to `max_start_delay_seconds` of the policy. So `Waiting` of the limits `max_active` and `queue_full` can be above 0.
+- `Limit` of `StartsWaitingForLimit` has two new values, `stopped` and `paused`: a stop or a pause ended starts that waited. `LastLostMS` is when the last start was lost. A list has up to 12 entries.
+- `OtherStops` of `ActivationStatus` are the stops that hold a workflow beside `Stop`, at most 16, and `OtherStopsMore` is how many more there are. `EarlierStops` are those that ended runs of it and hold it no more, with who lifted them in `Lifted`. `WorkflowFleetStopChanges` lists what these runs left behind. Only `WorkflowGetActivationStatus` has these fields.
+- `LastFailedAt` of `WorkflowFleetActivation`, and `FailedAt` of `AttentionItem` and of the recent runs of `Health`, are the step where the run failed. `DeniedStep` of `Run` is the step that a person denied, with its `Workflow` when it is in a child run. `Use` of an `Event` is what its step does.
+- `WorkflowFleetAttentionTotals` has `WaitingFor`, which only the numbers of an org had before, `UnclearWaitingFor` (what the runs in `Unclear` wait for beside their outcome) and `StartLimitLost` (how many workflows in `StartLimit` lost starts). `AttentionCounts` has the last two as well.
+
 ### Workflows: what holds every alert that waits to start a run
 
 These need a later workflow service than the other Workflows sections here.

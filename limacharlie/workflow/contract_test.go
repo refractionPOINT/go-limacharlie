@@ -2,9 +2,12 @@ package workflow
 
 import (
 	"encoding/json"
+	"math"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"testing"
 )
@@ -182,6 +185,96 @@ func TestApprovalMembersAreInformationOnly(t *testing.T) {
 	for name := range detail.Properties {
 		if !slices.Contains(decides, name) && !slices.Contains(information, name) && !slices.Contains(boundWhenPresent, name) {
 			t.Errorf("%s: a member of an approval that nobody marked", name)
+		}
+	}
+}
+
+// A value that needs no conversion is written at once, and that gives the same bytes, or
+// the same refusal, as writing it as JSON and reading it again.
+func TestCanonicalOfAParsedValue(t *testing.T) {
+	slow := func(v any) ([]byte, error) {
+		if !stringsValid(reflect.ValueOf(v), 0) {
+			return nil, Invalid
+		}
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		return CanonicalJSON(b)
+	}
+	names := []string{"", "a", "b", "aa", "A", "\"\\/", "<&>", "\x00\x1f\x7f\b\t\n\f\r", " ", "é", "ࠀ", "퟿", "", "￿", "\U00010000", "a", "a🦊", "a🦊b", "\xff", "a\xed\xa0\x80"}
+	numbers := []float64{0, math.Copysign(0, -1), 1, -1.5, 0.1, 1e-7, 1e21, 123456789012, maxNumber, -maxNumber, maxNumber + 1, 5e-324, math.Inf(1), math.NaN()}
+	r := rand.New(rand.NewPCG(1, 2))
+	var value func(depth int) any
+	value = func(depth int) any {
+		switch n := r.IntN(12); {
+		case n < 4:
+			return names[r.IntN(len(names)-2+r.IntN(20)/19*2)] // seldom one that is no text
+		case n < 6:
+			return numbers[r.IntN(len(numbers)-3+r.IntN(20)/19*3)]
+		case n == 6:
+			return r.IntN(2) == 0
+		case n == 7:
+			return []any{nil, []any(nil), Object(nil), []any{}, Object{}, []string{"x"}, 7, json.Number("3")}[r.IntN(8)]
+		case depth > 4:
+			return nil
+		case n < 10:
+			out := []any{}
+			for range r.IntN(5) {
+				out = append(out, value(depth+1))
+			}
+			return out
+		}
+		out := Object{}
+		for range r.IntN(7) {
+			out[names[r.IntN(len(names)-2)]] = value(depth + 1)
+		}
+		return out
+	}
+	same := func(v any) bool {
+		t.Helper()
+		got, gotErr := Canonical(v)
+		want, wantErr := slow(v)
+		if string(got) != string(want) || (gotErr == nil) != (wantErr == nil) {
+			t.Fatalf("%#v: %s %v, and not %s %v", v, got, gotErr, want, wantErr)
+		}
+		return gotErr == nil
+	}
+	good, direct := 0, 0
+	for range 20_000 {
+		v := value(0)
+		if same(v) {
+			good++
+		}
+		if parsed(v, 0) {
+			direct++
+		}
+	}
+	if good == 20_000 || direct < 10_000 || direct > good {
+		t.Fatal(good, "good,", direct, "direct")
+	}
+	for _, name := range names {
+		same(name)
+		same(Object{name: name, "a": 1.0})
+	}
+	for _, n := range numbers {
+		same(n)
+	}
+	for _, depth := range []int{maxDepth - 1, maxDepth, maxDepth + 1} {
+		v, o := any("x"), any("x")
+		for range depth {
+			v, o = []any{v}, Object{"k": o}
+		}
+		if same(v) != (depth <= maxDepth) || same(o) != (depth <= maxDepth) {
+			t.Fatal(depth)
+		}
+	}
+	for _, a := range names[:len(names)-2] {
+		for _, b := range names[:len(names)-2] {
+			want := slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+			if got := compareUTF16(a, b); got < 0 != (want < 0) || got > 0 != (want > 0) {
+				t.Errorf("%q and %q: %d, and not %d", a, b, got, want)
+			}
 		}
 	}
 }

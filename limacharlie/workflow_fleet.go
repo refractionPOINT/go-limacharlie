@@ -120,13 +120,15 @@ type WorkflowFleetActivation struct {
 	// prepare it, and counts the others in More.
 	Renewed *wf.Renewed `json:"renewed,omitempty"`
 	// LastRunMS is when the last run was created, LastState its state, LastReason
-	// why it ended so, and OpenAlerts how many alerts of the workflow are open. They come with
+	// why it ended so, LastFailedAt the step where it failed, and OpenAlerts how many alerts of
+	// the workflow are open. They come with
 	// Health. Without the permission the item has HealthWithheld instead.
-	LastRunMS      uint64  `json:"last_run_ms,omitempty"`
-	LastState      string  `json:"last_state,omitempty"`
-	LastReason     string  `json:"last_reason,omitempty"`
-	OpenAlerts     *uint64 `json:"open_alerts,omitempty"`
-	HealthWithheld bool    `json:"health_withheld,omitempty"`
+	LastRunMS      uint64       `json:"last_run_ms,omitempty"`
+	LastState      string       `json:"last_state,omitempty"`
+	LastReason     string       `json:"last_reason,omitempty"`
+	LastFailedAt   *wf.FailedAt `json:"last_failed_at,omitempty"`
+	OpenAlerts     *uint64      `json:"open_alerts,omitempty"`
+	HealthWithheld bool         `json:"health_withheld,omitempty"`
 	// StartsLastDay and FailuresLastDay count from DayCountedSinceMS on: this
 	// clock hour (UTC) and the 23 before it. They come with Health, and are nil
 	// when nobody counted, which is not 0. With LastDayAtLeast there may be more
@@ -343,7 +345,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			if item.Workflow != in.Workflow || item.PackageSHA256 != "" || item.ReleaseSHA256 != "" ||
 				item.Profile != "" || item.ProfileSHA256 != "" || item.PolicySHA256 != "" || item.BlockingChild != "" ||
 				item.AuthorLabel != "" || item.RebuildRequired != nil || item.RebuildByMS != 0 ||
-				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil ||
+				item.StaleReference != nil || item.DisabledBecause != "" || item.Stop != nil || item.WaitingSinceMS != 0 || item.Standing != nil || item.ExpiresAtMS != 0 || item.LastRunMS != 0 || item.LastFailedAt != nil || item.OpenAlerts != nil || item.ConnectionProblems != nil || item.Renewed != nil ||
 				item.VersionBecause != "" || item.VersionExpiredAtMS != 0 || item.LiveSinceMS != 0 || item.DayCountedSinceMS != 0 || item.StartsLastDay != nil || item.FailuresLastDay != nil || item.LastDayAtLeast ||
 				item.Description != "" || len(item.Tags) != 0 || item.TagsMore {
 				return false
@@ -357,7 +359,7 @@ func (p WorkflowFleetPage) valid(in WorkflowFleetRequest) bool {
 			item.BlockingChild != "" && !ValidWorkflowName(item.BlockingChild) || !validPersonLabel(item.AuthorLabel) ||
 			item.DisabledBecause != "" && !workflowCodeRe.MatchString(item.DisabledBecause) || item.LastState != "" && !workflowCodeRe.MatchString(item.LastState) ||
 			item.VersionBecause != "" && !workflowCodeRe.MatchString(item.VersionBecause) ||
-			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) ||
+			item.LastReason != "" && !workflowCodeRe.MatchString(item.LastReason) || item.LastFailedAt != nil && !workflowFleetModel(item.LastFailedAt, "FailedAt") ||
 			item.StaleReference != nil && !workflowFleetModel(item.StaleReference, "StaleReference") || item.Stop != nil && !workflowFleetModel(item.Stop, "Stop") ||
 			item.Standing != nil && !workflowFleetModel(item.Standing, "StandingRelease") || item.Renewed != nil && !workflowFleetModel(item.Renewed, "Renewed") ||
 			item.ConnectionProblems != nil && !workflowFleetModel(item.ConnectionProblems, "ConnectionProblems") ||

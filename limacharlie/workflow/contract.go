@@ -86,7 +86,42 @@ func stringsValid(v reflect.Value, depth int) bool {
 	}
 	return true
 }
+
+// parsed is whether v is a value as Parse returns it: then writing it as JSON and parsing
+// that gives v again.
+func parsed(v any, depth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	switch t := v.(type) {
+	case nil, bool:
+		return true
+	case string:
+		return utf8.ValidString(t)
+	case float64:
+		return math.Abs(t) <= maxNumber // not NaN
+	case []any:
+		for _, x := range t {
+			if !parsed(x, depth+1) {
+				return false
+			}
+		}
+		return t != nil
+	case Object:
+		for k, x := range t {
+			if !utf8.ValidString(k) || !parsed(x, depth+1) {
+				return false
+			}
+		}
+		return t != nil
+	}
+	return false
+}
+
 func Canonical(v any) ([]byte, error) {
+	if parsed(v, 0) {
+		return appendJCS(nil, v), nil
+	}
 	if !stringsValid(reflect.ValueOf(v), 0) {
 		return nil, Invalid
 	}
@@ -141,6 +176,13 @@ func validUnicode(b []byte) bool {
 	}
 	return true
 }
+
+// What a value may have.
+const (
+	maxDepth  = 64
+	maxNumber = 9007199254740991
+)
+
 func Parse(b []byte) (any, error) {
 	if !validUnicode(b) {
 		return nil, Invalid
@@ -149,7 +191,7 @@ func Parse(b []byte) (any, error) {
 	d.UseNumber()
 	var read func(int) (any, error)
 	read = func(depth int) (any, error) {
-		if depth > 64 {
+		if depth > maxDepth {
 			return nil, Invalid
 		}
 		v, e := d.Token()
@@ -195,7 +237,7 @@ func Parse(b []byte) (any, error) {
 			return a, nil
 		case json.Number:
 			n, e := t.Float64()
-			if e != nil || math.Abs(n) > 9007199254740991 {
+			if e != nil || math.Abs(n) > maxNumber {
 				return nil, Invalid
 			}
 			// ParseFloat rounds values below the subnormal range to signed
@@ -222,6 +264,22 @@ func Parse(b []byte) (any, error) {
 	}
 	return v, nil
 }
+
+// compareUTF16 is the order of names in canonical JSON. That of their bytes is the same
+// until a character that UTF-8 begins with 0xEE or more: one of two units in UTF-16, or one
+// behind those.
+func compareUTF16(a, b string) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] >= 0xee || b[i] >= 0xee {
+			return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b)))
+		}
+		if a[i] != b[i] {
+			return int(a[i]) - int(b[i])
+		}
+	}
+	return len(a) - len(b)
+}
+
 func appendJCS(b []byte, v any) []byte {
 	switch t := v.(type) {
 	case Object:
@@ -229,7 +287,7 @@ func appendJCS(b []byte, v any) []byte {
 		for k := range t {
 			keys = append(keys, k)
 		}
-		slices.SortFunc(keys, func(a, c string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(c))) })
+		slices.SortFunc(keys, compareUTF16)
 		b = append(b, '{')
 		for i, k := range keys {
 			if i != 0 {
