@@ -2014,6 +2014,7 @@ type ApprovalDetail struct {
 	Restored        *Restored       `json:"restored,omitempty"`
 	FilledHeaders   []string        `json:"filled_headers,omitempty"`
 	CannotSend      *CannotSend     `json:"cannot_send,omitempty"`
+	CannotApprove   string          `json:"cannot_approve,omitempty"`
 }
 type Schedule struct {
 	Cron     string `json:"cron"`
@@ -2139,6 +2140,8 @@ type RecordUses struct {
 	Cursor            string           `json:"cursor,omitempty"`
 	Incomplete        bool             `json:"incomplete,omitempty"`
 	LastCheck         *ConnectionCheck `json:"last_check,omitempty"`
+	Records           *uint64          `json:"records,omitempty"`
+	RecordsAtLeast    bool             `json:"records_at_least,omitempty"`
 }
 type Revocation struct {
 	RevocationID string `json:"revocation_id"`
@@ -2483,6 +2486,7 @@ type Job struct {
 	Within              *Within        `json:"within,omitempty"`
 	CanCheckAgain       bool           `json:"can_check_again,omitempty"`
 	CanGoOn             bool           `json:"can_go_on,omitempty"`
+	CanRecover          bool           `json:"can_recover,omitempty"`
 }
 type Event struct {
 	JobID          string        `json:"job_id"`

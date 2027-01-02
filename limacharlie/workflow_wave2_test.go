@@ -293,7 +293,7 @@ func TestWorkflowRunGraphPageSize(t *testing.T) {
 }
 
 func TestWorkflowListJobsState(t *testing.T) {
-	job := wf.Job{JobID: newArtifact, At: wf.Occurrence{StepID: "enrich", Path: []wf.PathItem{}, Attempt: 1}, State: "failed", Reason: "child_outcome", Revision: "3", ChildRunID: oldArtifact}
+	job := wf.Job{JobID: newArtifact, At: wf.Occurrence{StepID: "enrich", Path: []wf.PathItem{}, Attempt: 1}, State: "failed", Reason: "child_outcome", Revision: "3", ChildRunID: oldArtifact, CanRecover: true}
 	other := job
 	other.State = "completed"
 	pages := map[string]wf.JobPage{

@@ -265,6 +265,7 @@ func TestWorkflowFleetAttentionOptions(t *testing.T) {
 		{Limit: "run_budget", Scope: "workflow", ExpiredLastHour: 1}, {Limit: "run_budget", Scope: "organization", ExpiredLastHour: 1},
 		{Limit: "platform_delay", ExpiredLastHour: 1},
 		{Limit: "stopped", ExpiredLastHour: 1, LastLostMS: 9}, {Limit: "paused", ExpiredLastHour: 1, LastLostMS: 9},
+		{Limit: "review", Waiting: 10_000, SinceMS: 10},
 	}
 	lost := uint64(1)
 	limits.Totals = &WorkflowFleetAttentionTotals{StartLimit: &rows, StartLimitLost: &lost}

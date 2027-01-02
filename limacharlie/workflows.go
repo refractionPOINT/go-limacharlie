@@ -1067,7 +1067,9 @@ func workflowProjection(oid, op string, m, out wf.Object, in, result any) bool {
 				return false
 			}
 		}
-		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Selector == "connection" || v.LastCheck == nil)
+		// Only a connection is checked, and only a table has records.
+		return v.Selector == m["selector"] && v.Value == m["value"] && (v.Selector == "connection" || v.LastCheck == nil) &&
+			(v.Selector == "table" || v.Records == nil) && (!v.RecordsAtLeast || v.Records != nil)
 	case *wf.ItemLabels:
 		// A job that is not one of the run is not in the answer.
 		asked, _ := m["job_ids"].([]any)

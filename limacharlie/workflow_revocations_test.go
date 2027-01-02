@@ -59,13 +59,19 @@ func TestWorkflowListRecordUses(t *testing.T) {
 		}
 		return v
 	}
+	none, many := uint64(0), uint64(10_000)
 	for name, tc := range map[string]struct {
 		selector string
 		change   func(*wf.RecordUses)
 		ok       bool
 	}{
-		"connection":              {"connection", nil, true},
+		"connection": {"connection", nil, true},
+		// Nobody knows how many records it has: that is no 0.
 		"table":                   {"table", nil, true},
+		"an empty table":          {"table", func(v *wf.RecordUses) { v.Records = &none }, true},
+		"a large table":           {"table", func(v *wf.RecordUses) { v.Records, v.RecordsAtLeast = &many, true }, true},
+		"records of no table":     {"connection", func(v *wf.RecordUses) { v.Records = &many }, false},
+		"at least nothing":        {"table", func(v *wf.RecordUses) { v.RecordsAtLeast = true }, false},
 		"another value":           {"connection", func(v *wf.RecordUses) { v.Value = "other" }, false},
 		"another selector":        {"connection", func(v *wf.RecordUses) { *v = uses("table") }, false},
 		"a check of a table":      {"table", func(v *wf.RecordUses) { v.LastCheck = &wf.ConnectionCheck{AtMS: 5, OK: true} }, false},
