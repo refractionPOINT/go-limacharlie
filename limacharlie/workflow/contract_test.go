@@ -168,7 +168,7 @@ func TestCurrentReleaseDiscoveryContract(t *testing.T) {
 // new version of the operation.
 func TestApprovalMembersAreInformationOnly(t *testing.T) {
 	decides := []string{"approval_id", "intent_sha256", "operation", "binding", "target_ref", "arguments_sha256", "fields", "quorum", "votes", "expires_at_ms"}
-	information := []string{"target_label", "target_sensor", "fields_withheld", "inputs_checked", "failed_inputs", "approvers", "about", "may_decide", "cannot_decide", "cannot_send", "may_decide_from_ms", "deciders", "restored", "filled_headers"}
+	information := []string{"target_label", "target_sensor", "fields_withheld", "inputs_checked", "failed_inputs", "approvers", "about", "may_decide", "cannot_decide", "cannot_send", "cannot_approve", "may_decide_from_ms", "deciders", "restored", "filled_headers"}
 	// intent_sha256 covers it when it is there, and only then.
 	boundWhenPresent := []string{"reason"}
 	var schema struct {

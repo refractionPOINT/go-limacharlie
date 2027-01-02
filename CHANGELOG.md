@@ -8,6 +8,16 @@ This file starts at the entry below. Changes made before it are not reconstructe
 
 ## Unreleased
 
+### Workflows: the records of a table, starts that wait for a review, and what can be tried again
+
+These need a later workflow service than all other Workflows sections here.
+
+- `Records` of `RecordUses` is how many records a table has, which are lost when it is deleted. With `RecordsAtLeast` it has at least so many. Only the first page has it. It is nil when the number is not known, which does not mean that the table is empty: the service could not count them, or the table is turned off, has expired, is gone or has an access tag.
+- `Limit` of `StartsWaitingForLimit` has the new value `review`: only an update of the policy allows these starts, and it waits for its review. `Waiting` stops at 10,000 then. A list has up to 13 entries.
+- `CanRecover` of `Job`: `WorkflowRecoverRun` takes this job now, if the caller has its permissions. It is false when the service would refuse it, and when it had no time to find out.
+- `CannotApprove` of `ApprovalDetail`: nobody can approve this as things are now, and it can only be denied. `connection_changed`, its one value, says that the connection of the action or its Secret is another one by now, is gone, or is turned off or expired. `MayDecide`, `CannotDecide` and `Deciders` are then about who may deny it.
+- A step that waits for its turn to call LimaCharlie has the reason `capacity` and one of five new values of `DetailCode`: `calls_per_second`, `cases_calls_per_second`, `new_cases_per_minute`, `history_reads_per_second` or `cases_busy`. It makes its call later by itself, and nothing is lost.
+
 ### Workflows: every stop of a workflow, where a run failed, and starts that were lost
 
 These need a later workflow service than the other Workflows sections here.
